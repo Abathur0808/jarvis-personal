@@ -188,6 +188,7 @@ class MemoryRepository:
                FROM messages m
                JOIN messages_fts f ON f.rowid = m.id
                WHERE messages_fts MATCH ? AND m.user_id = ?
+                 AND m.role = 'user'
                ORDER BY bm25(messages_fts) ASC, m.timestamp_ns DESC
                LIMIT ?""",
             (fts_query, user_id, fetch_limit),
