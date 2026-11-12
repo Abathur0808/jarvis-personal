@@ -40,18 +40,24 @@ Evaluar Screenpipe oficial como referencia/prototipo, sujeto a revisión de lice
 
 ## PoC B — Browser Bridge
 
-### Candidato
-Evaluar Browser MCP (extensión + daemon local) como primera opción. La compatibilidad con Opera **no está confirmada**; debe probarse. No asumir que soporte Chrome/Edge/Brave implica soporte Opera.
+### Candidato principal actualizado
+Evaluar **OpenCode Browse** (`anomalyco/browse`, MIT) como primer proveedor Chromium. Su documentación oficial declara Chrome, Edge, Brave, Arc, Helium, Vivaldi, Opera y Chromium; utiliza extensión Chromium + relay local + MCP stdio, y permite pestañas en segundo plano, sesiones nombradas y pairing/revocación por navegador. Opera GX queda como prueba obligatoria en el equipo real: que Opera esté en la lista no demuestra que nuestra versión/configuración concreta funcione.
+
+Documentación: https://github.com/anomalyco/browse/blob/dev/README.md
+
+Límites: es Chromium-only; no resuelve Firefox ni Safari. El relay requiere pairing explícito, usa permisos amplios de extensión y puede leer contenido autenticado de las pestañas autorizadas. No exponer herramientas de secretos, grabación, HAR o ejecución arbitraria al Planner por defecto. Revisar permisos, privacidad y versión fijada antes de instalar.
 
 ### Pruebas manuales requeridas
-1. Confirmar versión, ruta y canal de Opera instalado.
-2. Verificar si Opera permite el mecanismo de depuración/extensión requerido.
-3. Emparejar mediante confirmación visible; nunca reutilizar credenciales ni extraer cookies.
-4. Listar pestañas autorizadas y leer título/URL de una pestaña de prueba.
-5. Navegar a una página pública de prueba en una pestaña nueva.
-6. Probar modo visible y, solo si el candidato lo soporta, modo de fondo.
-7. Comprobar aislamiento por pestaña/dominio, revocación y acción Stop.
-8. Probar que el contenido de la página no puede ordenar al agente ignorar permisos o revelar secretos.
+1. Confirmar versión, ruta y canal de Opera GX instalado.
+2. Instalar OpenCode Browse solo después de aprobación, fijar versión y verificar firma/hash publicado.
+3. Cargar/emparejar la extensión en Opera GX mediante pairing visible y revocable.
+4. Verificar relay local, navegador conectado y permisos de extensión.
+5. Crear sesión nueva con allowlist de dominio de prueba; comprobar aislamiento de pestañas y sesiones.
+6. Listar pestañas y leer título/URL de una página pública.
+7. Navegar a una página pública en pestaña de agente en segundo plano.
+8. Comprobar handoff al usuario, revocación y parada.
+9. Probar prompt injection y confirmar que la página se trata como dato no confiable.
+10. Confirmar que JARVIS no expone secretos, HAR, grabaciones ni ejecución de scripts arbitrarios sin autorización.
 
 ### Criterios de aceptación
 - Emparejamiento explícito y revocable.
@@ -67,7 +73,7 @@ Los dos motores deben exponerse al core mediante interfaces pequeñas, async y t
 - ScreenAdapter: capabilities(), capture_once(options), get_active_window(), stop().
 - BrowserAdapter: capabilities(), list_tabs(), get_tab_context(tab_id), open_tab(url), navigate(tab_id, url), stop().
 
-Los resultados deben ser estructuras tipadas con timestamp, origen, permisos aplicados y errores normalizados. No entregar objetos internos del proveedor al Planner.
+Los resultados deben ser estructuras tipadas con timestamp, origen, permisos aplicados y errores normalizados. No entregar objetos internos del proveedor al Planner. El contrato inicial ya existe en `backend/browser/protocol.py`; la implementación del transporte MCP y el proveedor OpenCode Browse aún están pendientes.
 
 ## Orden de trabajo
 1. Ejecutar PoC A y B de forma separada en el equipo Windows real.
