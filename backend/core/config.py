@@ -37,7 +37,7 @@ def _env_int(name: str, default: int) -> int:
 class BrainConfig:
     """Proveedor de IA activo y cadena de fallback."""
 
-    provider: str = "ollama"  # echo | ollama | openai_compat | groq
+    provider: str = "ollama"  # echo | ollama | openai_compat | groq | gemini
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2:latest"
     # E5: mantener el modelo cargado en VRAM entre consultas (evita el
@@ -46,6 +46,7 @@ class BrainConfig:
     openai_base_url: str = ""
     openai_model: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
+    gemini_model: str = "gemini-2.0-flash-exp"
     # Cadena de fallback: proveedores a intentar en orden si el principal falla.
     fallback_providers: tuple[str, ...] = field(default_factory=tuple)
 
@@ -83,6 +84,7 @@ def load_settings() -> Settings:
             openai_base_url=_env("JARVIS_OPENAI_BASE_URL", ""),
             openai_model=_env("JARVIS_OPENAI_MODEL", ""),
             groq_model=_env("JARVIS_GROQ_MODEL", "llama-3.3-70b-versatile"),
+            gemini_model=_env("JARVIS_GEMINI_MODEL", "gemini-2.0-flash-exp"),
             fallback_providers=fallbacks,
         ),
     )

@@ -49,6 +49,7 @@ class BrainConfigRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
     reason: str | None = None
+    fallback_providers: list[str] | None = None
 
 # Voz (Fase 3) — imports tolerantes: la API funciona aunque falte hardware
 try:
@@ -1236,6 +1237,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model_name = cfg.ollama_model
         elif active_provider == "groq":
             model_name = cfg.groq_model
+        elif active_provider == "gemini":
+            model_name = cfg.gemini_model
         elif active_provider == "openai_compat":
             model_name = cfg.openai_model or "echo"
         else:
@@ -1263,79 +1266,115 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg = app.state.settings.brain
         updates = {k: v for k, v in req.model_dump().items() if v is not None}
         
-        if "provider" in updates:
-            provider = updates["provider"]
-            if provider not in {"echo", "ollama", "openai_compat", "groq"}:
-                raise HTTPException(
-                    status_code=400,
-                    detail="provider debe ser 'echo', 'ollama', 'openai_compat' o 'groq'",
-                )
-            # Reconstruir la cadena de proveedores con el nuevo proveedor principal
-            new_config = BrainConfig(
-                provider=provider,
-                ollama_url=cfg.ollama_url,
-                ollama_model=cfg.ollama_model,
-                ollama_keep_alive=cfg.ollama_keep_alive,
-                openai_base_url=cfg.openai_base_url,
-                openai_model=cfg.openai_model,
-                groq_model=cfg.groq_model,
-                fallback_providers=cfg.fallback_providers,
+        # Determinar el provider final (puede ser el actual o el nuevo)
+        final_provider = updates.get("provider", brain.active_provider_name)
+        if final_provider not in {"echo", "ollama", "openai_compat", "groq", "gemini"}:
+            raise HTTPException(
+                status_code=400,
+                detail="provider debe ser 'echo', 'ollama', 'openai_compat', 'groq' o 'gemini'",
             )
-            app.state.brain = BrainManager(new_config)
-            # Actualizar la referencia local para que el procesamiento de model use el nuevo provider
-            brain = app.state.brain
-            # Registrar el cambio
-            reason = updates.get("reason", "Cambio manual de proveedor")
-            app.state.brain.usage_log.append({
-                "provider": provider,
-                "ok": "true",
-                "event": "provider_change",
-                "reason": reason,
-                "timestamp": str(__import__('time').time()),
-            })
         
+        # Crear la nueva configuración base con el provider final
+        fallback_providers = updates.get("fallback_providers", cfg.fallback_providers)
+        if isinstance(fallback_providers, list):
+            fallback_providers = tuple(fallback_providers)
+        
+        new_config = BrainConfig(
+            provider=final_provider,
+            ollama_url=cfg.ollama_url,
+            ollama_model=cfg.ollama_model,
+            ollama_keep_alive=cfg.ollama_keep_alive,
+            openai_base_url=cfg.openai_base_url,
+            openai_model=cfg.openai_model,
+            groq_model=cfg.groq_model,
+            gemini_model=cfg.gemini_model,
+            fallback_providers=fallback_providers,
+        )
+        
+        # Determinar el modelo final según el provider
         if "model" in updates:
             model = updates["model"]
-            # Usar el provider actual del brain (puede haber sido actualizado en el bloque anterior)
-            current_provider = brain.active_provider_name
-            # Actualizar el modelo del proveedor activo
-            if current_provider == "ollama":
+            # Actualizar new_config con el nuevo modelo
+            if final_provider == "ollama":
                 new_config = BrainConfig(
-                    provider=current_provider,
+                    provider=final_provider,
                     ollama_url=cfg.ollama_url,
                     ollama_model=model,
                     ollama_keep_alive=cfg.ollama_keep_alive,
                     openai_base_url=cfg.openai_base_url,
                     openai_model=cfg.openai_model,
                     groq_model=cfg.groq_model,
-                    fallback_providers=cfg.fallback_providers,
+                    gemini_model=cfg.gemini_model,
+                    fallback_providers=fallback_providers,
                 )
-            elif current_provider == "groq":
+            elif final_provider == "groq":
                 new_config = BrainConfig(
-                    provider=current_provider,
+                    provider=final_provider,
                     ollama_url=cfg.ollama_url,
                     ollama_model=cfg.ollama_model,
                     ollama_keep_alive=cfg.ollama_keep_alive,
                     openai_base_url=cfg.openai_base_url,
                     openai_model=cfg.openai_model,
                     groq_model=model,
-                    fallback_providers=cfg.fallback_providers,
+                    gemini_model=cfg.gemini_model,
+                    fallback_providers=fallback_providers,
                 )
-            else:
+            elif final_provider == "gemini":
                 new_config = BrainConfig(
-                    provider=current_provider,
+                    provider=final_provider,
+                    ollama_url=cfg.ollama_url,
+                    ollama_model=cfg.ollama_model,
+                    ollama_keep_alive=cfg.ollama_keep_alive,
+                    openai_base_url=cfg.openai_base_url,
+                    openai_model=cfg.openai_model,
+                    groq_model=cfg.groq_model,
+                    gemini_model=model,
+                    fallback_providers=fallback_providers,
+                )
+            elif final_provider == "openai_compat":
+                new_config = BrainConfig(
+                    provider=final_provider,
                     ollama_url=cfg.ollama_url,
                     ollama_model=cfg.ollama_model,
                     ollama_keep_alive=cfg.ollama_keep_alive,
                     openai_base_url=cfg.openai_base_url,
                     openai_model=model,
                     groq_model=cfg.groq_model,
-                    fallback_providers=cfg.fallback_providers,
+                    gemini_model=cfg.gemini_model,
+                    fallback_providers=fallback_providers,
                 )
-            app.state.brain = BrainManager(new_config)
-            reason = updates.get("reason", "Cambio manual de modelo")
+        else:
+            # Usar el modelo actual del provider
+            if final_provider == "ollama":
+                model = new_config.ollama_model
+            elif final_provider == "groq":
+                model = new_config.groq_model
+            elif final_provider == "gemini":
+                model = new_config.gemini_model
+            elif final_provider == "openai_compat":
+                model = new_config.openai_model or "echo"
+            else:
+                model = "echo"
+        
+        app.state.brain = BrainManager(new_config)
+        # Crear un nuevo objeto Settings con la nueva configuración de brain
+        from dataclasses import replace
+        app.state.settings = replace(app.state.settings, brain=new_config)
+        brain = app.state.brain
+        
+        # Registrar los cambios
+        reason = updates.get("reason", "Cambio manual de configuración")
+        if "provider" in updates:
             app.state.brain.usage_log.append({
-                "provider": brain.active_provider_name,
+                "provider": final_provider,
+                "ok": "true",
+                "event": "provider_change",
+                "reason": reason,
+                "timestamp": str(__import__('time').time()),
+            })
+        if "model" in updates:
+            app.state.brain.usage_log.append({
+                "provider": final_provider,
                 "ok": "true",
                 "event": "model_change",
                 "model": model,
@@ -1349,6 +1388,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model_name = app.state.settings.brain.ollama_model
         elif active_provider == "groq":
             model_name = app.state.settings.brain.groq_model
+        elif active_provider == "gemini":
+            model_name = app.state.settings.brain.gemini_model
         elif active_provider == "openai_compat":
             model_name = app.state.settings.brain.openai_model or "echo"
         else:
@@ -1367,6 +1408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         models = {
             "ollama": ["llama3.2:latest", "llama3.2:1b", "mistral:latest", "codellama:latest"],
             "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"],
+            "gemini": ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
             "openai_compat": ["gpt-4", "gpt-3.5-turbo", "gpt-4-turbo"],
             "echo": ["echo"],
         }

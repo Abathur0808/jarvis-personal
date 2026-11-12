@@ -15,13 +15,14 @@ from backend.brain.providers.echo import EchoProvider
 from backend.brain.providers.ollama import OllamaProvider, ProviderError
 from backend.brain.providers.openai_compat import OpenAICompatProvider
 from backend.brain.providers.groq import GroqProvider
+from backend.brain.providers.gemini import GeminiProvider
 from backend.core.config import BrainConfig
 from backend.core.events import ProviderFallbackEvent, bus
 
 
 class BrainManager:
     # Proveedores considerados EXTERNOS (nube). En modo privado se excluyen.
-    EXTERNAL_PROVIDERS = {"openai_compat", "groq"}
+    EXTERNAL_PROVIDERS = {"openai_compat", "groq", "gemini"}
 
     def __init__(self, config: BrainConfig) -> None:
         self._config = config
@@ -57,6 +58,8 @@ class BrainManager:
                     )
             elif name == "groq":
                 chain.append(GroqProvider(model=config.groq_model))
+            elif name == "gemini":
+                chain.append(GeminiProvider(model=config.gemini_model))
 
         add(config.provider)
         for fallback in config.fallback_providers:

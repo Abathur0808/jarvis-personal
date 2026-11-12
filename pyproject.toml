@@ -36,6 +36,8 @@ dependencies = [
     # cambio del predeterminado de salida sin sondeos lentos. Solo Windows;
     # en otras plataformas se usa sondeo de sounddevice como respaldo.
     "pycaw>=20250927; platform_system == 'Windows'",
+    # Gemini — SDK oficial de Google para integración de IA
+    "google-genai>=1.0.0",
 ]
 
 [project.optional-dependencies]
