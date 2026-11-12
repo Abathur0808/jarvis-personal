@@ -879,6 +879,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        
+        # Agregar memoria predeterminada sobre el creador de JARVIS
+        try:
+            app.state.memory_service.store_manual(
+                req.user_id,
+                "creator",
+                "Diego es el creador de JARVIS. Es un chileno de la ciudad de Calama, técnico en programación y análisis de datos.",
+                category="fact",
+                scope="shared",
+                is_minor=req.is_minor,
+            )
+        except Exception as exc:
+            # No fallar la creación del usuario si la memoria falla
+            print(f"Warning: No se pudo crear memoria predeterminada: {exc}")
+        
         return {
             "user_id": profile.user_id,
             "display_name": profile.display_name,
