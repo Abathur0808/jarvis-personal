@@ -104,7 +104,7 @@ class MemoryRepository:
             )
         # Exclusión centralizada: los mensajes de prueba no llegan al
         # modelo, pero permanecen intactos en SQLite.
-        rows = [r for r in rows if not is_excluded(r["id"], user_id)]
+        rows = [r for r in rows if not is_excluded(r["id"], user_id, EXCLUDED_MESSAGE_IDS)]
         # Respuestas vacías (fallos de generación persistidos) no aportan
         # contexto y confunden al modelo; se excluyen solo del contexto.
         rows = [r for r in rows if (r["text"] or "").strip()]
@@ -163,7 +163,7 @@ class MemoryRepository:
                WHERE user_id=? ORDER BY id DESC LIMIT ?""",
             (user_id, limit),
         )
-        rows = [r for r in rows if not is_excluded(r["id"], user_id)]
+        rows = [r for r in rows if not is_excluded(r["id"], user_id, EXCLUDED_MESSAGE_IDS)]
         return [
             {
                 "id": r["id"],
@@ -195,7 +195,7 @@ class MemoryRepository:
         )
         filtered = [
             r for r in rows
-            if not is_excluded(r["id"], user_id)
+            if not is_excluded(r["id"], user_id, EXCLUDED_MESSAGE_IDS)
             and (r["text"] or "").strip()
             and (r["provider"] or "") != "agent"
             and not _is_technical_report(r["role"], r["text"] or "")
