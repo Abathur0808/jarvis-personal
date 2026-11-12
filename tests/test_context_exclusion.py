@@ -26,12 +26,12 @@ def test_exclusion_set_exact():
 def test_get_history_excludes_ids_but_keeps_others(tmp_path, monkeypatch):
     repo = MemoryRepository(Database(tmp_path / "h.db"))
     # Insertar 5 mensajes; excluir los ids 2 y 4
-    ids = [repo.add_message("u", "user", f"msg {i}") for i in range(5)]
+    ids = [repo.add_message("default", "user", f"msg {i}") for i in range(5)]
     monkeypatch.setattr(
         "backend.memory.repository.EXCLUDED_MESSAGE_IDS",
         frozenset({ids[1], ids[3]}),
     )
-    hist = repo.get_history("u", limit=20)
+    hist = repo.get_history("default", limit=20)
     contents = [h["content"] for h in hist]
     assert contents == ["msg 0", "msg 2", "msg 4"]
     # Los registros siguen existiendo en SQLite
@@ -41,12 +41,12 @@ def test_get_history_excludes_ids_but_keeps_others(tmp_path, monkeypatch):
 
 def test_get_history_limit_compensates_exclusions(tmp_path, monkeypatch):
     repo = MemoryRepository(Database(tmp_path / "h.db"))
-    ids = [repo.add_message("u", "user", f"msg {i}") for i in range(6)]
+    ids = [repo.add_message("default", "user", f"msg {i}") for i in range(6)]
     monkeypatch.setattr(
         "backend.memory.repository.EXCLUDED_MESSAGE_IDS",
         frozenset({ids[4], ids[5]}),
     )
-    hist = repo.get_history("u", limit=4)
+    hist = repo.get_history("default", limit=4)
     assert [h["content"] for h in hist] == ["msg 0", "msg 1", "msg 2", "msg 3"]
 
 
@@ -93,3 +93,14 @@ def test_real_db_excluded_ids_still_exist_and_not_in_history():
     assert any("Hola jarvis, como estas?" in c for c in contents)
     # Y los turnos de prueba del usuario (ids 113-116, NO excluidos) sí llegan
     assert any(c == "como me llamo?" for c in contents)
+
+
+def test_same_excluded_ids_are_preserved_for_other_profiles(tmp_path, monkeypatch):
+    repo = MemoryRepository(Database(tmp_path / "h.db"))
+    ids = [repo.add_message("alice", "user", f"msg {i}") for i in range(3)]
+    monkeypatch.setattr(
+        "backend.memory.repository.EXCLUDED_MESSAGE_IDS",
+        frozenset(ids),
+    )
+    hist = repo.get_history("alice", limit=20)
+    assert [h["content"] for h in hist] == ["msg 0", "msg 1", "msg 2"]
