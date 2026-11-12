@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import Any
 
-from backend.memory.context_filter import EXCLUDED_MESSAGE_IDS
+from backend.memory.context_filter import EXCLUDED_MESSAGE_IDS, is_excluded
 from backend.memory.database import Database
 from backend.memory.fts import sanitize_fts_query
 
@@ -104,7 +104,7 @@ class MemoryRepository:
             )
         # Exclusión centralizada: los mensajes de prueba no llegan al
         # modelo, pero permanecen intactos en SQLite.
-        rows = [r for r in rows if r["id"] not in EXCLUDED_MESSAGE_IDS]
+        rows = [r for r in rows if not is_excluded(r["id"], user_id)]
         # Respuestas vacías (fallos de generación persistidos) no aportan
         # contexto y confunden al modelo; se excluyen solo del contexto.
         rows = [r for r in rows if (r["text"] or "").strip()]
@@ -163,7 +163,7 @@ class MemoryRepository:
                WHERE user_id=? ORDER BY id DESC LIMIT ?""",
             (user_id, limit),
         )
-        rows = [r for r in rows if r["id"] not in EXCLUDED_MESSAGE_IDS]
+        rows = [r for r in rows if not is_excluded(r["id"], user_id)]
         return [
             {
                 "id": r["id"],
@@ -175,18 +175,31 @@ class MemoryRepository:
         ]
 
     def search_messages(self, user_id: str, query: str, limit: int = 10) -> list[str]:
-        """Búsqueda full-text sobre el historial del usuario."""
+        """Busca contexto histórico relevante sin reinyectar datos excluidos."""
         fts_query = sanitize_fts_query(query)
-        if not fts_query:
+        if not fts_query or limit <= 0:
             return []
+
+        # Traer filas adicionales porque luego se excluyen mensajes de
+        # depuración, informes técnicos y resultados del agente.
+        fetch_limit = max(limit * 3, limit + len(EXCLUDED_MESSAGE_IDS) + 20)
         rows = self._db.query(
-            """SELECT m.text FROM messages m
+            """SELECT m.id, m.role, m.text, m.provider
+               FROM messages m
                JOIN messages_fts f ON f.rowid = m.id
                WHERE messages_fts MATCH ? AND m.user_id = ?
-               ORDER BY m.timestamp_ns DESC LIMIT ?""",
-            (fts_query, user_id, limit),
+               ORDER BY bm25(messages_fts) ASC, m.timestamp_ns DESC
+               LIMIT ?""",
+            (fts_query, user_id, fetch_limit),
         )
-        return [r["text"] for r in rows]
+        filtered = [
+            r for r in rows
+            if not is_excluded(r["id"], user_id)
+            and (r["text"] or "").strip()
+            and (r["provider"] or "") != "agent"
+            and not _is_technical_report(r["role"], r["text"] or "")
+        ]
+        return [r["text"] for r in filtered[:limit]]
 
     # ---------------- kv_store (recuerdos/preferencias) ----------------
 
