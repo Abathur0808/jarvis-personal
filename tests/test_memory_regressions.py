@@ -22,6 +22,10 @@ def test_historical_search_excludes_agent_and_technical_reports(tmp_path):
     repo = MemoryRepository(Database(tmp_path / "history.db"))
     repo.add_message("alice", "user", "mi proyecto se llama JARVIS")
     repo.add_message(
+        "alice", "assistant", "JARVIS proyecto respuesta antigua no verificada",
+        provider="ollama",
+    )
+    repo.add_message(
         "alice", "assistant", "JARVIS proyecto informe agente",
         provider="agent",
     )
