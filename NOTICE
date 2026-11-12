@@ -1,0 +1,19 @@
+JARVIS Personal
+==============
+
+Este proyecto reutiliza ideas y fragmentos de código del repositorio
+"PersonalJarvis / Dodaios" (https://github.com/Dodaios/Dodaios),
+licenciado bajo Apache License 2.0.
+
+Componentes derivados (ver docs/extraction-log.md para el detalle):
+
+- Esquema de base de datos de memoria (SQLite + FTS5), adaptado de
+  dodaios/memory/schema.sql.
+- Patrón de clasificación de riesgo de acciones (4 niveles), inspirado
+  en dodaios/safety/risk_tier.py.
+- Patrón de bus de eventos tipado, inspirado en dodaios/core/bus.py.
+- Patrón de gestión de secretos por entorno/credenciales, inspirado en
+  dodaios/core/config.py.
+
+Copyright 2024-2026 Dodaios contributors.
+Licensed under the Apache License, Version 2.0.

@@ -1,0 +1,366 @@
+"""Pruebas de la Fase 3: voz.
+
+Automatizadas: VAD, wake detector, máquina de estados, orquestador
+con componentes simulados, endpoints API.
+Integración real (micrófono/altavoces): checklist manual en docs.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from backend.voice.state import VoiceState, VoiceStateManager
+from backend.voice.vad.detector import VadConfig, VoiceActivityDetector
+from backend.voice.wake.detector import WhisperWakeDetector, ManualWakeDetector
+
+
+SR = 16000
+
+
+def _tone(seconds: float, freq: float = 440.0, amp: float = 0.2) -> np.ndarray:
+    t = np.linspace(0, seconds, int(SR * seconds), endpoint=False)
+    return (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def _silence(seconds: float) -> np.ndarray:
+    return np.zeros(int(SR * seconds), dtype=np.float32)
+
+
+# ---------------- VAD ----------------
+
+def test_vad_detects_speech_start_and_end():
+    vad = VoiceActivityDetector(
+        VadConfig(sample_rate=SR, silence_ms=300, min_speech_ms=100)
+    )
+    block = _silence(0.1)
+    assert vad.process(block) == (None, None)
+
+    # Inicio de voz
+    event, seg = vad.process(_tone(0.2))
+    assert event == "speech_start"
+
+    # Seguimos hablando
+    assert vad.process(_tone(0.2))[0] is None
+
+    # Silencio -> fin de habla con segmento
+    event, seg = vad.process(_silence(0.4))
+    assert event == "speech_end"
+    assert seg is not None and len(seg) > 0
+
+
+def test_vad_ignores_short_noise():
+    vad = VoiceActivityDetector(
+        VadConfig(sample_rate=SR, silence_ms=200, min_speech_ms=500)
+    )
+    vad.process(_tone(0.1))  # speech_start
+    event, seg = vad.process(_silence(0.3))
+    # Segmento más corto que min_speech -> no se emite
+    assert seg is None
+
+
+def test_vad_reset():
+    vad = VoiceActivityDetector(VadConfig(sample_rate=SR))
+    vad.process(_tone(0.2))
+    vad.reset()
+    assert vad.process(_silence(0.1)) == (None, None)
+
+
+# ---------------- Wake word ----------------
+
+def test_wake_detector_check():
+    w = WhisperWakeDetector("jarvis")
+    assert w.check("Jarvis, qué hora es")
+    assert w.check("hey jarvis dime algo")
+    assert not w.check("hola cómo estás")
+
+
+def test_wake_detector_strip():
+    w = WhisperWakeDetector("jarvis")
+    assert w.strip_wake_word("Jarvis, qué hora es") == "qué hora es"
+    assert w.strip_wake_word("hola jarvis dime algo") == "dime algo"
+
+
+def test_manual_wake_always_true():
+    m = ManualWakeDetector()
+    assert m.check("cualquier cosa")
+    assert m.strip_wake_word("  texto  ") == "texto"
+
+
+def test_wake_detector_real_whisper_outputs():
+    """Salidas reales de Whisper small+prompt observadas en diagnóstico."""
+    w = WhisperWakeDetector("jarvis")
+    # small/int8 con initial_prompt produce estas salidas (verificado)
+    assert w.check("¡JARVIS!")
+    assert w.check("JARVIS, ¿Qué hora es?")
+    assert w.check("¡Ode JARVIS!")
+    assert w.strip_wake_word("JARVIS, ¿Qué hora es?") == "Qué hora es?"
+    assert w.strip_wake_word("¡JARVIS!") == ""
+    assert w.strip_wake_word("¡Ode JARVIS!") == ""
+    # Sin wake word -> no detecta
+    assert not w.check("¡Buenos días!")
+    assert not w.check("¡Para mí!")
+
+
+def test_wake_detector_chilean_pronunciation():
+    """Variantes de pronunciación chilena (yeísmo) y separaciones del STT."""
+    w = WhisperWakeDetector("jarvis")
+    # check: todas las variantes activan
+    for variant in [
+        "YARVIS", "yarvis", "LLARVIS", "llarvis",
+        "I ARVIS", "i arvis", "Y ARVIS", "y arvis",
+        "Jarvis", "JARVIS",
+    ]:
+        assert w.check(variant), f"no detectó {variant!r}"
+        assert w.check(f"{variant}, ¿qué hora es?"), f"no detectó {variant!r} con consulta"
+
+    # strip: la consulta posterior se conserva
+    assert w.strip_wake_word("YARVIS, ¿qué hora es?") == "qué hora es?"
+    assert w.strip_wake_word("LLARVIS, dime un chiste") == "dime un chiste"
+    assert w.strip_wake_word("I ARVIS, qué día es hoy") == "qué día es hoy"
+    assert w.strip_wake_word("y arvis apaga la luz") == "apaga la luz"
+    assert w.strip_wake_word("¡YARVIS!") == ""
+    assert w.strip_wake_word("oye llarvis") == ""
+
+
+def test_wake_detector_normalization():
+    """Puntuación, mayúsculas, diacríticos y espacios se toleran."""
+    w = WhisperWakeDetector("jarvis")
+    # Los diacríticos se ignoran en el matching (JÁRVIS -> jarvis)
+    assert w.check("  ¡JÁRVIS!  ")
+    assert w.check("¡YARVIS!")
+    assert w.check("...yarvis...")
+    assert w.check("YARVIS???")
+    # Mayúsculas/espacios extra
+    assert w.check("  y   arvis  ")
+
+
+def test_wake_detector_no_false_positives():
+    """Palabras parecidas NO deben activar la wake word."""
+    w = WhisperWakeDetector("jarvis")
+    for text in [
+        "el arnés está roto",      # contiene 'arv' pero no variante
+        "parvis es un nombre raro",
+        "el servicio al cliente",
+        "llar es un verbo",
+        "y arvejas en la ensalada",
+        "jarvisito",               # sin límite de palabra
+        "soy javierito",           # 'javier' con límite? 'javierito' no casa \b
+    ]:
+        assert not w.check(text), f"falso positivo: {text!r}"
+
+
+# ---------------- Estado ----------------
+
+def test_state_manager_transitions():
+    sm = VoiceStateManager()
+    seen = []
+    sm.subscribe(seen.append)
+    sm.set(VoiceState.STANDBY)
+    sm.set(VoiceState.LISTENING)
+    sm.set(VoiceState.LISTENING)  # sin cambio -> no notifica
+    assert [s.value for s in seen] == ["standby", "listening"]
+    assert sm.is_listening()
+    sm.set(VoiceState.DISABLED)
+    assert not sm.is_listening()
+
+
+# ---------------- Orquestador con componentes simulados ----------------
+
+class FakeSTT:
+    name = "fake"
+    model_size = "fake"
+    last_transcribe_ms = 1.0
+
+    def __init__(self, texts):
+        self._texts = list(texts)
+
+    def transcribe(self, audio, *, sample_rate):
+        return self._texts.pop(0) if self._texts else ""
+
+    def is_ready(self):
+        return True
+
+
+class FakeTTS:
+    name = "fake"
+    sample_rate = 22050
+
+    def synthesize(self, text):
+        return np.zeros(2205, dtype=np.float32)
+
+    def is_ready(self):
+        return True
+
+
+class FakeAudio:
+    def __init__(self):
+        self.played = []
+        self.started = False
+
+    def start_capture(self, cb):
+        self.started = True
+        self._cb = cb
+
+    def stop_capture(self):
+        self.started = False
+
+    def stop_playback(self):
+        pass
+
+    def play(self, audio, *, sample_rate=None, cancel_check=None):
+        self.played.append(len(audio))
+
+
+def _make_manager(stt_texts, chat_results, wake_mode="whisper"):
+    from backend.voice.manager import VoiceConfig, VoiceManager
+
+    audio = FakeAudio()
+    stt = FakeSTT(stt_texts)
+    tts = FakeTTS()
+    chat_calls = []
+
+    async def chat_fn(user_id, text):
+        chat_calls.append((user_id, text))
+        return chat_results.pop(0) if chat_results else {"reply": "ok", "provider": "fake"}
+
+    cfg = VoiceConfig(wake_mode=wake_mode, wake_word="jarvis")
+    mgr = VoiceManager(audio=audio, stt=stt, tts=tts, chat_fn=chat_fn, config=cfg)
+    return mgr, audio, chat_calls
+
+
+def _feed_segment(mgr, audio, seconds=0.5):
+    """Simula un segmento de voz completo a través del VAD."""
+    block = _tone(0.1)
+    silence = _silence(1.0)
+    mgr._on_audio_block(block)          # speech_start
+    mgr._on_audio_block(_tone(seconds)) # voz
+    mgr._on_audio_block(silence)        # speech_end -> encola
+    import time
+    time.sleep(0.2)                     # dejar al worker procesar
+
+
+def test_whisper_mode_wake_then_query():
+    mgr, audio, calls = _make_manager(
+        stt_texts=["jarvis hola", "qué hora es"],
+        chat_results=[{"reply": "son las 5", "provider": "echo"}],
+    )
+    mgr.start()
+    try:
+        _feed_segment(mgr, audio)   # "jarvis hola" -> wake + remainder? 
+        # "jarvis hola": strip -> "hola" -> query directa
+        import time
+        time.sleep(0.5)
+        assert mgr.metrics["wake_detections"] >= 1
+        assert len(calls) >= 1
+        assert calls[0][1] in ("hola", "qué hora es")
+        assert audio.played  # TTS reproducido
+    finally:
+        mgr.stop()
+
+
+def test_manual_mode_no_wake_needed():
+    mgr, audio, calls = _make_manager(
+        stt_texts=["hola jarvis"],
+        chat_results=[{"reply": "buenas", "provider": "echo"}],
+        wake_mode="manual",
+    )
+    mgr.start()
+    try:
+        _feed_segment(mgr, audio)
+        import time
+        time.sleep(0.5)
+        assert len(calls) == 1
+        assert calls[0][1] == "hola jarvis"
+    finally:
+        mgr.stop()
+
+
+def test_stop_releases_state():
+    mgr, audio, _ = _make_manager([], [])
+    mgr.start()
+    mgr.stop()
+    assert mgr.state.state == VoiceState.DISABLED
+    assert not audio.started
+
+
+def test_fallback_tts_uses_primary_then_secondary():
+    from backend.voice.tts.fallback import FallbackTTS
+    from backend.voice.tts.base import TTSError
+
+    class OkTTS:
+        name = "ok"
+        sample_rate = 24000
+        def is_ready(self): return True
+        def synthesize(self, text): return np.ones(100, dtype=np.float32)
+
+    class FailTTS:
+        name = "fail"
+        sample_rate = 22050
+        def is_ready(self): return True
+        def synthesize(self, text): raise TTSError("sin red")
+
+    fb = FallbackTTS(OkTTS(), FailTTS())
+    audio = fb.synthesize("hola")
+    assert len(audio) == 100
+    assert fb.sample_rate == 24000
+
+    fb2 = FallbackTTS(FailTTS(), OkTTS())
+    audio2 = fb2.synthesize("hola")
+    assert len(audio2) == 100
+    assert fb2.sample_rate == 24000  # secondary activo
+    assert fb2.last_error is not None
+
+
+def test_edge_tts_decode_mp3():
+    """Decodificación mp3->float32 sin red (usa un mp3 real de samples)."""
+    from pathlib import Path
+    from backend.voice.tts.edge import EdgeTTS
+
+    sample = Path("data/voices/samples/lorenzo_cl.mp3")
+    if not sample.exists():
+        pytest.skip("muestra edge no disponible")
+    audio = EdgeTTS._decode(sample.read_bytes())
+    assert audio.dtype == np.float32
+    assert audio.size > 1000
+    assert EdgeTTS.sample_rate == 24000
+
+
+async def test_edge_tts_synthesize_from_async_context():
+    """Regresión: synthesize debe funcionar dentro de un event loop activo
+    (endpoint FastAPI). Requiere internet; se omite si edge-tts falla."""
+    from backend.voice.tts.edge import EdgeTTS
+    from backend.voice.tts.base import TTSError
+
+    tts = EdgeTTS(voice="es-CL-LorenzoNeural")
+    if not tts.is_ready():
+        pytest.skip("edge-tts no instalado")
+    try:
+        audio = tts.synthesize("prueba")
+    except TTSError as exc:
+        pytest.skip(f"sin internet o edge-tts no disponible: {exc}")
+    assert audio.size > 100
+    assert audio.dtype == np.float32
+
+
+def test_stt_transcripts_are_logged_and_exposed():
+    """Las transcripciones de standby (sin wake word) deben quedar registradas."""
+    mgr, audio, calls = _make_manager(
+        stt_texts=["buenos días", "qué hora es"],
+        chat_results=[{"reply": "las 5", "provider": "echo"}],
+    )
+    mgr.start()
+    try:
+        _feed_segment(mgr, audio)   # "buenos días" -> standby, sin wake
+        _feed_segment(mgr, audio)   # "qué hora es" -> standby tambien
+        import time
+        time.sleep(0.5)
+        transcripts = mgr.recent_transcripts(10)
+        stt_entries = [t for t in transcripts if t.get("kind") == "stt"]
+        assert len(stt_entries) >= 2
+        assert any("buenos" in t["text"] for t in stt_entries)
+        # No debe haber consulta al cerebro (no hubo wake word)
+        assert len(calls) == 0
+        assert mgr.metrics["wake_detections"] == 0
+    finally:
+        mgr.stop()

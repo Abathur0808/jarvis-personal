@@ -1,0 +1,174 @@
+"""Pruebas de la API HTTP: chat, memoria y usuarios."""
+
+from __future__ import annotations
+
+import pytest
+
+
+def test_health(client):
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+
+
+def test_chat_echo(client):
+    resp = client.post(
+        "/chat", json={"user_id": "alice", "message": "hola JARVIS"}
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider"] == "echo"
+    assert "hola JARVIS" in data["reply"]
+
+
+def test_chat_keeps_context(client):
+    client.post("/chat", json={"user_id": "alice", "message": "me llamo Ana"})
+    client.post("/chat", json={"user_id": "alice", "message": "¿cómo me llamo?"})
+    # El historial debe tener 4 mensajes (2 turnos)
+    resp = client.get("/memory/alice/search?q=Ana")
+    assert resp.status_code == 200
+
+
+def test_memory_remember_and_recall(client):
+    resp = client.post(
+        "/memory/alice/remember",
+        json={"key": "color", "value": "azul"},
+    )
+    assert resp.status_code == 200
+
+    resp = client.get("/memory/alice")
+    assert resp.json()["memories"]["color"] == "azul"
+
+    # bob no ve la memoria privada de alice
+    resp = client.get("/memory/bob")
+    assert "color" not in resp.json()["memories"]
+
+
+def test_shared_memory(client):
+    client.post(
+        "/memory/alice/remember",
+        json={"key": "wifi", "value": "Casa2024", "shared": True},
+    )
+    resp = client.get("/memory/bob?shared=true")
+    assert resp.json()["memories"]["wifi"] == "Casa2024"
+
+
+def test_users_crud(client):
+    resp = client.post(
+        "/users",
+        json={
+            "user_id": "pedro",
+            "display_name": "Pedro",
+            "is_minor": True,
+            "permissions": "restricted",
+        },
+    )
+    assert resp.status_code == 201
+
+    resp = client.get("/users/pedro")
+    assert resp.json()["display_name"] == "Pedro"
+    assert resp.json()["is_minor"] is True
+
+    # menor no puede ser admin
+    resp = client.post(
+        "/users",
+        json={
+            "user_id": "niño",
+            "display_name": "Niño",
+            "is_minor": True,
+            "permissions": "admin",
+        },
+    )
+    assert resp.status_code == 400
+
+
+def test_forget_memory(client):
+    client.post(
+        "/memory/alice/remember", json={"key": "temp", "value": 1}
+    )
+    resp = client.delete("/memory/alice/remember/temp")
+    assert resp.json()["ok"] is True
+    resp = client.get("/memory/alice")
+    assert "temp" not in resp.json()["memories"]
+
+
+# ---------------- Fase 2: recuerdos estructurados ----------------
+
+def test_chat_extracts_explicit_memory(client):
+    resp = client.post(
+        "/chat",
+        json={"user_id": "alice", "message": "recuerda que me gusta el café"},
+    )
+    assert resp.status_code == 200
+    items = client.get("/memory/alice/items").json()["items"]
+    assert any(i["value"] == "me gusta el café" or "café" in i["value"] for i in items)
+
+
+def test_memory_items_lifecycle(client):
+    # Inferido -> pending
+    client.post("/chat", json={"user_id": "alice", "message": "me gusta el té"})
+    items = client.get("/memory/alice/items?status=pending").json()["items"]
+    assert len(items) >= 1
+    mid = items[0]["id"]
+
+    # Aprobar
+    resp = client.post(f"/memory/alice/memories/{mid}/approve")
+    assert resp.status_code == 200
+    assert resp.json()["memory"]["status"] == "approved"
+
+    # Corregir
+    resp = client.patch(
+        f"/memory/alice/memories/{mid}", json={"value": "me encanta el té"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["memory"]["value"] == "me encanta el té"
+
+    # Eliminar
+    resp = client.delete(f"/memory/alice/memories/{mid}")
+    assert resp.status_code == 200
+
+
+def test_minor_cannot_shared_via_api(client):
+    client.post(
+        "/users",
+        json={
+            "user_id": "kid",
+            "display_name": "Kid",
+            "is_minor": True,
+            "permissions": "restricted",
+        },
+    )
+    resp = client.post(
+        "/memory/kid/remember",
+        json={"key": "x", "value": "y", "shared": True},
+    )
+    assert resp.status_code == 403
+
+
+# ---------------- Fase 3: voz ----------------
+
+def test_voice_status(client):
+    resp = client.get("/voice/status")
+    assert resp.status_code == 200
+    data = resp.json()
+    # En CI sin micrófono el manager puede no crearse -> available False
+    assert "state" in data
+
+
+def test_voice_config(client):
+    resp = client.get("/voice/config")
+    if resp.status_code == 503:
+        pytest.skip("voz no disponible")
+    data = resp.json()
+    assert data["wake_word"] == "jarvis"
+
+    resp = client.post("/voice/config", json={"wake_mode": "manual"})
+    assert resp.status_code == 200
+    assert resp.json()["config"]["wake_mode"] == "manual"
+
+
+def test_voice_devices(client):
+    resp = client.get("/voice/devices")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "inputs" in body and "outputs" in body

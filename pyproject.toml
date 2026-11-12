@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-personal"
+version = "0.1.0"
+description = "JARVIS Personal — asistente personal de IA modular, voz y memoria (proyecto independiente)"
+requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "httpx>=0.27",
+    # Fase 3 — voz (todas locales, gratuitas)
+    "sounddevice>=0.5",
+    "faster-whisper>=1.0",
+    "piper-tts>=1.2",
+    "edge-tts>=7.0",
+    "soundfile>=0.12",
+    # E2 — Fish Audio WebSocket TTS (protocolo MessagePack)
+    "msgpack>=1.0,<2.0",
+    # E3 — STT CUDA: runtimes CUDA 12 que ctranslate2 necesita en Windows
+    # (cublas64_12.dll, cudnn64_9.dll). Solo Windows; en Linux CUDA va por driver.
+    "nvidia-cublas-cu12>=12.9,<13; platform_system == 'Windows'",
+    "nvidia-cudnn-cu12>=9.2,<10; platform_system == 'Windows'",
+    # Fase 6 — app de escritorio Windows
+    "pywebview>=5.0",
+    "pystray>=0.19",
+    "pillow>=10.0",
+    # MARK 7.5 — notificaciones nativas de cambio de dispositivo de audio de
+    # Windows (IMMNotificationClient). Necesario para detectar en caliente el
+    # cambio del predeterminado de salida sin sondeos lentos. Solo Windows;
+    # en otras plataformas se usa sondeo de sounddevice como respaldo.
+    "pycaw>=20250927; platform_system == 'Windows'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+jarvis = "backend.main:run"
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
