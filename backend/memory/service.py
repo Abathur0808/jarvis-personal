@@ -961,11 +961,19 @@ class MemoryService:
             f"Mensaje: {text}"
         )
         try:
-            raw = await generate_fn(
+            result = await generate_fn(
                 [{"role": "user", "content": prompt}],
                 system="Eres un extractor de datos personales. Solo JSON.",
             )
         except Exception:  # noqa: BLE001
+            return []
+
+        # BrainManager.generate devuelve (texto, proveedor); algunos
+        # adaptadores/test doubles devuelven directamente texto. Normalizar
+        # aquí evita pasar una tupla al parser JSON y fallar silenciosamente
+        # después de haber completado la respuesta conversacional.
+        raw = result[0] if isinstance(result, tuple) else result
+        if not isinstance(raw, str) or not raw.strip():
             return []
         return self._parse_llm_memories(user_id, raw, is_minor=is_minor)
 
