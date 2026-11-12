@@ -26,13 +26,16 @@ EXCLUDED_MESSAGE_IDS: frozenset[int] = frozenset(
 DEFAULT_EXCLUDED_PROFILE_ID = "default"
 
 
-def is_excluded(message_id: int, user_id: str) -> bool:
+def is_excluded(
+    message_id: int,
+    user_id: str,
+    excluded_ids: frozenset[int] | None = None,
+) -> bool:
     """Excluye IDs de depuración solo del perfil al que pertenecen.
 
     Los IDs SQLite son globales para la base de datos; aplicar esta lista a
     todos los usuarios ocultaría mensajes legítimos de otros perfiles.
+    excluded_ids permite inyectar un conjunto en pruebas sin mutar estado global.
     """
-    return (
-        user_id == DEFAULT_EXCLUDED_PROFILE_ID
-        and message_id in EXCLUDED_MESSAGE_IDS
-    )
+    ids = EXCLUDED_MESSAGE_IDS if excluded_ids is None else excluded_ids
+    return user_id == DEFAULT_EXCLUDED_PROFILE_ID and message_id in ids
