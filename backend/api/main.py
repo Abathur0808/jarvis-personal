@@ -162,6 +162,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return profile.display_name
         except Exception:  # noqa: BLE001
             pass
+        # El onboarding conserva el nombre junto al user_id que luego
+        # adopta VoiceManager. Consultarlo aquí evita que el cerebro olvide
+        # la identidad recién registrada antes de que exista un recuerdo KV.
+        try:
+            onboarding = getattr(app.state, "onboarding_manager", None)
+            onboarding_state = getattr(onboarding, "state", None)
+            if (
+                onboarding_state is not None
+                and getattr(onboarding_state, "user_id", None) == user_id
+                and getattr(onboarding_state, "user_name", None)
+            ):
+                return str(onboarding_state.user_name)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             for it in app.state.memory_service.list_memories(
                 user_id, status="approved", include_shared=False
