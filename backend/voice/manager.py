@@ -3539,6 +3539,28 @@ class VoiceManager:
             "aec3_noise_suppression", "aec3_high_pass", "aec3_auto_gain",
         }
         audio_engine_changed = False
+        config_migrated = False
+
+        # Versiones anteriores guardaron aquí el nombre de la API (WASAPI/MME),
+        # aunque el contrato actual espera un modo de selección. Normalizarlo
+        # evita que se ignore silenciosamente el stable_id persistido.
+        valid_input_modes = {"auto", "aver", "intel", "system", "manual"}
+        input_mode = data.get("input_device_mode")
+        if input_mode is not None and input_mode not in valid_input_modes:
+            data["input_device_mode"] = "manual" if data.get("input_device_id") else "auto"
+            config_migrated = True
+
+        valid_output_modes = {"auto", "system", "manual"}
+        output_mode = data.get("output_device_mode")
+        if output_mode is not None and output_mode not in valid_output_modes:
+            if data.get("output_follow_windows", True):
+                data["output_device_mode"] = "auto"
+            else:
+                data["output_device_mode"] = (
+                    "manual" if data.get("output_device_id") else "auto"
+                )
+            config_migrated = True
+
         for key in self._PERSIST_KEYS:
             if key in data and hasattr(self.config, key):
                 value = data[key]
@@ -3559,6 +3581,8 @@ class VoiceManager:
                 if self.config.wake_mode == "whisper"
                 else ManualWakeDetector()
             )
+        if config_migrated:
+            self._persist_config()
 
     def _persist_config(self) -> None:
         import json

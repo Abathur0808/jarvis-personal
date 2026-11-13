@@ -201,6 +201,88 @@ class OnboardingManager:
             self._show_error(f"Audio capture failed: {exc}")
             return None
     
+    def _select_configured_input_device(self, input_devices: list[Any]) -> Any | None:
+        """Conserva el micrófono configurado por VoiceManager durante onboarding.
+
+        Nunca elige ciegamente input_devices[0]: PortAudio suele enumerar
+        primero el alias "Microsoft Sound Mapper", que no identifica el
+        micrófono físico que JARVIS tiene configurado.
+        """
+        if not input_devices:
+            return None
+
+        config = getattr(self._voice_manager, "config", None)
+        configured_stable_id = getattr(config, "input_device_id", None)
+        if configured_stable_id:
+            selected = next(
+                (
+                    device for device in input_devices
+                    if getattr(device, "stable_id", None) == configured_stable_id
+                ),
+                None,
+            )
+            if selected is not None:
+                return selected
+
+        # El índice de runtime es secundario: puede cambiar entre sesiones,
+        # pero sirve como respaldo si el stable_id aún no fue persistido.
+        for index in (
+            getattr(config, "input_device", None),
+            getattr(self._audio_manager, "input_device", None),
+        ):
+            if index is None:
+                continue
+            selected = next(
+                (device for device in input_devices if device.index == index),
+                None,
+            )
+            if selected is not None:
+                return selected
+
+        # Reutilizar el mismo resolver de VoiceManager para respetar
+        # mic_preference (AVerMedia/Intel) y sus reglas de fallback.
+        resolver = getattr(self._voice_manager, "_resolve_input_device", None)
+        if callable(resolver):
+            try:
+                resolved_index, _mode, resolved_stable_id = resolver()
+                selected = next(
+                    (
+                        device for device in input_devices
+                        if device.index == resolved_index
+                        or (
+                            resolved_stable_id
+                            and getattr(device, "stable_id", None) == resolved_stable_id
+                        )
+                    ),
+                    None,
+                )
+                if selected is not None:
+                    return selected
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Último fallback determinista: priorizar el micrófono físico
+        # AVerMedia antes que aliases virtuales/default de PortAudio.
+        selected = next(
+            (
+                device for device in input_devices
+                if any(
+                    token in (device.name or "").lower()
+                    for token in ("avermedia", "aver media", "am310")
+                )
+            ),
+            None,
+        )
+        if selected is not None:
+            return selected
+
+        default_index = AudioManager.default_input_device()
+        selected = next(
+            (device for device in input_devices if device.index == default_index),
+            None,
+        )
+        return selected or input_devices[0]
+
     def _validate_audio_quality(
         self,
         audio: np.ndarray,
@@ -552,26 +634,41 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
             return
         
-        # Mostrar dispositivos disponibles
+        # Mostrar dispositivos disponibles sin asumir que el primero es el físico.
         device_list = "\n".join([
             f"{i+1}. {d.name} ({d.max_input_channels} channels, {d.default_samplerate:.0f} Hz)"
-            for i, d in enumerate(input_devices[:5])  # Mostrar primeros 5
+            for i, d in enumerate(input_devices[:8])
         ])
-        
+
+        selected_device = self._select_configured_input_device(input_devices)
+        if selected_device is None:
+            self._show_error("No pude resolver un micrófono de entrada válido.")
+            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
+            return
+        device_index = selected_device.index
+        stable_id = getattr(selected_device, "stable_id", None)
+
         device_message = (
-            f"He detectado estos micrófonos disponibles:\n{device_list}\n\n"
-            "Voy a usar el primero que encontré, que suele ser el de mejor calidad. "
-            "Si prefieres otro, puedes cambiarlo después en los ajustes."
+            f"He detectado estos dispositivos de entrada:\n{device_list}\n\n"
+            f"Mantendré el micrófono configurado para JARVIS: {selected_device.name}. "
+            "No cambiaré al dispositivo predeterminado de Windows si ya tienes uno seleccionado."
         )
         self._show_instruction(device_message)
-        await self._speak("He detectado varios micrófonos. Usaré el primero disponible.")
-        
-        # Seleccionar primer dispositivo disponible
-        selected_device = input_devices[0]
-        device_index = selected_device.index
-        
-        # Configurar el dispositivo en el AudioManager
-        self._audio_manager.set_devices(input_device=device_index)
+        await self._speak(f"Usaré el micrófono configurado: {selected_device.name}.")
+
+        # Si el dispositivo resuelto difiere del activo, sincronizar también
+        # VoiceManager para que config, captura y onboarding no diverjan.
+        current_index = getattr(self._audio_manager, "input_device", None)
+        if current_index != device_index:
+            updater = getattr(self._voice_manager, "update_config", None)
+            if callable(updater) and stable_id:
+                updater(
+                    input_device=device_index,
+                    input_device_id=stable_id,
+                    input_device_mode="manual",
+                )
+            else:
+                self._audio_manager.set_devices(input_device=device_index)
         
         self._state_manager.set_devices(
             input_device=str(device_index),
@@ -611,6 +708,10 @@ class OnboardingManager:
             "duration": len(test_audio) / 16000,
             "device_name": selected_device.name,
             "device_index": device_index,
+            "device_stable_id": stable_id,
+            "hostapi_name": getattr(selected_device, "hostapi_name", ""),
+            "sample_rate": 16000,
+            "captured_at": time.time(),
         }
         
         self._state_manager.set_test_result("microphone_test", quality_assessment)
