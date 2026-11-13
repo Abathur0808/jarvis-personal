@@ -16,7 +16,7 @@ from typing import Any
 from backend.memory.context_filter import EXCLUDED_MESSAGE_IDS, is_excluded
 from backend.memory.database import Database
 from backend.memory.extractor import is_sensitive
-from backend.memory.fts import sanitize_fts_query
+from backend.memory.fts import sanitize_recall_query
 
 ROLES = ("user", "assistant", "system")
 
@@ -180,7 +180,7 @@ class MemoryRepository:
 
     def search_messages(self, user_id: str, query: str, limit: int = 10) -> list[str]:
         """Busca contexto histórico relevante sin reinyectar datos excluidos."""
-        fts_query = sanitize_fts_query(query)
+        fts_query = sanitize_recall_query(query)
         if not fts_query or limit <= 0:
             return []
 
