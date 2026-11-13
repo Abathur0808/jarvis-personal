@@ -487,7 +487,8 @@ class ConversationManager:
                         user_id, status="approved", include_shared=allow_shared
                     )
                     memories.extend(
-                        f"{i.key}: {i.value}" for i in approved[:10]
+                        f"[RECUERDO APROBADO | categoria={i.category} | tipo={i.kind or 'fact'} | certeza={i.epistemic or 'desconocida'} | origen={i.source}] {i.key}: {i.value}"
+                        for i in approved[:10]
                     )
                 except Exception:  # noqa: BLE001
                     pass
