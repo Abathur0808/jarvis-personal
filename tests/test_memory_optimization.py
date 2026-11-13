@@ -96,15 +96,19 @@ def test_related_question_retrieves_memory(tmp_path):
     db.close()
 
 
-def test_kv_store_relevance_filter(tmp_path):
-    """kv_store solo se inyecta si comparte tema con la consulta."""
+def test_legacy_kv_is_only_loaded_on_explicit_memory_request(tmp_path):
+    """El KV heredado carece de aprobación/procedencia y no entra automáticamente."""
     db, repo, svc, brain, conv = _make(tmp_path)
     repo.remember("u1", "favorite_color", "azul")
     repo.remember("u1", "wifi_password_hint", "router del salón")
     _chat(conv, "u1", "¿cuál es mi color favorito?")
+    assert "azul" not in _system(brain)
+    assert "router" not in _system(brain)
+    _chat(conv, "u1", "¿qué recuerdas de mí?")
     sys = _system(brain)
     assert "azul" in sys
-    assert "router" not in sys  # sin relación -> no se inyecta
+    assert "router" in sys
+    assert "MEMORIA LEGADA PRIVADA" in sys
     db.close()
 
 
@@ -172,7 +176,7 @@ def test_no_duplicate_injection(tmp_path):
     repo.remember("u1", "favorite_comida", "lasaña")
     _chat(conv, "u1", "¿cuál es mi comida favorita?")
     sys = _system(brain)
-    assert sys.count("lasaña") <= 2  # kv + structured, pero no repetidos
+    assert sys.count("lasaña") == 1  # el KV heredado no se mezcla con memoria aprobada
     # build_messages dedup exacto
     _, msgs = build_messages([], memories=["a: 1", "a: 1", "b: 2"])
     assert msgs == []
