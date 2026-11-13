@@ -1,1 +1,339 @@
-<!doctype html><html lang="es"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><meta name="theme-color" content="#03050a"/><meta name="description" content="JARVIS Personal — interfaz de inteligencia"/><title>JARVIS — Personal Intelligence</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>J.A.R.V.I.S — Deep Space Interface</title>
+<link rel="stylesheet" href="./legacy/holographic.css">
+<link rel="stylesheet" href="./space.css">
+</head>
+<body>
+
+<!-- Fondo holográfico -->
+<div class="holo-background">
+  <div class="holo-grid"></div>
+  <div class="holo-vignette"></div>
+  <div class="holo-scanlines"></div>
+  <div class="holo-glow" id="holo-glow"></div>
+</div>
+
+<!-- Navegación holográfica -->
+<nav class="holo-nav">
+  <div class="holo-brand">
+    <div class="holo-brand-icon"></div>
+    <span class="holo-brand-text">J.A.R.V.I.S</span>
+  </div>
+  
+  <div class="holo-nav-menu">
+    <button class="holo-nav-item active" data-view="core">NÚCLEO</button>
+    <button class="holo-nav-item" data-view="chat">CANAL</button>
+    <button class="holo-nav-item" data-view="control">CONTROL</button>
+    <button class="holo-nav-item" data-view="brain">INTELIGENCIA</button>
+    <button class="holo-nav-item" data-view="tools">HERRAMIENTAS</button>
+    <button class="holo-nav-item" data-view="agent">AGENTE</button>
+    <button class="holo-nav-item" data-view="memory">MEMORIA</button>
+    <button class="holo-nav-item" data-view="activity">REGISTRO</button>
+    <button class="holo-nav-item" data-view="devices">DISPOSITIVOS</button>
+    <button class="holo-nav-item" data-view="config">CONFIG</button>
+    <button class="holo-nav-item" data-view="onboarding">ONBOARDING</button>
+  </div>
+  
+  <div class="holo-nav-status">
+    <span class="holo-clock" id="holo-clock">--:--:--</span>
+    <div class="holo-status-dot"></div>
+  </div>
+</nav>
+
+<!-- Contenedor principal -->
+<main class="holo-container">
+
+  <!-- Vista: Núcleo -->
+  <section id="view-core" class="holo-view active">
+    <div class="holo-core-stage">
+      
+      <!-- Centro: Núcleo holográfico -->
+      <div class="holo-core-center">
+        <div class="holo-core-frame">
+          <div class="holo-core-corners">
+            <span class="holo-corner tl"></span>
+            <span class="holo-corner tr"></span>
+            <span class="holo-corner bl"></span>
+            <span class="holo-corner br"></span>
+          </div>
+          <canvas id="sphere" class="holo-core-canvas"></canvas>
+        </div>
+        
+        <div class="holo-core-readout">
+          <div class="holo-core-name">J.A.R.V.I.S</div>
+          <div id="core-state" class="holo-core-state">INICIALIZANDO</div>
+        </div>
+        
+        <!-- Indicadores de actividad -->
+        <div class="holo-activity-ring">
+          <div class="holo-act-item holo-act-stt" id="act-stt"><i></i>STT</div>
+          <div class="holo-act-item holo-act-think" id="act-think"><i></i>PENSANDO</div>
+          <div class="holo-act-item holo-act-mem" id="act-mem"><i></i>MEMORIA</div>
+        </div>
+      </div>
+      
+      <!-- Panel lateral: Chat -->
+      <aside class="holo-chat-panel">
+        <div class="holo-chat-header">// CANAL DE COMUNICACIÓN</div>
+        <div id="chat-log-core" class="holo-chat-log"></div>
+        <div class="holo-chat-input">
+          <textarea id="chat-input-core" rows="1" placeholder="Escribe a JARVIS…" autocomplete="off"></textarea>
+          <button id="btn-send-core">➤</button>
+        </div>
+      </aside>
+      
+    </div>
+    
+    <!-- Panel de estado -->
+    <div class="holo-state-panel" id="state-context">
+      <div class="holo-state-label">EN ESPERA</div>
+      <div class="holo-state-description">JARVIS está en espera</div>
+    </div>
+    
+    <!-- Controles inferiores -->
+    <footer class="holo-controls">
+      <button id="btn-listen" class="holo-btn">▶ ESCUCHA</button>
+      <button id="btn-ptt" class="holo-btn">◉ PUSH-TO-TALK</button>
+      <button id="btn-conv" class="holo-btn">⇄ CONVERSACIÓN</button>
+      <button id="btn-priv" class="holo-btn holo-btn-warn">◈ PRIVADO</button>
+    </footer>
+  </section>
+
+  <!-- Vista: Canal (Telemetría) -->
+  <section id="view-chat" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// TELEMETRÍA DE VOZ</div>
+      <div class="holo-grid-2">
+        <div class="holo-panel">
+          <div class="holo-panel-header">// ENTRADA</div>
+          <div class="holo-panel-content">
+            <div class="holo-row"><span class="holo-row-label">MICRÓFONO</span><span class="holo-row-value" id="mic-state">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">NIVEL DE ENTRADA</span>
+              <div class="holo-meter"><div class="holo-meter-fill" id="mic-meter"></div></div>
+            </div>
+            <div class="holo-row"><span class="holo-row-label">WHISPER STT</span><span class="holo-row-value" id="stt-state">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">WAKE WORD</span><span class="holo-row-value" id="wake-state">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">ÚLTIMA ACTIVACIÓN</span><span class="holo-row-value" id="last-wake">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">ÚLTIMA TRANSCRIPCIÓN</span><span class="holo-row-value" id="last-transcript">—</span></div>
+          </div>
+          <div class="holo-panel-footer">SISTEMA DE VOZ v3</div>
+        </div>
+        
+        <div class="holo-panel">
+          <div class="holo-panel-header">// SALIDA Y PROCESAMIENTO</div>
+          <div class="holo-panel-content">
+            <div class="holo-row"><span class="holo-row-label">MOTOR TTS</span><span class="holo-row-value" id="tts-engine">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">SALIDA DE AUDIO</span><span class="holo-row-value" id="audio-out">—</span></div>
+            <div class="holo-row"><span class="holo-row-label">CONSULTAS</span><span class="holo-row-value" id="m-queries">0</span></div>
+            <div class="holo-row"><span class="holo-row-label">WAKE DETECTIONS</span><span class="holo-row-value" id="m-wake">0</span></div>
+            <div class="holo-row"><span class="holo-row-label">SEGMENTOS STT</span><span class="holo-row-value" id="m-segments">0</span></div>
+            <div class="holo-row"><span class="holo-row-label">TIEMPO STT</span><span class="holo-row-value" id="m-stt-ms">0 ms</span></div>
+            <div class="holo-row"><span class="holo-row-label">TIEMPO TTS</span><span class="holo-row-value" id="m-tts-ms">0 ms</span></div>
+            <div class="holo-row"><span class="holo-row-label">OLLAMA</span><span class="holo-row-value" id="ollama-state">—</span></div>
+            <div id="error-box" class="holo-error hidden"></div>
+          </div>
+          <div class="holo-panel-footer">NÚCLEO DE PROCESAMIENTO</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Vista: Control -->
+  <section id="view-control" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// SISTEMAS DE CONTROL</div>
+      <div class="holo-grid-cards" id="ctl-grid"></div>
+      <div class="holo-page-header">// PRUEBAS DE HARDWARE</div>
+      <div class="holo-actions">
+        <button id="btn-test-mic" class="holo-btn">◉ PROBAR MICRÓFONO</button>
+        <button id="btn-test-voice" class="holo-btn">◈ PROBAR VOZ</button>
+        <span id="test-msg" class="holo-msg-text"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Vista: Inteligencia -->
+  <section id="view-brain" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// CENTRO DE INTELIGENCIA</div>
+      <div id="brain-info" class="holo-panel-content"></div>
+      <div class="holo-brain-note" id="brain-note"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Herramientas -->
+  <section id="view-tools" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// REGISTRO DE HERRAMIENTAS</div>
+      <div id="tools-list" class="holo-tools-list"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Agente -->
+  <section id="view-agent" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// MOTOR DE AGENTE — PLANIFICAR · EJECUTAR · VERIFICAR</div>
+      <div class="holo-agent-input">
+        <input id="agent-objective" type="text" placeholder="Objetivo: «revisa el estado de mi sistema y dime si hay algo que necesite atención»" class="holo-input">
+        <button id="btn-agent-run" class="holo-btn holo-btn-primary">▶ EJECUTAR</button>
+      </div>
+      <div id="agent-tasks" class="holo-agent-tasks"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Memoria -->
+  <section id="view-memory" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// MEMORIA DEL SISTEMA</div>
+      <div class="holo-mem-toolbar">
+        <select id="mem-user" class="holo-select"></select>
+        <select id="mem-status" class="holo-select">
+          <option value="">Todos los estados</option>
+          <option value="approved">Aprobados</option>
+          <option value="pending">Pendientes</option>
+          <option value="rejected">Rechazados</option>
+        </select>
+        <button id="btn-mem-refresh" class="holo-btn">ACTUALIZAR</button>
+      </div>
+      <div id="mem-list" class="holo-mem-list"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Registro -->
+  <section id="view-activity" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// REGISTRO DE ACTIVIDAD</div>
+      <div id="act-log" class="holo-act-log"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Dispositivos -->
+  <section id="view-devices" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// DISPOSITIVOS DE AUDIO</div>
+      <div id="dev-list" class="holo-dev-list"></div>
+      <div class="holo-page-header">// MOTOR DE VOZ</div>
+      <div id="tts-info" class="holo-panel-content"></div>
+    </div>
+  </section>
+
+  <!-- Vista: Configuración -->
+  <section id="view-config" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// CONFIGURACIÓN DE VOZ</div>
+      <div class="holo-config-grid" id="cfg-form"></div>
+      <button id="btn-cfg-save" class="holo-btn holo-btn-primary">GUARDAR CONFIGURACIÓN</button>
+      <div id="cfg-msg" class="holo-msg-text"></div>
+      
+      <div class="holo-page-header" style="margin-top: var(--space-lg);">// CEREBRO DE IA</div>
+      <div class="holo-panel">
+        <div class="holo-panel-content">
+          <div class="holo-row">
+            <span class="holo-row-label">PROVEEDOR ACTIVO</span>
+            <select id="brain-provider" class="holo-select">
+              <option value="ollama">Ollama (Local)</option>
+              <option value="gemini">Gemini (Google)</option>
+              <option value="groq">Groq API</option>
+              <option value="openai_compat">OpenAI Compatible</option>
+              <option value="echo">Echo (Test)</option>
+            </select>
+          </div>
+          <div class="holo-row">
+            <span class="holo-row-label">MODELO</span>
+            <select id="brain-model" class="holo-select">
+              <option value="">— Seleccionar modelo —</option>
+            </select>
+          </div>
+          <div class="holo-row">
+            <span class="holo-row-label">MOTIVO DEL CAMBIO</span>
+            <input type="text" id="brain-reason" class="holo-input" placeholder="Opcional: razón del cambio" style="flex: 1;">
+          </div>
+          <div style="margin-top: var(--space-md); display: flex; gap: var(--space-sm);">
+            <button id="btn-brain-apply" class="holo-btn holo-btn-primary">APLICAR CAMBIOS</button>
+            <button id="btn-brain-refresh" class="holo-btn">ACTUALIZAR MODELOS</button>
+          </div>
+          <div id="brain-status" class="holo-msg-text" style="margin-top: var(--space-sm);"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Vista: Onboarding -->
+  <section id="view-onboarding" class="holo-view">
+    <div class="holo-page">
+      <div class="holo-page-header">// ASISTENTE DE CONFIGURACIÓN DE VOZ</div>
+      <div id="onboarding-container" class="holo-onboarding">
+        <div id="onboarding-welcome" class="holo-onboarding-step">
+          <div class="holo-onboarding-title">¡Bienvenido a JARVIS!</div>
+          <div class="holo-onboarding-desc">Soy tu asistente personal de voz. Para comenzar, necesito aprender a reconocerte y configurar tu entorno de audio.</div>
+          <button id="btn-onboarding-start" class="holo-btn holo-btn-primary">COMENZAR CONFIGURACIÓN</button>
+        </div>
+        <div id="onboarding-progress" class="holo-onboarding-progress hidden">
+          <div class="holo-progress-bar">
+            <div id="progress-fill" class="holo-progress-fill"></div>
+          </div>
+          <div id="progress-text" class="holo-progress-text">0%</div>
+        </div>
+        <div id="onboarding-steps" class="holo-onboarding-steps hidden">
+          <div class="holo-step-indicator">
+            <div class="holo-step-dot active" data-step="0"></div>
+            <div class="holo-step-dot" data-step="1"></div>
+            <div class="holo-step-dot" data-step="2"></div>
+            <div class="holo-step-dot" data-step="3"></div>
+            <div class="holo-step-dot" data-step="4"></div>
+            <div class="holo-step-dot" data-step="5"></div>
+            <div class="holo-step-dot" data-step="6"></div>
+            <div class="holo-step-dot" data-step="7"></div>
+            <div class="holo-step-dot" data-step="8"></div>
+          </div>
+          <div id="current-step-name" class="holo-current-step-name">Bienvenida</div>
+        </div>
+        <div id="onboarding-content" class="holo-onboarding-content hidden">
+          <div id="onboarding-instruction" class="holo-onboarding-instruction"></div>
+          <div id="onboarding-audio-indicator" class="holo-audio-indicator hidden">
+            <div class="holo-audio-bars">
+              <div class="holo-audio-bar"></div>
+              <div class="holo-audio-bar"></div>
+              <div class="holo-audio-bar"></div>
+              <div class="holo-audio-bar"></div>
+              <div class="holo-audio-bar"></div>
+            </div>
+            <div class="holo-audio-label">ESCUCHANDO...</div>
+          </div>
+          <div id="onboarding-quality" class="holo-quality-indicator hidden">
+            <div class="holo-quality-label">CALIDAD DEL AUDIO</div>
+            <div class="holo-quality-meter">
+              <div id="quality-fill" class="holo-quality-fill"></div>
+            </div>
+            <div id="quality-text" class="holo-quality-text">—</div>
+          </div>
+          <div id="onboarding-results" class="holo-onboarding-results hidden"></div>
+          <div id="onboarding-error" class="holo-onboarding-error hidden"></div>
+          <div class="holo-onboarding-actions">
+            <button id="btn-onboarding-next" class="holo-btn holo-btn-primary hidden">CONTINUAR</button>
+            <button id="btn-onboarding-retry" class="holo-btn hidden">REINTENTAR</button>
+            <button id="btn-onboarding-cancel" class="holo-btn holo-btn-warn">CANCELAR</button>
+          </div>
+        </div>
+        <div id="onboarding-complete" class="holo-onboarding-complete hidden">
+          <div class="holo-completion-icon">✓</div>
+          <div class="holo-completion-title">¡CONFIGURACIÓN COMPLETADA!</div>
+          <div class="holo-completion-desc">JARVIS está listo para ayudarte. Puedes decir 'JARVIS' para activarme en cualquier momento.</div>
+          <div id="completion-score" class="holo-completion-score"></div>
+          <button id="btn-onboarding-finish" class="holo-btn holo-btn-primary">FINALIZAR</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script src="./legacy/hologram-state.js"></script>
+<script src="./legacy/sphere.js"></script>
+<script src="./legacy/app.js?v=20261113a"></script>
+</body>
+</html>
