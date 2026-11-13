@@ -49,6 +49,14 @@ class FakeAudioManager:
     def stop_capture(self):
         self.stopped += 1
         self.is_capturing = False
+        self.callback = None
+
+    def restart_capture(self):
+        callback = self.callback
+        if callback is None:
+            return
+        self.stop_capture()
+        self.start_capture(callback)
 
     def add_capture_listener(self, listener):
         self.listeners.add(listener)
@@ -254,3 +262,22 @@ async def test_ambient_calibration_accepts_silence_without_weakening_voice_gate(
     assert np.max(np.abs(ambient)) == 0.0
     assert manager._validate_audio_quality(ambient, 16000, allow_silence=True) is True
     assert manager._validate_audio_quality(ambient, 16000) is False
+
+
+@pytest.mark.asyncio
+async def test_selected_microphone_restarts_exclusive_onboarding_stream(tmp_path):
+    audio = FakeAudioManager(active=True)
+    audio.callback = lambda *_args: None
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+    manager._onboarding_capture_stream_started = True
+    original_starts = audio.started
+    original_stops = audio.stopped
+
+    await manager._restart_onboarding_capture_stream()
+
+    assert audio.started == original_starts + 1
+    assert audio.stopped == original_stops + 1
+    assert audio.is_capturing is True
