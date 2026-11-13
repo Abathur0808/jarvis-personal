@@ -579,7 +579,7 @@ class MemoryService:
         El llamador DEBE etiquetarlos como no confirmados; nunca se
         devuelven como hechos.
         """
-        fts_query = sanitize_fts_query(query)
+        fts_query = sanitize_recall_query(query)
         if not fts_query:
             return []
         shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
