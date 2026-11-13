@@ -1522,6 +1522,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     voice_manager=app.state.voice if app.state.voice else None,
                     stt_engine=app.state.voice._stt if app.state.voice else None,
                 )
+                # Al iniciar con onboarding ya completado, restaurar también
+                # la barrera biométrica del runtime de voz.
+                if app.state.voice is not None:
+                    app.state.voice.configure_speaker_verification(
+                        app.state.speaker_verifier,
+                        app.state.speaker_profile_manager,
+                        required=(
+                            app.state.onboarding_manager.state.status.value == "completed"
+                        ),
+                    )
                 # Asignar el conversation_manager al onboarding manager
                 if conv_manager:
                     app.state.onboarding_manager._conversation_manager = conv_manager
