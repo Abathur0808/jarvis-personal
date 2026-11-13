@@ -46,7 +46,7 @@ class BrainConfig:
     openai_base_url: str = ""
     openai_model: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
-    gemini_model: str = "gemini-2.0-flash-exp"
+    gemini_model: str = "gemini-3.8-flash"
     # Cadena de fallback: proveedores a intentar en orden si el principal falla.
     fallback_providers: tuple[str, ...] = field(default_factory=tuple)
 
@@ -84,7 +84,7 @@ def load_settings() -> Settings:
             openai_base_url=_env("JARVIS_OPENAI_BASE_URL", ""),
             openai_model=_env("JARVIS_OPENAI_MODEL", ""),
             groq_model=_env("JARVIS_GROQ_MODEL", "llama-3.3-70b-versatile"),
-            gemini_model=_env("JARVIS_GEMINI_MODEL", "gemini-2.0-flash-exp"),
+            gemini_model=_env("JARVIS_GEMINI_MODEL", "gemini-3.8-flash"),
             fallback_providers=fallbacks,
         ),
     )
