@@ -14,6 +14,7 @@ naturales). Esta función:
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
 
@@ -30,3 +31,43 @@ def sanitize_fts_query(text: str) -> str:
         if t.lower() not in _FTS_KEYWORDS
     ]
     return " OR ".join(tokens)
+
+
+# Consultas de recuperación personal: retirar conectores y verbos de
+# petición para que «¿qué hora es?» no coincida con cualquier recuerdo
+# que contenga palabras frecuentes como «es», «mi» o «que».
+_RECALL_STOPWORDS = {
+    "a", "al", "algo", "ante", "asi", "aunque", "bajo", "bien", "cada",
+    "como", "con", "contra", "cual", "cuales", "cuando", "cuanto", "cuanta",
+    "cuantos", "cuantas", "de", "del", "desde", "donde", "dos", "durante",
+    "e", "el", "ella", "ellas", "ello", "ellos", "en", "entre", "era", "erais",
+    "eran", "eras", "eres", "es", "esa", "esas", "ese", "eso", "esos", "esta",
+    "estaba", "estaban", "estado", "estamos", "estan", "estar", "estas", "este",
+    "esto", "estos", "fue", "fueron", "ha", "habia", "habian", "han", "has",
+    "hay", "la", "las", "le", "les", "lo", "los", "mas", "me", "mi", "mis",
+    "muy", "nada", "ni", "no", "nos", "nosotros", "nuestra", "nuestro", "o",
+    "os", "otra", "otro", "otros", "para", "pero", "poco", "por", "porque",
+    "que", "quien", "quienes", "se", "sea", "ser", "si", "sin", "sobre", "son",
+    "su", "sus", "te", "tengo", "tenemos", "tener", "tiene", "tienen", "tienes",
+    "todo", "todos", "tu", "tus", "un", "una", "uno", "unos", "unas", "y", "ya",
+    "yo", "dime", "puedes", "podrias", "quiero", "recuerda", "recuerdas",
+    "recuerdo", "recuerdos", "memoria", "memorias", "guardado", "guardada",
+    "guardados", "guardadas", "sabes", "saber", "sobre", "favor", "hablame",
+    "cuentame", "aprendido", "aprendida",
+}
+
+
+def sanitize_recall_query(text: str) -> str:
+    """Consulta FTS de memoria con tokens sustantivos, sin stopwords conversacionales."""
+    if not text:
+        return ""
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    tokens = [
+        token for token in _TOKEN_RE.findall(normalized)
+        if len(token) >= 3
+        and token not in _FTS_KEYWORDS
+        and token not in _RECALL_STOPWORDS
+    ]
+    # Evita consultas desproporcionadas generadas por transcripciones largas.
+    return " OR ".join(dict.fromkeys(tokens[:16]))
