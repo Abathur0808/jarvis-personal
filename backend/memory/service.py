@@ -1019,6 +1019,7 @@ class MemoryService:
         provider_name: str,
         generate_fn,
         is_minor: bool = False,
+        source_message_id: int | None = None,
     ) -> list[MemoryItem]:
         """Extracción inteligente usando el proveedor de IA activo.
 
@@ -1053,10 +1054,14 @@ class MemoryService:
         raw = result[0] if isinstance(result, tuple) else result
         if not isinstance(raw, str) or not raw.strip():
             return []
-        return self._parse_llm_memories(user_id, raw, is_minor=is_minor)
+        return self._parse_llm_memories(
+            user_id, raw, is_minor=is_minor,
+            source_message_id=source_message_id,
+        )
 
     def _parse_llm_memories(
-        self, user_id: str, raw: str, *, is_minor: bool
+        self, user_id: str, raw: str, *, is_minor: bool,
+        source_message_id: int | None = None,
     ) -> list[MemoryItem]:
         from backend.memory.extractor import is_sensitive
 
@@ -1087,7 +1092,7 @@ class MemoryService:
                 confidence=0.6, source="llm",
             )
             item = self._store_candidate(
-                user_id, cand, source_message_id=None,
+                user_id, cand, source_message_id=source_message_id,
                 is_minor=is_minor, allow_shared=False,
             )
             if item is not None:
