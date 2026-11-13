@@ -1834,7 +1834,8 @@ class OnboardingManager:
                     message=f"Unknown step: {step}",
                     error="unknown_step",
                 )
-            
+
+            self._check_cancelled()
             state = self._state_manager.state
             if step in state.failed_steps or step not in state.completed_steps:
                 self._state_manager.fail_onboarding()
