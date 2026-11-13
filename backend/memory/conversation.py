@@ -389,22 +389,6 @@ class ConversationManager:
     # E6-M1: propuesta y decisión de memoria por voz
     # ------------------------------------------------------------------
 
-    def _maybe_voice_proposal(self, user_id: str, items: list) -> str | None:
-        """Propone UN recuerdo pending/conflict por voz (texto a añadir).
-
-        E6-M1.1: no depende exclusivamente del turno actual — si el turno
-        no trajo candidatos, el servicio recupera pendientes recientes.
-        """
-        if self._memory_service is None:
-            return None
-        try:
-            item = self._memory_service.propose_for_voice(user_id, items)
-        except Exception:  # noqa: BLE001
-            return None
-        if item is None:
-            return None
-        return self._memory_service.voice_proposal_text(item)
-
     @staticmethod
     def _voice_decision_reply(decision: dict) -> str:
         action = decision.get("action")
@@ -423,7 +407,6 @@ class ConversationManager:
     # Etiquetas de aislamiento semántico (E6-M1.2): el LLM distingue
     # hechos confirmados de propuestas pendientes y de fragmentos
     # históricos no verificados.
-    _PENDING_LABEL = "[PENDIENTE DE CONFIRMACIÓN — NO ES UN HECHO ESTABLECIDO]"
     _HISTORY_LABEL = "[CONTEXTO DE CONVERSACIÓN ANTERIOR — NO VERIFICADO]"
 
     def _collect_memories(
