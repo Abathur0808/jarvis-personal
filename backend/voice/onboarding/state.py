@@ -198,7 +198,11 @@ class OnboardingStateManager:
 
         # Un intento anterior fallido/pausado no debe contaminar el nuevo:
         # ni pasos marcados como completos, ni resultados ni identidad parcial.
-        if self._state.status in (OnboardingStatus.FAILED, OnboardingStatus.PAUSED):
+        if self._state.status in (
+            OnboardingStatus.FAILED,
+            OnboardingStatus.PAUSED,
+            OnboardingStatus.IN_PROGRESS,
+        ):
             self._state.completed_steps.clear()
             self._state.failed_steps.clear()
             self._state.user_name = None
