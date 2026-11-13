@@ -1245,6 +1245,10 @@ class VoiceManager:
         if self._worker is not None:
             self._worker.join(timeout=3)
             self._worker = None
+        # Cada reinicio explícito de escucha inicia una sesión contextual
+        # nueva. Evita que conversaciones antiguas reaparezcan al detener
+        # y reactivar el micrófono sin reiniciar el backend.
+        self._current_voice_thread_id = None
 
     def push_to_talk(self) -> None:
         """Activación manual: inicia una captura NUEVA (gating real).
