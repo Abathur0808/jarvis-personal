@@ -287,8 +287,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_name = _resolve_user_name(user_id)
             if user_name:
                 parts.append(
-                    f"Identidad: el usuario es {user_name}. Tú eres JARVIS, "
-                    "su asistente. Nunca atribuyas el nombre del usuario "
+                    f"Identidad: el usuario es {user_name}. Tú eres Yarbis, "
+                    "su asistente. Su nombre se escribe y pronuncia Yarbis, "
+                    "nunca Jarvis con jota. Nunca atribuyas el nombre del usuario "
                     "al asistente."
                 )
             try:
