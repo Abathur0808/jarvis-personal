@@ -204,7 +204,9 @@ class MemoryService:
                 cand,
                 source_message_id=source_message_id,
                 is_minor=is_minor,
-                allow_shared=allow_shared,
+                # Tener permiso para leer memoria compartida NO autoriza
+                # a guardar automáticamente datos personales en el hogar.
+                allow_shared=False,
             )
             if item is not None:
                 stored.append(item)
