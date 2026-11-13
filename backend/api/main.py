@@ -668,9 +668,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=403,
                 detail="los perfiles de menores no pueden escribir memoria compartida",
             )
-        app.state.memory.remember(
-            user_id, req.key, req.value, shared=req.shared
-        )
+        try:
+            app.state.memory.remember(
+                user_id, req.key, req.value, shared=req.shared
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, "user_id": user_id, "key": req.key}
 
     @app.delete("/memory/{user_id}/remember/{key}")
@@ -894,6 +897,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/users", status_code=201)
     async def create_user(req: UserCreateRequest) -> dict[str, Any]:
+        if app.state.profiles.get(req.user_id) is not None:
+            raise HTTPException(status_code=409, detail="el perfil ya existe")
         # La API no tiene todavía autenticación de administrador: aceptar
         # "admin" aquí permitiría autoelevar permisos enviando un JSON.
         if req.permissions == "admin" and not req.is_minor:
