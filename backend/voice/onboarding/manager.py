@@ -183,26 +183,36 @@ class OnboardingManager:
         duration: float = 3.0,
         sample_rate: int = 16000,
     ) -> np.ndarray | None:
-        """Captura una muestra de audio real usando el AudioManager.
-        
-        Args:
-            duration: Duración de la captura en segundos
-            sample_rate: Tasa de muestreo
-            
-        Returns:
-            Array numpy con el audio capturado o None si falla
+        """Captura desde el stream compartido de AudioManager, sin abrir otro micrófono.
+
+        Si el stream principal no está activo, crea uno temporal con el mismo
+        pipeline mono/remuestreo y lo cierra al terminar. El listener se retira
+        siempre, incluso ante timeout o cancelación.
         """
+        self._check_cancelled()
         if self._audio_manager is None:
-            self._show_error("Audio manager not available")
+            self._show_error("El administrador de audio no está disponible.")
             return None
-        
+
+        add_listener = getattr(self._audio_manager, "add_capture_listener", None)
+        remove_listener = getattr(self._audio_manager, "remove_capture_listener", None)
+        start_capture = getattr(self._audio_manager, "start_capture", None)
+        stop_capture = getattr(self._audio_manager, "stop_capture", None)
+        if not all(callable(fn) for fn in (add_listener, remove_listener, start_capture, stop_capture)):
+            self._show_error("El motor de audio no admite captura compartida. Actualiza el backend.")
+            return None
+
+        started_here = False
+        listener = None
+        done = __import__("threading").Event()
+        collect_lock = __import__("threading").Lock()
+        chunks: list[np.ndarray] = []
+        collected = 0
+        target_samples = max(1, int(round(duration * sample_rate)))
+
         try:
-            # Usar sounddevice directamente para captura simple
-            import sounddevice as sd
-            
-            # Resolver una sola vez el micrófono físico configurado por JARVIS.
-            # El entrenamiento biométrico ocurre antes del paso visual de selección:
-            # nunca debemos caer silenciosamente en "Microsoft Sound Mapper".
+            # Resolver el dispositivo configurado una sola vez y mantener
+            # alineados VoiceManager y AudioManager.
             device = self._capture_device_index
             if device is None:
                 devices = self._audio_manager.list_devices()
@@ -212,62 +222,93 @@ class OnboardingManager:
                 ]
                 selected = self._select_configured_input_device(input_devices)
                 if selected is None:
-                    raise RuntimeError("No hay un dispositivo de entrada válido configurado")
+                    raise RuntimeError("No hay un micrófono de entrada válido configurado.")
                 device = int(selected.index)
                 self._capture_device_index = device
-                if getattr(self._audio_manager, "input_device", None) != device:
+
+            is_capturing = getattr(self._audio_manager, "is_capturing", False)
+            if callable(is_capturing):
+                is_capturing = is_capturing()
+
+            if not is_capturing:
+                current_device = getattr(self._audio_manager, "input_device", None)
+                if current_device != device:
                     self._audio_manager.set_devices(input_device=device)
+                # Usa el mismo InputStream administrado por AudioManager. No se
+                # llama a sounddevice.rec()/wait(): abrir un segundo flujo sobre
+                # el AM310 podía competir con el stream permanente de JARVIS.
+                start_capture(lambda *_args: None)
+                started_here = True
 
-            # El AM310 trabaja nativamente a 48 kHz. Capturar a su frecuencia
-            # física evita pedirle a PortAudio un modo 16 kHz que el dispositivo
-            # puede no exponer; después remuestreamos al formato del pipeline.
-            device_info = sd.query_devices(device)
-            native_rate = int(float(device_info.get("default_samplerate") or sample_rate))
-            channels = max(1, min(2, int(device_info.get("max_input_channels") or 1)))
-            num_samples = int(native_rate * duration)
+            def _on_capture_block(block: np.ndarray, _timestamp: float, _status: Any) -> None:
+                nonlocal collected
+                if done.is_set() or self._cancel_event.is_set():
+                    done.set()
+                    return
+                signal = np.asarray(block, dtype=np.float32).reshape(-1)
+                if signal.size == 0:
+                    return
+                with collect_lock:
+                    remaining = target_samples - collected
+                    if remaining <= 0:
+                        done.set()
+                        return
+                    accepted = signal[:remaining].copy()
+                    chunks.append(accepted)
+                    collected += accepted.size
+                    if collected >= target_samples:
+                        done.set()
 
-            def _record() -> np.ndarray:
-                audio_data = sd.rec(
-                    num_samples,
-                    samplerate=native_rate,
-                    channels=channels,
-                    dtype="float32",
-                    device=device,
-                    blocking=False,
-                )
-                try:
-                    # Nunca dejar una prueba de onboarding esperando al micrófono
-                    # indefinidamente. El margen cubre scheduling y dispositivos USB.
-                    sd.wait(timeout=duration + 3.0)
-                except Exception as exc:
-                    sd.stop()
-                    raise TimeoutError(
-                        f"La captura de audio no terminó dentro de {duration + 3.0:.1f}s"
-                    ) from exc
-                captured = np.asarray(audio_data, dtype=np.float32)
-                if captured.ndim > 1:
-                    # Elegir el canal con mejor energía evita cancelar canales
-                    # desfasados al promediar una entrada estéreo.
-                    channel_rms = np.sqrt(np.mean(np.square(captured), axis=0))
-                    captured = captured[:, int(np.argmax(channel_rms))]
-                else:
-                    captured = captured.reshape(-1)
-                return self._resample_capture(captured, native_rate, sample_rate)
+            listener = _on_capture_block
+            self._active_capture_wakeup = done
+            add_listener(listener)
 
             loop = asyncio.get_running_loop()
-            audio_array = await loop.run_in_executor(None, _record)
-            
-            # Validar calidad del audio
-            if not self._validate_audio_quality(audio_array, sample_rate):
-                self._show_error("Audio quality too low. Please speak louder and clearer.")
-                return None
-            
-            return audio_array
-        
+            completed = await loop.run_in_executor(
+                None, done.wait, max(1.0, duration + 4.0)
+            )
+            self._check_cancelled()
+            if not completed:
+                raise TimeoutError(
+                    f"El micrófono no entregó {duration:.1f} segundos de audio "
+                    f"en {duration + 4.0:.1f} segundos."
+                )
+
+            with collect_lock:
+                audio_array = (
+                    np.concatenate(chunks).astype(np.float32, copy=False)
+                    if chunks else np.zeros(0, dtype=np.float32)
+                )
+        except OnboardingCancelled:
+            raise
         except Exception as exc:
-            self._show_error(f"Audio capture failed: {exc}")
+            self._show_error(f"No se pudo capturar audio: {exc}")
             return None
-    
+        finally:
+            if listener is not None:
+                try:
+                    remove_listener(listener)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._active_capture_wakeup = None
+            if started_here:
+                try:
+                    stop_capture()
+                except Exception as exc:  # noqa: BLE001
+                    self._show_error(f"No se pudo cerrar la captura temporal: {exc}")
+
+        stream_rate = int(getattr(self._audio_manager, "sample_rate", sample_rate) or sample_rate)
+        if stream_rate != sample_rate:
+            audio_array = self._resample_capture(audio_array, stream_rate, sample_rate)
+
+        self._check_cancelled()
+        if not self._validate_audio_quality(audio_array, sample_rate):
+            self._show_error(
+                "La muestra llegó vacía o demasiado baja. Revisa el micrófono y vuelve a intentarlo."
+            )
+            return None
+        return audio_array
+
     def _select_configured_input_device(self, input_devices: list[Any]) -> Any | None:
         """Conserva el micrófono configurado por VoiceManager durante onboarding.
 
