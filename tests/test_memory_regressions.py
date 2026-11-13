@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from backend.memory.context_filter import is_excluded
 from backend.memory.database import Database
 from backend.memory.repository import MemoryRepository
