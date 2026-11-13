@@ -256,10 +256,18 @@ class Database:
                     self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
                 raise
             else:
-                if depth == 0:
-                    self._conn.commit()
-                else:
-                    self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                try:
+                    if depth == 0:
+                        self._conn.commit()
+                    else:
+                        self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                except BaseException:
+                    if depth == 0:
+                        self._conn.rollback()
+                    else:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                    raise
             finally:
                 self._local.transaction_depth = depth
 
