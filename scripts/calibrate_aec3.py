@@ -198,10 +198,22 @@ def aggregate_results(per_repeat: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _correct_delay_for_stream_origins(raw_delay_ms: float, input_adc_time: float, output_dac_time: float) -> float:
-    """Compensa el origen temporal distinto de captura y reproducción."""
-    return float(raw_delay_ms) + (float(input_adc_time) - float(output_dac_time)) * 1000.0
-
+def _align_capture_to_output_start(
+    captured: np.ndarray, input_adc_monotonic: float,
+    output_dac_monotonic: float, sample_rate: int,
+) -> tuple[np.ndarray, int] | None:
+    """Recorta el pre-roll hasta el primer frame DAC de reproducción."""
+    offset_s = float(output_dac_monotonic) - float(input_adc_monotonic)
+    if not np.isfinite(offset_s) or offset_s < 0:
+        return None
+    offset_samples = int(round(offset_s * int(sample_rate)))
+    data = np.asarray(captured, dtype=np.float32).ravel()
+    if offset_samples < 0 or offset_samples >= data.size:
+        return None
+    aligned = data[offset_samples:]
+    if aligned.size < max(32, int(0.05 * sample_rate)):
+        return None
+    return aligned, offset_samples
 
 def _telemetry_is_continuous(snapshot: dict[str, Any], expected_period_s: float) -> bool:
     """Evalúa continuidad dentro de una sola ejecución de stream."""
@@ -481,20 +493,29 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             clock_out.pa_to_monotonic(first_output_dac_time)
             if first_output_dac_time is not None else None
         )
-        timing_aligned = (
-            input_adc_monotonic is not None
-            and output_dac_monotonic is not None
-            and raw_delay_ms is not None
+        aligned_capture = (
+            _align_capture_to_output_start(
+                cap, input_adc_monotonic, output_dac_monotonic, SR)
+            if input_adc_monotonic is not None and output_dac_monotonic is not None
+            else None
         )
-        origin_offset_ms = (
-            (input_adc_monotonic - output_dac_monotonic) * 1000.0
-            if timing_aligned else None
+        if aligned_capture is not None:
+            cap_aligned, output_start_offset_samples = aligned_capture
+            res = estimate_delay_multi(signal_ref, [cap_aligned], SR, max_lag_s=args.max_lag)
+            raw_delay_ms = res.get("delay_ms")
+        else:
+            cap_aligned = np.zeros(0, dtype=np.float32)
+            output_start_offset_samples = None
+            raw_delay_ms = None
+            res = {"delay_ms": None, "delay_samples": None,
+                   "confidence": 0.0, "ambiguous": True}
+        timing_aligned = aligned_capture is not None and raw_delay_ms is not None
+        output_start_offset_ms = (
+            output_start_offset_samples * 1000.0 / SR
+            if output_start_offset_samples is not None else None
         )
-        corrected_delay_ms = (
-            _correct_delay_for_stream_origins(
-                raw_delay_ms, input_adc_monotonic, output_dac_monotonic)
-            if timing_aligned else None
-        )
+        # Tras recortar el pre-roll, xcorr mide directamente el retardo acústico.
+        corrected_delay_ms = raw_delay_ms if timing_aligned else None
         repeat_ambiguous = bool(res.get("ambiguous")) or not timing_aligned
         in_continuous = _telemetry_is_continuous(in_snap, block_in / in_sr)
         out_continuous = _telemetry_is_continuous(out_snap, block_out / out_sr)
@@ -513,7 +534,9 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             "output_first_dac_time_monotonic": output_dac_monotonic,
             "input_clock_mapper": clock_in.stats(),
             "output_clock_mapper": clock_out.stats(),
-            "stream_origin_offset_ms": origin_offset_ms,
+            "output_start_offset_ms": output_start_offset_ms,
+            "output_start_offset_samples": output_start_offset_samples,
+            "capture_samples_after_alignment": int(cap_aligned.size),
             "delay_ms_corrected": corrected_delay_ms,
             "input_continuous": in_continuous,
             "output_continuous": out_continuous,
@@ -584,7 +607,8 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         "temporal_output": telem_out_snap,
         "latency_breakdown": latency_breakdown,
         "notes": [
-            "delay_ms_raw es el lag entre índices cero; delay_ms compensa los timestamps ADC/DAC de origen.",
+            "La captura se recorta usando ADC/DAC monotonic para que el índice cero coincida con el primer frame DAC.",
+            "delay_ms_raw y delay_ms son el lag acústico posterior al inicio de reproducción; no se resta dos veces el pre-roll.",
             "La continuidad se evalúa por repetición, sin contar pausas entre cierres de streams.",
             "ClockMapper valida el mapeo temporal, pero no mide stream_delay_ms.",
             "NO se modificó aec3_delay_ms ni ninguna configuración de producción.",
@@ -715,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="Guardar el resultado como perfil de calibración "
                          "AEC3 para la combinación mic+salida (solo si la "
                          "confianza es suficiente y no hubo aborto).")
-    ap.add_argument("--min-confidence", type=float, default=0.5,
+    ap.add_argument("--min-confidence", type=float, default=0.65,
                     help="Confianza mínima para guardar el perfil "
                          "(default 0.5).")
     ap.add_argument("--out", type=str, default=None,
