@@ -393,12 +393,36 @@ def test_standby_wake_word_only_requires_biometric_verification(tmp_path):
     mgr._require_speaker_verification = True
     mgr.state.set(VoiceState.STANDBY)
 
-    mgr._handle_segment(_seg())
+    # La muestra debe superar el mínimo de 800 ms para verificar al hablante.
+    mgr._handle_segment(np.zeros(16000, dtype=np.float32))
 
     assert acknowledgements == []
     assert _events_of(mgr, "wake_word_only_rejected")
     assert not _events_of(mgr, "wake_word_only_acknowledged")
     assert mgr.state.state == VoiceState.STANDBY
+
+
+
+def test_short_standby_wake_word_waits_for_full_query_without_ack(tmp_path):
+    mgr, _audio, _stt = _manager(
+        tmp_path, transcript="JARVIS", wake_mode="whisper"
+    )
+    acknowledgements = []
+    mgr._wake.check = lambda _text: True
+    mgr._wake.strip_wake_word = lambda _text: ""
+    mgr._play_wake_ack = lambda: acknowledgements.append(True)
+    mgr._verify_active_speaker = lambda _segment: pytest.fail(
+        "No se debe intentar biometría con menos de 800 ms"
+    )
+    mgr._require_speaker_verification = True
+    mgr.state.set(VoiceState.STANDBY)
+
+    mgr._handle_segment(_seg())
+
+    assert acknowledgements == []
+    assert _events_of(mgr, "wake_word_only_deferred")
+    assert not _events_of(mgr, "wake_word_only_acknowledged")
+    assert mgr.state.state == VoiceState.LISTENING
 
 
 def test_standby_wake_word_only_acknowledges_verified_speaker(tmp_path):
@@ -413,7 +437,7 @@ def test_standby_wake_word_only_acknowledges_verified_speaker(tmp_path):
     mgr._require_speaker_verification = True
     mgr.state.set(VoiceState.STANDBY)
 
-    mgr._handle_segment(_seg())
+    mgr._handle_segment(np.zeros(16000, dtype=np.float32))
 
     assert acknowledgements == [True]
     assert _events_of(mgr, "wake_word_only_acknowledged")
