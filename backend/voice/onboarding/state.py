@@ -192,12 +192,26 @@ class OnboardingStateManager:
         return self._state
     
     def start_onboarding(self) -> None:
-        """Inicia el proceso de onboarding."""
-        if self._state.status == OnboardingStatus.NOT_STARTED:
+        """Inicia/reanuda un ciclo completo incluso después de un intento fallido."""
+        if self._state.status == OnboardingStatus.COMPLETED:
+            return
+        self._state.status = OnboardingStatus.IN_PROGRESS
+        self._state.started_at = self._state.started_at or time.time()
+        self._state.current_step = OnboardingStep.WELCOME
+        self._state.failed_steps.clear()
+        self._state.last_updated = time.time()
+        self._save_state()
+
+    def begin_step(self, step: OnboardingStep) -> None:
+        """Marca un paso individual como activo para que el polling refleje su ejecución."""
+        if self._state.status != OnboardingStatus.COMPLETED:
             self._state.status = OnboardingStatus.IN_PROGRESS
-            self._state.started_at = time.time()
-            self._state.current_step = OnboardingStep.WELCOME
-            self._save_state()
+        self._state.started_at = self._state.started_at or time.time()
+        self._state.current_step = step
+        self._state.failed_steps.discard(step)
+        self._state.current_step_progress = 0.0
+        self._state.last_updated = time.time()
+        self._save_state()
     
     def pause_onboarding(self) -> None:
         """Pausa el onboarding."""
