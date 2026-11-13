@@ -3038,7 +3038,7 @@ class VoiceManager:
                 
                 # Intentar obtener más chunks con timeout
                 batch_start = time.perf_counter()
-                while len(parts) < max_parts and batch_samples < max_batch_samples:
+                while (not self._speak_cancel.is_set() and len(parts) < max_parts and batch_samples < max_batch_samples):
                     try:
                         # Usar timeout en lugar de get_nowait para esperar chunks
                         nxt = synth_q.get(timeout=batch_wait_ms / 1000.0)
@@ -3409,7 +3409,7 @@ class VoiceManager:
                 batch_wait_ms = 60
                 
                 # Intentar obtener más chunks con timeout
-                while len(parts) < max_parts and batch_samples < max_batch_samples:
+                while (not self._speak_cancel.is_set() and len(parts) < max_parts and batch_samples < max_batch_samples):
                     try:
                         nxt = chunk_q.get(timeout=batch_wait_ms / 1000.0)
                     except queue.Empty:
