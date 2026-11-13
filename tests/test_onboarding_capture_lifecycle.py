@@ -88,7 +88,7 @@ async def test_capture_starts_and_stops_temporary_audio_stream(tmp_path):
         state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
     )
 
-    captured = await manager._capture_audio_sample(duration=0.1, sample_rate=16000)
+    captured = await manager._capture_audio_sample(duration=0.5, sample_rate=16000)
 
     assert captured is not None
     assert audio.started == 1
