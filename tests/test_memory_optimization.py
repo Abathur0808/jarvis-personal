@@ -100,7 +100,7 @@ def test_legacy_kv_is_only_loaded_on_explicit_memory_request(tmp_path):
     """El KV heredado carece de aprobación/procedencia y no entra automáticamente."""
     db, repo, svc, brain, conv = _make(tmp_path)
     repo.remember("u1", "favorite_color", "azul")
-    repo.remember("u1", "wifi_password_hint", "router del salón")
+    repo.remember("u1", "wifi_network_hint", "router del salón")
     # Simular credenciales antiguas guardadas antes del nuevo filtro.
     db.execute(
         "INSERT INTO kv_store(namespace, key, value_json) VALUES(?,?,?)",
