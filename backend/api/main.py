@@ -197,6 +197,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.brain = BrainManager(settings.brain)
         app.state.conversations = {}
 
+        def _recall_for_profile(user_id: str, key: str):
+            profile = app.state.profiles.get(user_id)
+            allow_shared = bool(
+                profile and not profile.is_minor
+                and profile.permissions == "admin"
+            )
+            return app.state.memory_service.recall_key(
+                user_id, key, allow_shared=allow_shared
+            )
+
         # Registro de herramientas (Fase: evolución de la inteligencia)
         app.state.tools = ToolRegistry()
         def _brain_status() -> dict[str, Any]:
@@ -229,7 +239,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             voice_status=lambda: (
                 app.state.voice.status() if app.state.voice else {}
             ),
-            memory_recall=lambda key, user_id=None: app.state.memory_service.recall_key(
+            memory_recall=lambda key, user_id=None: _recall_for_profile(
                 user_id or (app.state.voice.config.user_id if app.state.voice else "default"),
                 key,
             ),
