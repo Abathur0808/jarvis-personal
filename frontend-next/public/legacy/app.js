@@ -1464,6 +1464,8 @@
       if (progressFill) {
         progressFill.style.width = onboardingState.progress + "%";
         progressFill.style.transition = "width 0.5s ease";
+        const progressTrack = progressFill.closest(".holo-progress-bar");
+        if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(Math.max(0, Math.min(100, Math.round(onboardingState.progress)))));
       }
       if (progressText) {
         progressText.textContent = Math.round(onboardingState.progress) + "%";
@@ -1471,7 +1473,7 @@
 
       // Actualizar pasos
       const stepNames = ["Bienvenida", "Identidad", "Voz", "Micrófono", "Calibración", "Wake Word", "Resistencia", "Diagnóstico", "Finalización"];
-      document.querySelectorAll(".step-dot").forEach((dot, i) => {
+      document.querySelectorAll(".holo-step-dot").forEach((dot, i) => {
         dot.classList.remove("active", "completed", "failed");
         if (i < onboardingState.currentStep) {
           dot.classList.add("completed");
@@ -1480,6 +1482,8 @@
         }
         // Añadir tooltip con nombre del paso
         dot.title = stepNames[i] || `Paso ${i + 1}`;
+        dot.setAttribute("aria-current", i === onboardingState.currentStep ? "step" : "false");
+        dot.dataset.status = i < onboardingState.currentStep ? "completed" : i === onboardingState.currentStep ? "active" : "pending";
       });
       
       // Actualizar nombre del paso actual
