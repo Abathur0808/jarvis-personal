@@ -2058,9 +2058,14 @@ class VoiceManager:
             # ciclo. No es alucinación STT: es activación sin solicitud.
             if self._is_wake_word_only(transcript):
                 self._cycle_event(
-                    "wake_word_only_rejected", text=transcript[:120],
+                    "wake_word_only_acknowledged", text=transcript[:120],
                 )
-                self._cycle_end(ok=False, error="wake word sin consulta")
+                self._cycle_end(ok=True)
+                # Incluso dentro del modo conversación, una activación
+                # aislada debe recibir confirmación audible y dejar el
+                # micrófono preparado para la consulta siguiente.
+                self._play_wake_ack()
+                self._listening_since = None
                 self.state.set(self._conversation_idle_state())
                 return
             # E6-M1.3: interjección como turno COMPLETO («¡Eh!», «Mmm»)
@@ -2251,6 +2256,13 @@ class VoiceManager:
             if self.config.conversation_mode
             else self._idle_state()
         )
+
+    def _get_voice_thread_id(self) -> str:
+        """Devuelve el identificador estable de la sesión de voz actual."""
+        if not self._current_voice_thread_id:
+            import uuid
+            self._current_voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+        return self._current_voice_thread_id
 
     def _transcribe(
         self,
@@ -2507,9 +2519,10 @@ class VoiceManager:
         t0 = time.perf_counter()
         self._cycle_event("chat_started")
         try:
-            # Generar thread_id único para esta sesión de voz
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+            # Mantener un hilo estable durante la sesión de voz. Crear uno
+            # por turno aislaba el historial y hacía que JARVIS olvidara
+            # lo dicho apenas respondía por primera vez.
+            voice_thread_id = self._get_voice_thread_id()
             result = asyncio.run(self._chat_fn(self.config.user_id, text, voice_thread_id))
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro: {exc}"
@@ -2583,25 +2596,10 @@ class VoiceManager:
         self._cycle_event("chat_started")
 
         try:
-            # Generar thread_id único para esta sesión de voz
-            # Esto aísla la conversación de voz de otras conversaciones
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
-            
-            # Limpiar el historial de conversación anterior para evitar contaminación
-            # Solo limpiar si es una nueva sesión (no si es continuación)
-            if not hasattr(self, '_current_voice_thread_id') or self._current_voice_thread_id != voice_thread_id:
-                try:
-                    # Limpiar historial del usuario para esta sesión
-                    if hasattr(self, '_conversation_manager') and self._conversation_manager:
-                        self._conversation_manager.clear_conversation_history(
-                            self.config.user_id, thread_id=self._current_voice_thread_id
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Warning: Failed to clear conversation history: {exc}")
-                
-                self._current_voice_thread_id = voice_thread_id
-            
+            # Un hilo persistente por sesión de voz, no uno nuevo por
+            # intervención. Así el historial de turnos anteriores sigue
+            # disponible para preguntas de seguimiento y datos personales.
+            voice_thread_id = self._get_voice_thread_id()
             stream = self._chat_stream_fn(self.config.user_id, text, voice_thread_id)
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro(stream): {exc}"
