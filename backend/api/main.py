@@ -955,6 +955,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return voice
 
+    def _require_completed_voice_onboarding() -> None:
+        onboarding = app.state.onboarding_manager
+        if onboarding is None or not onboarding.get_status().get("is_completed"):
+            raise HTTPException(
+                status_code=409,
+                detail="completa el onboarding de voz y la verificación de hablante antes de activar el micrófono",
+            )
+
     @app.get("/voice/status")
     async def voice_status() -> dict[str, Any]:
         _init_onboarding_components()
@@ -966,6 +974,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
         _init_onboarding_components()
+        _require_completed_voice_onboarding()
         voice = _voice()
         try:
             voice.start()
@@ -982,6 +991,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/voice/push-to-talk")
     async def voice_push_to_talk() -> dict[str, Any]:
         _init_onboarding_components()
+        _require_completed_voice_onboarding()
         voice = _voice()
         voice.push_to_talk()
         return {"ok": True, "state": voice.state.state.value}
