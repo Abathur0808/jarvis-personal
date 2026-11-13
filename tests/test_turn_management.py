@@ -294,6 +294,31 @@ def test_voice_thread_id_is_stable_across_turns():
     assert first.startswith("voice_")
 
 
+def test_chat_fn_receives_stable_thread_id_across_turns():
+    """Un callback moderno recibe el mismo ID de sesión en cada turno."""
+    audio = FakeAudio()
+    tts = FakeTTS()
+    received_thread_ids = []
+
+    async def chat_fn(user_id, text, thread_id):
+        received_thread_ids.append(thread_id)
+        return {"reply": "", "provider": "echo"}
+
+    mgr = VoiceManager(
+        audio=audio,
+        stt=FakeSTT([]),
+        tts=tts,
+        chat_fn=chat_fn,
+        config=VoiceConfig(wake_mode="manual", tts_enabled=False),
+    )
+    mgr._run_query_blocking("hola")
+    mgr._run_query_blocking("seguimos")
+
+    assert len(received_thread_ids) == 2
+    assert received_thread_ids[0].startswith("voice_")
+    assert received_thread_ids[0] == received_thread_ids[1]
+
+
 def test_wake_word_only_in_conversation_mode_is_acknowledged():
     """Decir solo «JARVIS» dentro del modo conversación recibe un ack."""
     mgr, _audio, _tts = _manager(
