@@ -1458,8 +1458,11 @@ class OnboardingManager:
         # Esto asegura que JARVIS vuelva a escuchar la wake word correctamente
         await self._restore_voice_state()
         
-        self._state_manager.mark_step_completed(OnboardingStep.COMPLETION)
-    
+        if success_rate >= 0.8 and overall_score >= 0.6:
+            self._state_manager.mark_step_completed(OnboardingStep.COMPLETION)
+        else:
+            self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
+
     async def _restore_voice_state(self) -> None:
         """Restaura el estado de voz a STANDBY después del onboarding.
         
