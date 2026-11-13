@@ -576,17 +576,17 @@ class OnboardingManager:
             # Hacer que JARVIS diga la frase
             await self._speak(f"Repite: {phrase}")
             
-            # Esperar un momento para que el usuario se prepare
-            await asyncio.sleep(2)
+            # La instrucción ya fue reproducida por TTS; basta una pausa breve.
+            await asyncio.sleep(0.5)
             
             # Capturar audio real
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
-            
+            audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
+
             if audio is None:
                 self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
                 # Reintentar una vez
                 await asyncio.sleep(1)
-                audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
+                audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
                 if audio is None:
                     self._show_error(f"No pude capturar la frase {i+1} después de reintentar")
                     continue
@@ -685,6 +685,7 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
             return
         device_index = selected_device.index
+        self._capture_device_index = int(device_index)
         stable_id = getattr(selected_device, "stable_id", None)
 
         device_message = (
@@ -949,8 +950,10 @@ class OnboardingManager:
                 80 + (i / (len(wake_word_phrases) + 1)) * 10,
                 f"Wake word {i + 1}/{len(wake_word_phrases)}",
             )
-            await self._speak(f"Di: {phrase}")
-            await asyncio.sleep(0.35)  # Evita capturar la cola acústica del TTS.
+            # No pronunciar la wake word antes de grabar: el propio TTS
+            # podría filtrarse al micrófono y producir un falso positivo.
+            await self._speak("Cuando estés listo, di la frase que aparece en pantalla.")
+            await asyncio.sleep(0.6)  # Dejar extinguir la cola acústica del TTS.
             audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             detected = bool(transcript and detector.check(transcript))
@@ -973,7 +976,7 @@ class OnboardingManager:
             f"«{negative_phrase}»"
         )
         await self._speak("Ahora di una frase normal sin decir mi nombre.")
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(0.6)
         negative_audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         negative_transcript = (
             await self._transcribe_audio(negative_audio, sample_rate=16000)
