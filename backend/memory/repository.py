@@ -15,6 +15,7 @@ from typing import Any
 
 from backend.memory.context_filter import EXCLUDED_MESSAGE_IDS, is_excluded
 from backend.memory.database import Database
+from backend.memory.extractor import is_sensitive
 from backend.memory.fts import sanitize_fts_query
 
 ROLES = ("user", "assistant", "system")
@@ -108,6 +109,9 @@ class MemoryRepository:
         # Respuestas vacías (fallos de generación persistidos) no aportan
         # contexto y confunden al modelo; se excluyen solo del contexto.
         rows = [r for r in rows if (r["text"] or "").strip()]
+        # Los mensajes con posibles credenciales pueden permanecer en el
+        # historial visible del usuario, pero nunca se reinyectan al LLM.
+        rows = [r for r in rows if not is_sensitive(r["text"] or "")]
         rows = [
             r for r in rows
             if not _is_technical_report(r["role"], r["text"] or "")
@@ -197,6 +201,7 @@ class MemoryRepository:
             r for r in rows
             if not is_excluded(r["id"], user_id, EXCLUDED_MESSAGE_IDS)
             and (r["text"] or "").strip()
+            and not is_sensitive(r["text"] or "")
             and (r["provider"] or "") != "agent"
             and not _is_technical_report(r["role"], r["text"] or "")
         ]
