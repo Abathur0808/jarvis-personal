@@ -3587,6 +3587,17 @@ class VoiceManager:
             "wake_mode": self.config.wake_mode,
             "wake_word": self.config.wake_word,
             "user_id": self.config.user_id,
+            "speaker_verification": {
+                "required": self._require_speaker_verification,
+                "available": (
+                    self._speaker_verifier is not None
+                    and self._speaker_profile_manager is not None
+                ),
+                "expected_speaker_id": (
+                    f"speaker_{self.config.user_id}"
+                    if self._require_speaker_verification else None
+                ),
+            },
             "conversation_mode": self.config.conversation_mode,
             "stt": (
                 self._stt.status()
