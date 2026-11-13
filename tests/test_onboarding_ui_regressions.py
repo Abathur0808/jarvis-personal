@@ -1,0 +1,45 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_onboarding_switches_only_real_holographic_views():
+    app = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+    start = app.index("function showOnboardingView()")
+    end = app.index("function updateOnboardingUI()", start)
+    navigation = app[start:end]
+
+    assert 'querySelectorAll(".holo-view")' in navigation
+    assert 'querySelectorAll(".holo-nav-item")' in navigation
+    assert ".hud-tab" not in navigation
+    assert 'querySelectorAll(".view")' not in navigation
+
+
+def test_onboarding_status_poll_does_not_steal_navigation():
+    app = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+    start = app.index("async function checkOnboardingStatus")
+    end = app.index("async function startOnboarding", start)
+    status_check = app[start:end]
+
+    assert "openIfPending = false" in status_check
+    assert "if (openIfPending && status.status !== \"completed\") showOnboardingView();" in status_check
+    assert "showOnboardingView();" not in status_check.replace(
+        "if (openIfPending && status.status !== \"completed\") showOnboardingView();", ""
+    )
+
+
+def test_onboarding_view_has_its_own_vertical_scroll_and_layout():
+    css = (ROOT / "frontend/css/holographic.css").read_text(encoding="utf-8")
+    assert "#view-onboarding" in css
+    assert "overflow-y: auto" in css
+    assert ".holo-onboarding-content" in css
+    assert ".holo-onboarding-actions" in css
+
+
+def test_biometric_capture_is_bounded_and_reports_listening_processing():
+    manager = (ROOT / "backend/voice/onboarding/manager.py").read_text(encoding="utf-8")
+    assert "sd.wait(timeout=duration + 3.0)" in manager
+    assert "sd.stop()" in manager
+    assert "🎙️ ESCUCHANDO: repite la frase" in manager
+    assert "Procesando muestra" in manager
