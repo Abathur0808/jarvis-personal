@@ -708,56 +708,91 @@ class OnboardingManager:
         audio_samples = []
         sample_rate = 16000
         
+        if self._stt_engine is None:
+            self._show_error("No está disponible el reconocimiento de voz para validar las muestras.")
+            self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+            return
+
+        sample_transcripts: list[str] = []
         for i, phrase in enumerate(phrases):
             instruction = (
-                f"Frase {i+1} de {len(phrases)}: Por favor, repite exactamente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+                f"Frase {i + 1} de {len(phrases)}: repite exactamente:\n"
+                f"«{phrase}»\n\n"
+                "Espera a que confirme que recibí tu voz antes de continuar."
             )
             self._show_instruction(instruction)
-            self._update_progress(30 + (i / len(phrases)) * 20, f"Frase {i+1}/{len(phrases)}")
-            
-            # Hacer que JARVIS diga la frase
-            await self._speak(f"Repite: {phrase}")
-            
-            # La instrucción ya fue reproducida por TTS; abrir una ventana
-            # de captura acotada y reflejar el estado real en la interfaz.
-            await asyncio.sleep(0.5)
-            self._show_instruction(
-                f"🎙️ ESCUCHANDO: repite la frase {i + 1} de {len(phrases)}."
+            self._update_progress(
+                30 + (i / len(phrases)) * 20,
+                f"Frase {i + 1}/{len(phrases)}",
             )
 
-            # Capturar audio real. _capture_audio_sample tiene timeout duro:
-            # si PortAudio no cierra la captura, el onboarding falla con error
-            # visible en lugar de quedarse eternamente en «escuchando».
-            audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
-            self._show_instruction(f"Procesando muestra {i + 1} de {len(phrases)}...")
+            accepted_audio = None
+            accepted_transcript = ""
+            for attempt in range(2):
+                if attempt == 0:
+                    await self._speak(f"Repite: {phrase}")
+                else:
+                    await self._speak(
+                        "No pude reconocer con claridad la muestra anterior. "
+                        "Repitamos la misma frase una vez más."
+                    )
+                await asyncio.sleep(0.5)
 
-            if audio is None:
-                self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
-                # Reintentar una vez, mostrando de nuevo el estado de captura.
-                await asyncio.sleep(1)
                 self._show_instruction(
                     f"🎙️ ESCUCHANDO: repite la frase {i + 1} de {len(phrases)}."
                 )
-                audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
-                self._show_instruction(f"Procesando muestra {i + 1} de {len(phrases)}...")
-                if audio is None:
-                    self._show_error(f"No pude capturar la frase {i+1} después de reintentar")
-                    continue
-            
-            audio_samples.append(audio)
+                audio = await self._capture_audio_sample(
+                    duration=3.5,
+                    sample_rate=sample_rate,
+                )
+                self._show_instruction(
+                    f"Procesando audio y verificando la frase {i + 1}/{len(phrases)}..."
+                )
+
+                if audio is not None:
+                    transcript = await self._transcribe_audio(
+                        audio,
+                        sample_rate=sample_rate,
+                    )
+                    normalized_words = [
+                        word for word in transcript.lower().replace(".", " ").replace(",", " ").split()
+                        if any(character.isalnum() for character in word)
+                    ]
+                    if len(normalized_words) >= 2:
+                        accepted_audio = audio
+                        accepted_transcript = transcript
+                        break
+
+                self._show_error(
+                    f"No pude reconocer una frase hablada completa en la muestra {i + 1}. "
+                    "Comprueba el micrófono y vuelve a repetirla."
+                )
+
+            if accepted_audio is None:
+                self._show_instruction(
+                    f"✗ Muestra {i + 1}/{len(phrases)} no validada. "
+                    "No la guardaré como parte de tu perfil de voz."
+                )
+                continue
+
+            audio_samples.append(accepted_audio)
+            sample_transcripts.append(accepted_transcript)
+            self._state_manager.set_test_result(
+                "biometric_capture",
+                {
+                    "samples_captured": len(audio_samples),
+                    "samples_required": len(phrases),
+                    "transcripts": sample_transcripts,
+                },
+            )
             self._show_instruction(
-                f"✓ Muestra {i + 1} de {len(phrases)} recibida correctamente. "
-                "Preparando la siguiente frase..."
+                f"✓ Muestra {i + 1}/{len(phrases)} reconocida: «{accepted_transcript}»"
             )
-            # Confirmación audible: el usuario no debe interpretar el silencio
-            # posterior a la captura como un micrófono que sigue escuchando.
             await self._speak(
-                f"Perfecto. Recibí la muestra {i + 1} de {len(phrases)}."
+                f"Perfecto. Reconocí tu voz en la muestra {i + 1}."
             )
-            await asyncio.sleep(0.4)
-        
+            await asyncio.sleep(0.3)
+
         # Verificar que tenemos suficientes muestras válidas
         if len(audio_samples) < 3:
             self._show_error("No pude capturar suficientes frases. Por favor, inténtalo de nuevo.")
