@@ -38,11 +38,11 @@ def test_fts_search(tmp_path):
 def test_remember_private_vs_shared(tmp_path):
     repo = _repo(tmp_path)
     repo.remember("alice", "color_favorito", "azul")
-    repo.remember("alice", "wifi_password", "1234", shared=True)
+    repo.remember("alice", "wifi_network_name", "CasaWifi", shared=True)
 
     assert repo.recall("alice", "color_favorito") == "azul"
     # La memoria compartida es visible para otro usuario del hogar
-    assert repo.recall("bob", "wifi_password", shared=True) == "1234"
+    assert repo.recall("bob", "wifi_network_name", shared=True) == "CasaWifi"
     # Pero la privada de alice NO es visible para bob
     assert repo.recall("bob", "color_favorito") is None
 
@@ -53,3 +53,12 @@ def test_forget(tmp_path):
     assert repo.forget("alice", "temp") is True
     assert repo.recall("alice", "temp") is None
     assert repo.forget("alice", "temp") is False
+
+
+def test_legacy_kv_rejects_credentials(tmp_path):
+    import pytest
+    repo = _repo(tmp_path)
+    with pytest.raises(ValueError, match="datos sensibles"):
+        repo.remember("alice", "wifi_password", "Casa2024")
+    with pytest.raises(ValueError, match="datos sensibles"):
+        repo.remember("alice", "note", "mi contraseña es secreta")
