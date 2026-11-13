@@ -967,9 +967,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def voice_status() -> dict[str, Any]:
         _init_onboarding_components()
         voice = app.state.voice
+        onboarding = app.state.onboarding_manager
+        onboarding_completed = bool(
+            onboarding and onboarding.get_status().get("is_completed")
+        )
         if voice is None:
-            return {"available": False, "state": "disabled"}
-        return {"available": True, **voice.status()}
+            return {
+                "available": False,
+                "state": "disabled",
+                "onboarding_completed": onboarding_completed,
+                "activation_blocked": not onboarding_completed,
+            }
+        return {
+            "available": True,
+            **voice.status(),
+            "onboarding_completed": onboarding_completed,
+            "activation_blocked": not onboarding_completed,
+        }
 
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
