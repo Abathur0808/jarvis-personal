@@ -44,3 +44,26 @@ def test_biometric_capture_is_bounded_and_reports_listening_processing():
     assert "🎙️ ESCUCHANDO: repite la frase" in manager
     assert "Procesando muestra" in manager
     assert "Recibí la muestra" in manager
+
+
+def test_communication_channel_remains_visible_at_responsive_breakpoints():
+    css = (ROOT / "frontend/css/holographic.css").read_text(encoding="utf-8")
+    repair = css.split("MARK 8 regression repair: el canal nunca debe desaparecer", 1)[1]
+    assert ".holo-chat-panel" in repair
+    assert "display: flex" in repair
+    assert "grid-template-rows" in repair
+
+
+def test_onboarding_ui_uses_backend_running_and_failure_states():
+    app = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+    assert 'status.is_running ?? status.status === "in_progress"' in app
+    assert '["in_progress", "failed", "paused"].includes(onboardingState.status)' in app
+    assert 'post("/onboarding/cancel")' in app
+
+
+def test_biometric_samples_are_transcribed_before_profile_training():
+    manager = (ROOT / "backend/voice/onboarding/manager.py").read_text(encoding="utf-8")
+    assert "accepted_transcript = transcript" in manager
+    assert "No la guardaré como parte de tu perfil de voz." in manager
+    assert "sd.wait(timeout=" not in manager
+    assert "add_capture_listener" in manager
