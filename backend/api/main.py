@@ -1518,6 +1518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     speaker_verifier=app.state.speaker_verifier,
                     speaker_profile_manager=app.state.speaker_profile_manager,
                     vad=app.state.vad,
+                    profile_store=app.state.profiles,
                     voice_manager=app.state.voice if app.state.voice else None,
                     stt_engine=app.state.voice._stt if app.state.voice else None,
                 )
