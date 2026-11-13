@@ -266,6 +266,43 @@ def test_extraction_rejects_passing_comments():
     assert cands[0].resolved_kind() == "preference"
 
 
+
+def test_memory_recall_orders_by_full_text_relevance_not_recency_or_confidence(tmp_path):
+    db, repo, svc, brain, conv = _make(tmp_path)
+    # Ambos recuerdos coinciden con "comida"; solo el primero coincide además
+    # con "favorita". El registro menos pertinente tiene mayor confianza.
+    svc.store_manual("u1", "comida_favorita", "lasaña", category="preference")
+    svc.store_manual("u1", "comida", "pizza", category="fact")
+    db.execute(
+        "UPDATE memories SET confidence=0.99, updated_at='2999-01-01' WHERE key='comida'"
+    )
+    db.execute(
+        "UPDATE memories SET confidence=0.50, updated_at='2000-01-01' WHERE key='comida_favorita'"
+    )
+
+    records = svc.retrieve_context_records("u1", "comida favorita", limit=5)
+    assert records
+    assert records[0]["key"] == "comida_favorita"
+    db.close()
+
+
+def test_memory_recall_does_not_rank_recency_above_relevance(tmp_path):
+    db, repo, svc, brain, conv = _make(tmp_path)
+    svc.store_manual("u1", "humor_negro", "prefiero humor negro", category="preference")
+    svc.store_manual("u1", "proyecto_programacion", "desarrollo de software", category="project")
+    db.execute(
+        "UPDATE memories SET confidence=1.0, updated_at='2999-01-01' WHERE key='humor_negro'"
+    )
+    db.execute(
+        "UPDATE memories SET confidence=0.4, updated_at='2000-01-01' WHERE key='proyecto_programacion'"
+    )
+
+    records = svc.retrieve_context_records("u1", "proyecto programacion software", limit=5)
+    assert records
+    assert records[0]["key"] == "proyecto_programacion"
+    db.close()
+
+
 def test_extraction_explicit_still_works():
     cands = extract_candidates("recuerda que vivo en Santiago")
     assert cands
