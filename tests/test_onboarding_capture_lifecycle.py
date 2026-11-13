@@ -198,7 +198,7 @@ async def test_onboarding_pauses_normal_voice_worker_and_restores_it(tmp_path):
     assert audio.is_capturing is True
     assert manager._voice_paused_for_onboarding is False
 
-def test_full_retry_clears_old_identity_and_test_results_but_keeps_devices(tmp_path):
+def test_full_retry_preserves_identity_but_clears_partial_biometrics_and_results(tmp_path):
     state = OnboardingStateManager(state_file=tmp_path / "state.json")
     state.set_user_info("Diego", "user_old")
     state.set_devices(input_device="4", output_device="7")
@@ -211,8 +211,10 @@ def test_full_retry_clears_old_identity_and_test_results_but_keeps_devices(tmp_p
 
     state.start_onboarding()
 
-    assert state.state.user_name is None
-    assert state.state.user_id is None
+    # La identidad personal ya se guardó en ProfileStore y debe sobrevivir
+    # a un reintento; los datos biométricos parciales sí se reconstruyen.
+    assert state.state.user_name == "Diego"
+    assert state.state.user_id == "user_old"
     assert state.state.primary_speaker_id is None
     assert state.state.registered_speakers == []
     assert state.state.test_results == {}
@@ -359,6 +361,107 @@ def test_audio_manager_capture_listener_survives_primary_callback_error(monkeypa
     assert len(received) == 1
     assert received[0].shape == (512,)
     assert float(np.mean(received[0])) == pytest.approx(0.05)
+
+
+
+
+
+@pytest.mark.asyncio
+async def test_active_capture_restarts_when_configured_microphone_differs(tmp_path):
+    audio = FakeAudioManager(active=True)
+    audio.callback = lambda *_args: None
+    audio.input_device = 1
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    captured = await manager._capture_audio_sample(duration=0.5, sample_rate=16000)
+
+    assert captured is not None
+    assert audio.input_device == 4
+    assert audio.stopped == 1
+    assert audio.started == 1
+    assert audio.is_capturing is True
+    assert not audio.listeners
+
+
+@pytest.mark.asyncio
+async def test_speech_aware_capture_stops_after_speech_and_trailing_silence(tmp_path):
+    audio = FakeAudioManager(active=True, emit_audio=False)
+
+    def add_listener(listener):
+        audio.listeners.add(listener)
+
+        def feed():
+            speech = np.full(512, 0.05, dtype=np.float32)
+            silence = np.zeros(512, dtype=np.float32)
+            for block in [speech] * 20 + [silence] * 30:
+                time.sleep(0.005)
+                if listener in audio.listeners:
+                    listener(block, time.monotonic(), None)
+
+        threading.Thread(target=feed, daemon=True).start()
+
+    audio.add_capture_listener = add_listener
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    captured = await manager._capture_audio_sample(
+        duration=3.0,
+        sample_rate=16000,
+        speech_aware=True,
+    )
+
+    assert captured is not None
+    assert 1.0 <= captured.size / 16000 < 3.0
+    assert not audio.listeners
+
+
+@pytest.mark.asyncio
+async def test_speech_aware_capture_rejects_silence_without_waiting_for_full_phrase(tmp_path):
+    audio = FakeAudioManager(active=True, emit_audio=False)
+
+    def add_listener(listener):
+        audio.listeners.add(listener)
+
+        def feed():
+            silence = np.zeros(512, dtype=np.float32)
+            for _ in range(40):
+                time.sleep(0.005)
+                if listener in audio.listeners:
+                    listener(silence, time.monotonic(), None)
+
+        threading.Thread(target=feed, daemon=True).start()
+
+    audio.add_capture_listener = add_listener
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    captured = await manager._capture_audio_sample(
+        duration=1.0,
+        sample_rate=16000,
+        speech_aware=True,
+    )
+
+    assert captured is None
+    assert "No detecté voz" in manager._current_error
+    assert not audio.listeners
+
+
+def test_biometric_retry_model_warmup_happens_before_phrase_capture():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "backend/voice/onboarding/manager.py"
+    ).read_text(encoding="utf-8")
+    start = source.index("async def _run_biometric_training_step")
+    end = source.index("async def _run_microphone_setup_step", start)
+    step = source[start:end]
+    assert step.index("prepare_speaker()") < step.index("for i, phrase in enumerate(phrases)")
 
 
 def test_resistance_scoring_accepts_expected_positive_and_negative_results():
