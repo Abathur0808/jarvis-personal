@@ -160,3 +160,67 @@ def test_persisted_full_duplex_setting_rebuilds_engine_before_capture(
     assert isinstance(manager._fd_engine, _FakeFullDuplexEngine)
     assert audio.reference_listener == manager._fd_engine.push_far
     assert manager._aec is None
+
+
+def test_barge_in_callback_can_cancel_full_duplex_without_deadlock(monkeypatch):
+    """La cancelación se invoca desde el callback ejecutado bajo el lock del motor."""
+    import threading
+    import backend.voice.full_duplex as full_duplex_module
+
+    class _FakeFar:
+        def get_block(self, size, end_ts):
+            return np.zeros(size, dtype=np.float32)
+
+    class _FakeAEC3:
+        def __init__(self, **kwargs):
+            self.far = _FakeFar()
+            self.speech_probability = 0.9
+            self.error_count = 0
+
+        def push_far(self, samples, timestamp):
+            return None
+
+        def process(self, near, **kwargs):
+            return np.asarray(near, dtype=np.float32)
+
+        def reset(self):
+            return None
+
+    monkeypatch.setattr(full_duplex_module, "AEC3Engine", _FakeAEC3)
+
+    engine_holder = []
+    interruptions = []
+
+    def on_interruption(event):
+        if event.kind == "interrupt":
+            interruptions.append(event)
+            # Reproduce la misma llamada que hace VoiceManager.
+            engine_holder[0].cancel()
+
+    engine = full_duplex_module.FullDuplexEngine(
+        full_duplex_module.FullDuplexConfig(sample_rate=16000),
+        on_interruption=on_interruption,
+    )
+    engine_holder.append(engine)
+    generation = engine.begin_speaking()
+
+    def process_speech():
+        block = np.full(512, 0.01, dtype=np.float32)
+        for index in range(10):
+            engine.process_block(
+                block,
+                now=100.0 + index * 0.032,
+                block_end_ts=100.0 + (index + 1) * 0.032,
+                playing=True,
+            )
+            if not engine._speaking:
+                return
+
+    worker = threading.Thread(target=process_speech, daemon=True)
+    worker.start()
+    worker.join(timeout=2.0)
+
+    assert not worker.is_alive(), "el callback de interrupción quedó bloqueado"
+    assert interruptions, "el controlador no confirmó la voz humana"
+    assert engine._speaking is False
+    assert not engine.generations.is_current(generation)
