@@ -289,7 +289,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
             except Exception:  # noqa: BLE001 - el agente puede operar sin memoria
                 pass
-            return "\\n".join(parts)
+            return "\n".join(parts)
 
         _LEVELS = {"restricted": 0, "standard": 1, "admin": 2}
 
