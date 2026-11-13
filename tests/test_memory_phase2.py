@@ -177,6 +177,15 @@ def test_minor_cannot_shared(service):
     )
     assert all(i.scope == "private" for i in items)
 
+def test_admin_read_permission_does_not_auto_share_personal_memories(service):
+    items = service.process_user_message(
+        "admin", "recuerda que me gusta el café", allow_shared=True,
+    )
+    assert len(items) == 1
+    assert items[0].scope == "private"
+    assert service.retrieve_context_records("other", "café", allow_shared=True) == []
+
+
 
 def test_manual_store_sensitive_blocked(service):
     with pytest.raises(ValueError):
