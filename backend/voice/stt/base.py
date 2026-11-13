@@ -12,7 +12,13 @@ class STTEngine(Protocol):
 
     name: str
 
-    def transcribe(self, audio: np.ndarray, *, sample_rate: int) -> str:
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        *,
+        sample_rate: int,
+        initial_prompt: str | None = None,
+    ) -> str:
         """Devuelve la transcripción en texto. Lanza STTError si falla."""
         ...
 
