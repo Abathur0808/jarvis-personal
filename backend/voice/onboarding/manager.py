@@ -1674,12 +1674,23 @@ class OnboardingManager:
                 await speak_task
 
         # Analizar resultados
-        verified_count = sum(
-            1 for r in resistance_results.values()
-            if r.get("captured", False) and r.get("is_verified", False)
-        )
         total_tests = 4
-        success_rate = verified_count / total_tests if total_tests > 0 else 0
+        passed_count = sum(
+            1
+            for test_name, expected_verified in (
+                ("user_only", True),
+                ("user_with_noise", True),
+                ("different_voice", False),
+                ("jarvis_speaking", False),
+            )
+            if (
+                test_name in resistance_results
+                and resistance_results[test_name].get("captured", False)
+                and bool(resistance_results[test_name].get("is_verified", False))
+                is expected_verified
+            )
+        )
+        success_rate = passed_count / total_tests
         
         # Determinar si las pruebas fueron exitosas
         # Esperamos que user_only y user_with_noise sean verificados
@@ -1707,7 +1718,7 @@ class OnboardingManager:
         if tests_passed:
             success_message = (
                 f"¡Excelente! Las pruebas de resistencia se completaron exitosamente. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}).\n\n"
+                f"Tasa de éxito: {success_rate:.1%} ({passed_count}/{total_tests}).\n\n"
                 "Puedo distinguir tu voz de otras fuentes de audio con precisión."
             )
             self._show_instruction(success_message)
@@ -1716,7 +1727,7 @@ class OnboardingManager:
         else:
             fail_message = (
                 f"Algunas pruebas de resistencia fallaron. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}). "
+                f"Tasa de éxito: {success_rate:.1%} ({passed_count}/{total_tests}). "
                 "El sistema puede tener dificultades para distinguir voces. "
                 "Puedes intentarlo de nuevo más tarde."
             )
