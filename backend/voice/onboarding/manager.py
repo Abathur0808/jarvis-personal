@@ -576,11 +576,14 @@ class OnboardingManager:
                         timeout=8.0,
                         label="inicio del stream de captura",
                     )
-                    started_here = True
+                    # Si el stream pertenece al ciclo completo de onboarding,
+                    # conservarlo hasta _restore_voice_runtime aunque haya
+                    # sido necesario reabrirlo tras una caída de PortAudio.
+                    started_here = not self._onboarding_capture_stream_started
                 except (OnboardingCancelled, asyncio.TimeoutError):
                     try:
                         await asyncio.wait_for(asyncio.shield(start_future), timeout=8.0)
-                        started_here = True
+                        started_here = not self._onboarding_capture_stream_started
                     except Exception as exc:  # noqa: BLE001
                         self._show_error(f"No se pudo resolver el inicio del micrófono: {exc}")
                     raise
