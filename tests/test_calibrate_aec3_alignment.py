@@ -8,12 +8,12 @@ from scripts.calibrate_aec3 import (
 
 def test_correct_delay_subtracts_capture_preroll():
     # La captura empezó 100 ms antes que la reproducción.
-    assert _correct_delay_for_stream_origins(285.8, 100.0, 100.1) == 185.8
+    assert abs(_correct_delay_for_stream_origins(285.8, 100.0, 100.1) - 185.8) < 1e-9
 
 
 def test_correct_delay_accounts_for_capture_starting_later():
     # La captura empezó 25 ms después que la reproducción.
-    assert _correct_delay_for_stream_origins(180.0, 50.025, 50.0) == 205.0
+    assert abs(_correct_delay_for_stream_origins(180.0, 50.025, 50.0) - 205.0) < 1e-9
 
 
 def test_telemetry_accepts_normal_callback_jitter():
