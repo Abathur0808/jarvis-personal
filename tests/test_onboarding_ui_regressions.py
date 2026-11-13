@@ -39,11 +39,12 @@ def test_onboarding_view_has_its_own_vertical_scroll_and_layout():
 
 def test_biometric_capture_is_bounded_and_reports_listening_processing():
     manager = (ROOT / "backend/voice/onboarding/manager.py").read_text(encoding="utf-8")
-    assert "sd.wait(timeout=duration + 3.0)" in manager
-    assert "sd.stop()" in manager
+    assert "done.wait, max(1.0, duration + 4.0)" in manager
+    assert "add_capture_listener" in manager
+    assert "remove_capture_listener" in manager
     assert "🎙️ ESCUCHANDO: repite la frase" in manager
-    assert "Procesando muestra" in manager
-    assert "Recibí la muestra" in manager
+    assert "Procesando audio y verificando" in manager
+    assert "Reconocí tu voz en la muestra" in manager
 
 
 def test_communication_channel_remains_visible_at_responsive_breakpoints():
