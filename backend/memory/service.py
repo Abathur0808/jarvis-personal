@@ -28,7 +28,7 @@ from backend.memory.commitments import (
 )
 from backend.memory.database import Database
 from backend.memory.extractor import MemoryCandidate, extract_candidates
-from backend.memory.fts import sanitize_fts_query
+from backend.memory.fts import sanitize_recall_query
 
 SHARED_OWNER = "home"
 SHARED_SCOPE = "shared"
@@ -523,7 +523,7 @@ class MemoryService:
         La consulta nunca devuelve candidatos pendientes, conflictos,
         recuerdos rechazados, archivados ni datos fuera del ámbito visible.
         """
-        fts_query = sanitize_fts_query(query)
+        fts_query = sanitize_recall_query(query)
         if not fts_query or limit <= 0:
             return []
         shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
