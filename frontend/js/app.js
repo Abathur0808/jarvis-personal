@@ -1806,15 +1806,25 @@
   $("btn-onboarding-cancel")?.addEventListener("click", async () => {
     if (!confirm("¿Cancelar la configuración de voz? Se detendrá la captura activa.")) return;
     try {
-      await post("/onboarding/cancel");
+      const result = await post("/onboarding/cancel");
+      if (!result.ok) {
+        onboardingState.error = result.message || "No había una operación activa que cancelar.";
+        await checkOnboardingStatus();
+        updateOnboardingUI();
+        return;
+      }
+      onboardingState.isRunning = false;
+      onboardingState.status = "paused";
+      onboardingState.captureActive = false;
+      onboardingState.error = null;
+      updateOnboardingUI();
+      hideOnboardingView();
     } catch (e) {
       console.error("No se pudo cancelar el onboarding en el backend:", e);
       onboardingState.error = "No se pudo confirmar la cancelación: " + e.message;
-    } finally {
-      onboardingState.isRunning = false;
-      onboardingState.status = "paused";
       updateOnboardingUI();
-      hideOnboardingView();
+      // Mantener abierta la vista: no ocultar una operación que el backend
+      // podría seguir ejecutando.
     }
   });
   $("btn-onboarding-finish")?.addEventListener("click", () => {
