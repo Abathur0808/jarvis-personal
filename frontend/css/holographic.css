@@ -1250,3 +1250,56 @@ body {
   .holo-onboarding { padding: 14px; }
   .holo-onboarding-actions .holo-btn { flex: 1 1 140px; }
 }
+
+
+/* MARK 8 regression repair: el canal nunca debe desaparecer al reducir
+   la ventana. En escritorio conserva dos columnas; en pantallas estrechas
+   baja debajo del núcleo y la vista principal pasa a ser desplazable. */
+@media (max-width: 1200px) {
+  #view-core .holo-core-stage {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 36%);
+    gap: var(--space-md);
+  }
+
+  #view-core .holo-chat-panel {
+    display: flex;
+    min-width: 0;
+    min-height: 280px;
+  }
+
+  #view-core .holo-core-frame {
+    width: min(58vh, 460px);
+    height: min(58vh, 460px);
+  }
+}
+
+@media (max-width: 900px) {
+  #view-core {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  #view-core .holo-core-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(300px, auto) minmax(230px, 38vh);
+    flex: 0 0 auto;
+    min-height: 0;
+    padding-bottom: var(--space-md);
+  }
+
+  #view-core .holo-core-center {
+    min-height: 300px;
+  }
+
+  #view-core .holo-core-frame {
+    width: min(42vh, 340px);
+    height: min(42vh, 340px);
+  }
+
+  #view-core .holo-chat-panel {
+    display: flex;
+    min-height: 230px;
+    max-height: 38vh;
+  }
+}
