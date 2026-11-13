@@ -517,11 +517,15 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
     # guardar perfil (la combinación ya no es válida).
     aborted = _output_changed["flag"]
 
-    # Telemetría temporal (periodos en segundos reales).
-    telem_in_snap = telem_in.snapshot(expected_period_s=block_in / in_sr)
-    telem_out_snap = telem_out.snapshot(expected_period_s=block_out / out_sr)
-
-    # Intento de separación de latencias (best-effort, etiquetado).
+    # Agregar telemetría por repetición; no contar pausas entre streams.
+    telem_in_snap = {
+        "per_repeat": telem_in_repeats,
+        "continuity_ok": all(_telemetry_is_continuous(x, block_in / in_sr) for x in telem_in_repeats),
+    }
+    telem_out_snap = {
+        "per_repeat": telem_out_repeats,
+        "continuity_ok": all(_telemetry_is_continuous(x, block_out / out_sr) for x in telem_out_repeats),
+    }
     latency_breakdown = _estimate_latency_breakdown(
         clock, per_repeat, agg, telem_in_snap, telem_out_snap)
 
@@ -535,7 +539,7 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
 
     payload = {
         "tool": "calibrate_aec3",
-        "mark": "7.7",
+        "mark": "7.11",
         "timestamp": time.time(),
         "sample_rate": SR,
         "sample_rate_input_native": in_sr,
@@ -560,11 +564,10 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         "temporal_output": telem_out_snap,
         "latency_breakdown": latency_breakdown,
         "notes": [
-            "Retardo total observado = referencia(altavoz) -> micrófono.",
-            "La separación salida/acústica/entrada es ESTIMACIÓN basada en "
-            "timestamps de PortAudio; requiere validación física.",
-            "NO se modificó aec3_delay_ms ni ninguna configuración de "
-            "producción automáticamente.",
+            "delay_ms_raw es el lag entre índices cero; delay_ms compensa los timestamps ADC/DAC de origen.",
+            "La continuidad se evalúa por repetición, sin contar pausas entre cierres de streams.",
+            "ClockMapper valida el mapeo temporal, pero no mide stream_delay_ms.",
+            "NO se modificó aec3_delay_ms ni ninguna configuración de producción.",
         ],
     }
     return payload
@@ -647,21 +650,26 @@ def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
         and abs(stats.get("drift_ppm", 0)) < 1000  # < 1000 ppm
     )
 
+    timing_ok = all(
+        r.get("timing_aligned") and not r.get("ambiguous")
+        and r.get("input_continuous") and r.get("output_continuous")
+        for r in per_repeat
+    ) and bool(per_repeat)
+    telemetry_ok = bool(telem_in.get("continuity_ok")) and bool(telem_out.get("continuity_ok"))
+    reliable = reliable and timing_ok and telemetry_ok
     if reliable:
         breakdown["separation_reliable"] = True
-        # MARK 7.9.3: stream_delay_ms sigue siendo None. No existe una
-        # medición técnica válida para determinar la latencia de buffer
-        # interna de AudioProcessor. La separación fiable solo valida que
-        # los relojes están sincronizados, no que podamos medir stream_delay.
         breakdown["reason"] = (
-            "ClockMapper validado; separación temporal fiable. "
+            "ClockMapper, timestamps ADC/DAC y continuidad por repetición validados; "
             "stream_delay_ms permanece None (no hay medición válida)."
         )
     else:
         breakdown["reason"] = (
-            "ClockMapper listo pero criterios de separación no cumplidos "
-            f"(samples={samples}/{min_samples}, residual_rms={residual_rms}, "
-            f"residual_max={residual_max}, drift_ppm={stats.get('drift_ppm')}). "
+            "Calibración no apta: requiere ClockMapper válido, timestamps ADC/DAC, "
+            "repeticiones no ambiguas y callbacks continuos. "
+            f"timing_ok={timing_ok}, telemetry_ok={telemetry_ok}, "
+            f"samples={samples}/{min_samples}, residual_rms={residual_rms}, "
+            f"residual_max={residual_max}, drift_ppm={stats.get('drift_ppm')}. "
             "stream_delay_ms queda desconocido (None)."
         )
 
@@ -765,6 +773,12 @@ def _maybe_save_profile(payload: dict[str, Any], args: argparse.Namespace) -> No
     if conf < args.min_confidence:
         print(f"Perfil NO guardado: confianza {conf:.2f} < "
               f"{args.min_confidence} (medición poco fiable).")
+        return
+    if int(agg.get("n_ambiguous", 0)) > 0:
+        print("Perfil NO guardado: hay repeticiones ambiguas o sin timestamps ADC/DAC.")
+        return
+    if not payload.get("latency_breakdown", {}).get("separation_reliable"):
+        print("Perfil NO guardado: alineación temporal/continuidad no validada.")
         return
     # MARK 7.6: validar rango técnico antes de guardar.
     from backend.voice.calibration_store import (
