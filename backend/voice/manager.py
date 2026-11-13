@@ -2149,6 +2149,17 @@ class VoiceManager:
             # E6-M1.2: wake word SIN consulta («JARVIS.» solo) no inicia
             # ciclo. No es alucinación STT: es activación sin solicitud.
             if self._is_wake_word_only(transcript):
+                # La wake word también es una activación protegida: no
+                # confirmar audiblemente a podcasts/TV/otras personas.
+                if not self._verify_active_speaker(segment):
+                    self._cycle_event(
+                        "wake_word_only_rejected",
+                        text=transcript[:120],
+                        reason="speaker verification failed",
+                    )
+                    self._cycle_end(ok=False, error="speaker verification failed")
+                    self.state.set(self._conversation_idle_state())
+                    return
                 self._cycle_event(
                     "wake_word_only_acknowledged", text=transcript[:120],
                 )
