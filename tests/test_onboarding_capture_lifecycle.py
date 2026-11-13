@@ -122,6 +122,8 @@ def test_cancel_releases_an_active_capture_wait(tmp_path):
         audio_manager=audio,
         state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
     )
+    manager.state_manager = None
+    manager._state_manager.begin_step(OnboardingStep.WELCOME)
     manager._is_running = True
     wakeup = threading.Event()
     manager._active_capture_wakeup = wakeup
