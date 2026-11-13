@@ -192,13 +192,28 @@ class OnboardingStateManager:
         return self._state
     
     def start_onboarding(self) -> None:
-        """Inicia/reanuda un ciclo completo incluso después de un intento fallido."""
+        """Inicia un intento completo limpio, conservando el micrófono elegido."""
         if self._state.status == OnboardingStatus.COMPLETED:
             return
+
+        # Un intento anterior fallido/pausado no debe contaminar el nuevo:
+        # ni pasos marcados como completos, ni resultados ni identidad parcial.
+        if self._state.status in (OnboardingStatus.FAILED, OnboardingStatus.PAUSED):
+            self._state.completed_steps.clear()
+            self._state.failed_steps.clear()
+            self._state.user_name = None
+            self._state.user_id = None
+            self._state.primary_speaker_id = None
+            self._state.registered_speakers.clear()
+            self._state.test_results.clear()
+            self._state.diagnostics.clear()
+            self._state.progress_percent = 0.0
+            self._state.current_step_progress = 0.0
+            self._state.completed_at = None
+
         self._state.status = OnboardingStatus.IN_PROGRESS
-        self._state.started_at = self._state.started_at or time.time()
+        self._state.started_at = time.time()
         self._state.current_step = OnboardingStep.WELCOME
-        self._state.failed_steps.clear()
         self._state.last_updated = time.time()
         self._save_state()
 
@@ -217,6 +232,7 @@ class OnboardingStateManager:
         """Pausa el onboarding."""
         if self._state.status == OnboardingStatus.IN_PROGRESS:
             self._state.status = OnboardingStatus.PAUSED
+            self._state.last_updated = time.time()
             self._save_state()
     
     def resume_onboarding(self) -> None:
@@ -230,11 +246,13 @@ class OnboardingStateManager:
         self._state.status = OnboardingStatus.COMPLETED
         self._state.completed_at = time.time()
         self._state.progress_percent = 100.0
+        self._state.last_updated = time.time()
         self._save_state()
     
     def fail_onboarding(self) -> None:
         """Marca el onboarding como fallido."""
         self._state.status = OnboardingStatus.FAILED
+        self._state.last_updated = time.time()
         self._save_state()
     
     def update_step(self, step: OnboardingStep) -> None:
