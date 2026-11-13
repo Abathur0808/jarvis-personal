@@ -157,3 +157,14 @@ def test_sensitive_history_is_not_reinjected_into_model_context(tmp_path):
     assert repo.search_messages("alice", "password OR JARVIS", limit=10) == [
         "estoy trabajando en JARVIS"
     ]
+
+
+def test_unthreaded_chat_history_excludes_voice_sessions(tmp_path):
+    repo = MemoryRepository(Database(tmp_path / "thread-isolation.db"))
+    repo.add_message("alice", "user", "chat message")
+    repo.add_message("alice", "user", "voice session message", thread_id="voice_session_1")
+    repo.add_message("alice", "user", "another voice message", thread_id="voice_session_2")
+    assert [m["content"] for m in repo.get_history("alice")] == ["chat message"]
+    assert [
+        m["content"] for m in repo.get_history("alice", thread_id="voice_session_1")
+    ] == ["voice session message"]
