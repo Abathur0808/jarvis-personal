@@ -520,10 +520,11 @@ class MemoryService:
         params: tuple[Any, ...] = (fts_query, user_id, SHARED_OWNER, limit) if allow_shared else (fts_query, user_id, limit)
         try:
             rows = self._db.query(
-                f"""SELECT m.id, m.key, m.value, m.category, m.kind,
-                           m.importance, m.epistemic, m.source,
-                           m.confidence, m.valid_from, m.valid_to,
-                           m.last_confirmed_at, m.source_message_id
+                f"""SELECT m.id, m.owner_id, m.scope, m.key, m.value,
+                           m.category, m.kind, m.importance, m.epistemic,
+                           m.source, m.confidence, m.valid_from, m.valid_to,
+                           m.last_confirmed_at, m.source_message_id,
+                           m.created_at, m.updated_at
                     FROM memories m
                     JOIN memories_fts f ON f.rowid = m.id
                     WHERE memories_fts MATCH ?
