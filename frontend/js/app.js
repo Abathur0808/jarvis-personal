@@ -1503,10 +1503,17 @@
         "environmental_calibration", "wake_word_setup", "resistance_tests",
         "diagnostics", "completion"
       ][onboardingState.currentStep];
-      if (onboardingState.isRunning && ["biometric_training", "microphone_setup", "environmental_calibration", "wake_word_setup", "resistance_tests"].includes(currentStepKey)) {
-        audioIndicator.classList.remove("hidden");
-      } else {
-        audioIndicator.classList.add("hidden");
+      const audioSteps = ["welcome", "identity", "biometric_training", "microphone_setup", "environmental_calibration", "wake_word_setup", "resistance_tests"];
+      const showAudio = onboardingState.isRunning && audioSteps.includes(currentStepKey);
+      audioIndicator.classList.toggle("hidden", !showAudio);
+      const audioLabel = audioIndicator.querySelector(".holo-audio-label");
+      if (audioLabel) {
+        const instruction = onboardingState.instruction || "";
+        audioLabel.textContent = /^🎙️\\s*ESCUCHANDO/i.test(instruction)
+          ? "ESCUCHANDO..."
+          : /^Procesando/i.test(instruction)
+            ? "PROCESANDO..."
+            : "PREPARANDO...";
       }
 
       if (onboardingState.results && Object.keys(onboardingState.results).length > 0) {
@@ -1627,6 +1634,7 @@
       const stepIndex = stepNames.indexOf(status.current_step);
       onboardingState.currentStep = stepIndex >= 0 ? stepIndex : 0;
       onboardingState.progress = status.progress_percent || 0;
+      onboardingState.instruction = status.instruction || onboardingState.instruction;
       onboardingState.isRunning = status.status === "in_progress";
 
       // Si no está completado, mostrar onboarding
@@ -1640,8 +1648,10 @@
   }
 
   async function startOnboarding() {
+    let statusPoller = null;
     try {
       onboardingState.isRunning = true;
+      statusPoller = setInterval(() => { checkOnboardingStatus(); }, 400);
       onboardingState.status = "in_progress";
       updateOnboardingUI();
 
@@ -1671,14 +1681,17 @@
       onboardingState.error = e.message;
       updateOnboardingUI();
     } finally {
+      if (statusPoller) clearInterval(statusPoller);
       onboardingState.isRunning = false;
       updateOnboardingUI();
     }
   }
 
   async function runOnboardingStep(stepName) {
+    let statusPoller = null;
     try {
       onboardingState.isRunning = true;
+      statusPoller = setInterval(() => { checkOnboardingStatus(); }, 400);
       updateOnboardingUI();
 
       const result = await post(`/onboarding/step/${stepName}`);
@@ -1709,6 +1722,7 @@
     } catch (e) {
       onboardingState.error = e.message;
     } finally {
+      if (statusPoller) clearInterval(statusPoller);
       onboardingState.isRunning = false;
       updateOnboardingUI();
     }
