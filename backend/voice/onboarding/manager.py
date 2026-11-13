@@ -444,11 +444,28 @@ class OnboardingManager:
         self._show_instruction(welcome_message)
         self._update_progress(10, "Bienvenida")
         
-        # Hacer que JARVIS hable
+        # Hablar primero y después abrir una captura real. No avanzar
+        # por un temporizador: la confirmación debe venir del usuario.
         await self._speak(welcome_message)
-        
-        # Dar tiempo al usuario para leer y escuchar
-        await asyncio.sleep(4)
+        accepted = False
+        for attempt in range(2):
+            self._show_instruction("🎙️ ESCUCHANDO: di «sí» o «adelante» para continuar.")
+            audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
+            transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
+            normalized = " ".join(transcript.lower().replace("¡", "").replace("!", "").replace(".", "").split())
+            accepted = any(
+                token in normalized.split()
+                for token in ("si", "sí", "adelante", "listo", "vamos", "comencemos")
+            )
+            self._show_instruction("Procesando tu confirmación...")
+            if accepted:
+                break
+            if attempt == 0:
+                await self._speak("No alcancé a reconocer la confirmación. Di «sí» o «adelante», por favor.")
+        if not accepted:
+            self._show_error("No pude confirmar que estabas listo. Puedes repetir este paso.")
+            self._state_manager.mark_step_failed(OnboardingStep.WELCOME)
+            return
         self._state_manager.mark_step_completed(OnboardingStep.WELCOME)
     
     async def _run_identity_step(self) -> None:
@@ -464,47 +481,27 @@ class OnboardingManager:
         self._show_instruction(identity_message)
         self._update_progress(20, "Registro de identidad")
         
-        # Hacer que JARVIS hable
+        # Una sola instrucción y captura inmediata: no esperar un evento
+        # de estado LISTENING (eso no demuestra que el usuario haya hablado)
+        # para luego pedirle que repita el nombre en una segunda grabación.
         await self._speak(identity_message)
-        
-        # Esperar a que el usuario esté listo para responder
-        self._show_instruction("Por favor, di tu nombre cuando estés listo...")
-        await self._speak("Por favor, di tu nombre cuando estés listo.")
-        
-        # Esperar respuesta del usuario (máximo 30 segundos)
-        response_received = await self._wait_for_user_response(timeout=30.0)
-        
-        if not response_received:
-            self._show_error("No recibí respuesta. Por favor, inténtalo de nuevo.")
-            self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
-            return
-        
-        # Capturar audio del usuario diciendo su nombre
-        self._show_instruction("Perfecto, ahora di tu nombre...")
-        await self._speak("Perfecto, ahora di tu nombre.")
-        
-        # Capturar audio real
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        
-        if audio is None:
-            self._show_error("No pude capturar tu voz. Por favor, inténtalo de nuevo.")
-            self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
-            return
-        
-        # Transcribir audio a texto
-        transcribed_text = await self._transcribe_audio(audio, sample_rate=16000)
-        
-        if not transcribed_text:
-            self._show_error("No pude entender lo que dijiste. Por favor, inténtalo de nuevo.")
-            self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
-            return
-        
-        # Extraer nombre del texto transcrito
-        # Buscar patrones como "me llamo X", "soy X", "mi nombre es X", o simplemente "X"
-        user_name = self._extract_name_from_text(transcribed_text)
-        
+        user_name = None
+        transcribed_text = ""
+        for attempt in range(2):
+            self._show_instruction("🎙️ ESCUCHANDO: di tu nombre ahora.")
+            audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+            self._show_instruction("Procesando tu voz...")
+            if audio is not None:
+                transcribed_text = await self._transcribe_audio(audio, sample_rate=16000)
+            user_name = self._extract_name_from_text(transcribed_text) if transcribed_text else None
+            if user_name:
+                break
+            if attempt == 0:
+                await self._speak("No alcancé a entender tu nombre. Lo intentamos una vez más.")
         if not user_name:
-            self._show_error(f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo.")
+            self._show_error(
+                f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo."
+            )
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
