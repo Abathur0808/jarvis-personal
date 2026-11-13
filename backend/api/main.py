@@ -1563,12 +1563,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.speaker_verifier = None
         app.state.speaker_profile_manager = None
         app.state.vad = None
-        
+        app.state.onboarding_init_error = None
+
         def _init_onboarding_components():
-            """Inicializa los componentes de onboarding si no están inicializados."""
-            if app.state.onboarding_manager is not None:
+            """Inicializa el onboarding una sola vez y no deja instancias parciales."""
+            if (
+                app.state.onboarding_manager is not None
+                or app.state.onboarding_init_error is not None
+            ):
                 return
-            
+
             try:
                 # Inicializar VAD
                 app.state.vad = SileroVAD(sample_rate=16000, threshold=0.5)
@@ -1670,20 +1674,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app.state.onboarding_manager._conversation_manager = conv_manager
                 
             except Exception as exc:
-                # No permitir que un fallo al cargar la política biométrica
-                # deje el runtime aceptando voz sin verificación.
+                # No dejar componentes parcialmente inicializados disponibles.
+                # La voz queda bloqueada y el detalle se expone a la UI para
+                # diagnosticar archivos JSON/modelos dañados sin borrarlos.
+                app.state.onboarding_manager = None
+                app.state.speaker_verifier = None
+                app.state.speaker_profile_manager = None
+                app.state.vad = None
+                app.state.onboarding_init_error = f"{type(exc).__name__}: {exc}"
                 if app.state.voice is not None:
                     app.state.voice.configure_speaker_verification(
                         None, None, required=True
                     )
-                print(f"Warning: Failed to initialize onboarding components: {exc}")
-        
+                print(
+                    "Warning: Failed to initialize onboarding components: "
+                    f"{app.state.onboarding_init_error}"
+                )
+
         @app.get("/onboarding/status")
         async def onboarding_status() -> dict[str, Any]:
             """Obtiene el estado actual del onboarding."""
             _init_onboarding_components()
             if app.state.onboarding_manager is None:
-                return {"available": False, "error": "onboarding_not_available"}
+                return {
+                    "available": False,
+                    "error": "onboarding_initialization_failed",
+                    "detail": app.state.onboarding_init_error or "onboarding_not_available",
+                }
             
             return {
                 "available": True,
