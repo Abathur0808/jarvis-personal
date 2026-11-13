@@ -110,6 +110,10 @@ async def test_capture_uses_shared_audio_stream_and_removes_listener(tmp_path):
     assert audio.started == 0
     assert audio.stopped == 0
     assert not audio.listeners
+    status = manager.get_status()
+    assert status["capture_active"] is False
+    assert status["capture_progress"] == 1.0
+    assert status["capture_level"] > 0.0
 
 
 @pytest.mark.asyncio
