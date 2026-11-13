@@ -1388,9 +1388,10 @@ class OnboardingManager:
                         speaker_id=speaker_id,
                         audio_samples=audio_samples,
                         sample_rate=sample_rate,
-                        # Umbral RMS realista para micrófonos USB; 0.3 descartaba
-                        # prácticamente todas las muestras normales sin ganancia extrema.
-                        quality_threshold=0.005,
+                        # Debe coincidir con _validate_audio_quality(): una
+                        # muestra con RMS >= 0.002 ya fue aceptada y no debe
+                        # descartarse después durante el registro biométrico.
+                        quality_threshold=0.002,
                     )
 
             if self._active_speaker_future is not None:
