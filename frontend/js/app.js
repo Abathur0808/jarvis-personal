@@ -1609,9 +1609,14 @@
           different_voice: "Voz externa",
           jarvis_speaking: "Eco de JARVIS"
         };
-        summary = Object.entries(value).map(([name, result]) =>
-          `${names[name] || name}: ${result.is_verified ? "reconocida" : "rechazada"} (${Number(result.confidence || 0).toFixed(2)})`
-        ).join(" · ");
+        summary = ["user_only", "user_with_noise", "different_voice", "jarvis_speaking"]
+          .filter((name) => value[name] && typeof value[name] === "object")
+          .map((name) => {
+            const result = value[name];
+            const captureLabel = result.captured === false ? "sin captura" :
+              result.is_verified ? "reconocida" : "rechazada";
+            return `${names[name] || name}: ${captureLabel} (${Number(result.confidence || 0).toFixed(2)})`;
+          }).join(" · ");
         const expected = ["user_only", "user_with_noise", "different_voice", "jarvis_speaking"];
         const complete = expected.every((name) => Object.prototype.hasOwnProperty.call(value, name));
         const pass = complete &&
