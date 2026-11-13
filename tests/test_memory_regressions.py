@@ -144,3 +144,14 @@ def test_profile_delete_cascades_private_data_atomically(tmp_path):
     assert service.list_memories("alice", include_shared=False) == []
     assert any(item.key == "household_note" for item in service.list_memories("bob"))
     db.close()
+
+
+def test_sensitive_history_is_not_reinjected_into_model_context(tmp_path):
+    repo = MemoryRepository(Database(tmp_path / "sensitive-history.db"))
+    repo.add_message("alice", "user", "hola, mi password es secreto123")
+    repo.add_message("alice", "user", "estoy trabajando en JARVIS")
+    history = repo.get_history("alice")
+    assert [item["content"] for item in history] == ["estoy trabajando en JARVIS"]
+    assert repo.search_messages("alice", "password OR JARVIS", limit=10) == [
+        "estoy trabajando en JARVIS"
+    ]
