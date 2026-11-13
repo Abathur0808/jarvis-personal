@@ -73,41 +73,7 @@ _MEMORY_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Palabras vacías para el filtro de relevancia (no aportan tema).
-_KV_STOPWORDS = {
-    "que", "como", "cual", "cuales", "donde", "cuando", "porque", "pero",
-    "para", "por", "con", "sin", "del", "los", "las", "una", "uno", "unos",
-    "unas", "mis", "tus", "sus", "este", "esta", "estos", "estas", "eso",
-    "hay", "tiene", "tienes", "puedes", "favor", "dime", "sabes", "sobre",
-    "acerca", "habla", "hablame", "cuentame", "quien", "quienes", "cuanto",
-    "cuanta", "cuantos", "cuantas", "muy", "mas", "menos", "tambien",
-    "entonces", "asi", "aqui", "alli", "ahora", "hoy", "ayer", "mañana",
-    "recuerdas", "recuerdo", "recuerdos", "memoria", "memorias", "guardado",
-    "guardada", "guardados", "guardadas", "aprendido", "aprendida",
-}
-
-
-def _is_memory_query(text: str) -> bool:
-    """True si el usuario pide explícitamente ver/recordar su memoria."""
-    return bool(_MEMORY_QUERY_RE.search(text or ""))
-
-
-def _content_tokens(text: str) -> set[str]:
-    """Tokens de contenido (>=3 letras, sin stopwords) de un texto."""
-    norm = unicodedata.normalize("NFKD", (text or "").lower())
-    norm = "".join(c for c in norm if not unicodedata.combining(c))
-    return {
-        t for t in re.split(r"[^a-z0-9]+", norm)
-        if len(t) >= 3 and t not in _KV_STOPWORDS
-    }
-
-
-def _kv_relevant(key: str, value: Any, query_tokens: set[str]) -> bool:
-    """True si una entrada kv_store comparte tema con la consulta."""
-    if not query_tokens:
-        return False
-    entry_tokens = _content_tokens(f"{key} {value}")
-    return bool(query_tokens & entry_tokens)
+# La memoria heredada KV solo se consulta ante una petición explícita.
 
 
 class ConversationManager:
@@ -426,7 +392,6 @@ class ConversationManager:
         """
         memories: list[str] = []
         explicit_memory_query = _is_memory_query(query)
-        query_tokens = _content_tokens(query)
         # El historial antiguo no se mezcla automáticamente con una charla
         # normal. Solo se consulta FTS cuando el usuario pide recordar o
         # revisar explícitamente conversaciones anteriores.
