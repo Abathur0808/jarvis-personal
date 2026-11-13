@@ -407,14 +407,28 @@ class ConversationManager:
         # qué información tiene guardada JARVIS.
         if explicit_memory_query:
             try:
+                from backend.memory.extractor import is_sensitive
+
                 kv = self._memory.list_memories(user_id, shared=False)
-                memories.extend(f"[MEMORIA LEGADA PRIVADA] {k}: {v}" for k, v in list(kv.items())[:8])
+                memories.extend(
+                    f"[MEMORIA LEGADA PRIVADA] {k}: {v}"
+                    for k, v in list(kv.items())[:20]
+                    if not is_sensitive(str(k)) and not is_sensitive(str(v))
+                )
                 if allow_shared:
                     kv_shared = self._memory.list_memories(user_id, shared=True)
-                    memories.extend(f"[MEMORIA LEGADA COMPARTIDA] {k}: {v}" for k, v in list(kv_shared.items())[:8])
+                    memories.extend(
+                        f"[MEMORIA LEGADA COMPARTIDA] {k}: {v}"
+                        for k, v in list(kv_shared.items())[:20]
+                        if not is_sensitive(str(k)) and not is_sensitive(str(v))
+                    )
                 prefs = self._memory.recall(user_id, "preferences")
                 if isinstance(prefs, dict):
-                    memories.extend(f"[PREFERENCIA LEGADA] {k}: {v}" for k, v in list(prefs.items())[:5])
+                    memories.extend(
+                        f"[PREFERENCIA LEGADA] {k}: {v}"
+                        for k, v in list(prefs.items())[:10]
+                        if not is_sensitive(str(k)) and not is_sensitive(str(v))
+                    )
             except Exception:  # noqa: BLE001
                 pass
         # Recuerdos estructurados: solo aprobados, vigentes y visibles
