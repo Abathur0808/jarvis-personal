@@ -101,6 +101,11 @@ def test_legacy_kv_is_only_loaded_on_explicit_memory_request(tmp_path):
     db, repo, svc, brain, conv = _make(tmp_path)
     repo.remember("u1", "favorite_color", "azul")
     repo.remember("u1", "wifi_password_hint", "router del salón")
+    # Simular credenciales antiguas guardadas antes del nuevo filtro.
+    db.execute(
+        "INSERT INTO kv_store(namespace, key, value_json) VALUES(?,?,?)",
+        ("user:u1", "wifi_password", '"secreto-antiguo"'),
+    )
     _chat(conv, "u1", "¿cuál es mi color favorito?")
     assert "azul" not in _system(brain)
     assert "router" not in _system(brain)
@@ -109,6 +114,7 @@ def test_legacy_kv_is_only_loaded_on_explicit_memory_request(tmp_path):
     assert "azul" in sys
     assert "router" in sys
     assert "MEMORIA LEGADA PRIVADA" in sys
+    assert "secreto-antiguo" not in sys
     db.close()
 
 
