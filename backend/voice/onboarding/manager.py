@@ -2228,12 +2228,11 @@ class OnboardingManager:
         except Exception as exc:  # noqa: BLE001
             print(f"Warning: Failed to clear conversation history: {exc}")
         
-        # No insertar una espera artificial: el TTS ya terminó de forma
-        # síncrona antes de llegar aquí. Restaurar el runtime inmediatamente.
-        
-        # CRÍTICO: Restaurar el estado de voz a STANDBY después del onboarding
-        # Esto asegura que JARVIS vuelva a escuchar la wake word correctamente
-        await self._restore_voice_state()
+        # No reactivar aquí el worker de voz: el orquestador marca el
+        # onboarding como COMPLETED después de que este paso retorna.
+        # La restauración del runtime ocurre en el finally del ciclo y así
+        # la verificación biométrica se configura obligatoria desde el
+        # primer instante de la nueva sesión, sin una ventana permisiva.
         
         if success_rate >= 0.8 and overall_score >= 0.6:
             self._state_manager.mark_step_completed(OnboardingStep.COMPLETION)
