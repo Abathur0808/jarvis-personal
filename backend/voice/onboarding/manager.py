@@ -81,6 +81,9 @@ class OnboardingManager:
         self._voice_was_active = False
         self._voice_paused_for_onboarding = False
         self._onboarding_capture_stream_started = False
+        self._capture_active = False
+        self._capture_progress = 0.0
+        self._capture_level = 0.0
     
     def _check_cancelled(self) -> None:
         if self._cancel_event.is_set():
@@ -213,6 +216,7 @@ class OnboardingManager:
         if self._voice_paused_for_onboarding:
             return
 
+        self._show_instruction("Preparando el micrófono para la configuración...")
         voice = self._voice_manager
         state = getattr(voice, "state", None) if voice is not None else None
         state_is_listening = bool(
@@ -402,23 +406,32 @@ class OnboardingManager:
                     accepted = signal[:remaining].copy()
                     chunks.append(accepted)
                     collected += accepted.size
+                    self._capture_progress = min(1.0, collected / target_samples)
+                    self._capture_level = min(
+                        1.0,
+                        float(np.sqrt(np.mean(np.square(accepted), dtype=np.float64))) * 20.0,
+                    )
                     if collected >= target_samples:
                         done.set()
 
             listener = _on_capture_block
+            self._capture_active = True
+            self._capture_progress = 0.0
+            self._capture_level = 0.0
             self._active_capture_wakeup = done
             add_listener(listener)
             self._check_cancelled()
 
             loop = asyncio.get_running_loop()
+            capture_timeout = max(1.0, duration + 2.0)
             completed = await loop.run_in_executor(
-                None, done.wait, max(1.0, duration + 4.0)
+                None, done.wait, capture_timeout
             )
             self._check_cancelled()
             if not completed:
                 raise TimeoutError(
                     f"El micrófono no entregó {duration:.1f} segundos de audio "
-                    f"en {duration + 4.0:.1f} segundos."
+                    f"en {capture_timeout:.1f} segundos."
                 )
 
             with collect_lock:
@@ -438,6 +451,7 @@ class OnboardingManager:
                 except Exception:  # noqa: BLE001
                     pass
             self._active_capture_wakeup = None
+            self._capture_active = False
             if started_here:
                 try:
                     stop_capture()
@@ -454,6 +468,7 @@ class OnboardingManager:
                 "La muestra llegó vacía o demasiado baja. Revisa el micrófono y vuelve a intentarlo."
             )
             return None
+        self._current_error = None
         return audio_array
 
     def _select_configured_input_device(self, input_devices: list[Any]) -> Any | None:
@@ -1917,6 +1932,9 @@ class OnboardingManager:
             "instruction": self._current_instruction,
             "error": self._current_error,
             "is_running": self._is_running,
+            "capture_active": self._capture_active,
+            "capture_progress": self._capture_progress,
+            "capture_level": self._capture_level,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
         }
