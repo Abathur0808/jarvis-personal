@@ -559,7 +559,10 @@ class InterruptionConfig:
     # Probabilidad de voz espectral (WebRTC) mínima para considerar voz.
     speech_prob_threshold: float = 0.5
     # Energía RMS mínima de la señal LIMPIA (post-AEC3) para considerar voz.
-    clean_rms_threshold: float = 0.008
+    # El callback AEC recibe audio RAW (sin input_gain). En equipos con
+    # micrófonos de bajo nivel se han medido ~0.003 RMS hablando normal;
+    # 0.008 impedía confirmar voz aunque speech_probability fuera alta.
+    clean_rms_threshold: float = 0.002
     # Tiempo de confirmación de interrupción (ms). La voz debe sostenerse
     # este tiempo con speech_prob alto para disparar el barge-in.
     confirm_ms: int = 180
