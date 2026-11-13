@@ -439,11 +439,29 @@ class OnboardingManager:
                     ),
                 )
 
+        # Fail closed: si el onboarding no terminó correctamente, no
+        # reactivar el micrófono conversacional sin una identidad biométrica
+        # configurada. Cancelar/pausar onboarding no equivale a completarlo.
+        if self._state_manager.state.status != OnboardingStatus.COMPLETED:
+            if voice is not None:
+                if not self._voice_paused_for_onboarding and self._voice_initial_state is not None:
+                    try:
+                        stop_future = asyncio.get_running_loop().run_in_executor(None, voice.stop)
+                        await asyncio.wait_for(asyncio.shield(stop_future), timeout=8.0)
+                    except Exception as exc:  # noqa: BLE001
+                        self._show_error(f"No se pudo mantener la voz desactivada: {exc}")
+                state = getattr(voice, "state", None)
+                if state is not None:
+                    state.set(VoiceState.DISABLED)
+            self._voice_was_active = False
+            self._voice_initial_state = None
+            self._voice_paused_for_onboarding = False
+            return
+
         if not self._voice_paused_for_onboarding:
-            # Si JARVIS estaba desactivado antes de empezar, el TTS de las
-            # instrucciones no debe dejarlo accidentalmente en STANDBY.
-            if self._voice_manager is not None and self._voice_initial_state is not None:
-                state = getattr(self._voice_manager, "state", None)
+            # Si JARVIS estaba desactivado antes de empezar, conservarlo así.
+            if voice is not None and self._voice_initial_state is not None:
+                state = getattr(voice, "state", None)
                 if state is not None:
                     state.set(self._voice_initial_state)
             self._voice_initial_state = None
