@@ -22,6 +22,7 @@ from backend.voice.speaker.verification import SpeakerVerifier
 from backend.voice.speaker.profiles import SpeakerProfileManager
 from backend.voice.vad.silero import SileroVAD
 from backend.voice.audio import AudioManager
+from backend.voice.state import VoiceState
 
 
 class OnboardingCancelled(Exception):
@@ -77,6 +78,9 @@ class OnboardingManager:
         self._cancel_event = threading.Event()
         self._async_cancel_event = asyncio.Event()
         self._active_capture_wakeup: threading.Event | None = None
+        self._voice_was_active = False
+        self._voice_paused_for_onboarding = False
+        self._onboarding_capture_stream_started = False
     
     def _check_cancelled(self) -> None:
         if self._cancel_event.is_set():
@@ -198,6 +202,93 @@ class OnboardingManager:
         self._current_error = str(error)
         if self._error_callback:
             self._error_callback(error)
+
+    async def _suspend_voice_runtime(self) -> None:
+        """Aísla el onboarding del VAD/worker conversacional.
+
+        VoiceManager y onboarding no deben consumir simultáneamente la misma
+        voz. Se detiene el worker normal y se mantiene un único stream de
+        AudioManager con callback neutro para que el onboarding tome muestras.
+        """
+        if self._voice_paused_for_onboarding:
+            return
+
+        voice = self._voice_manager
+        state = getattr(voice, "state", None) if voice is not None else None
+        state_is_listening = bool(
+            state is not None
+            and callable(getattr(state, "is_listening", None))
+            and state.is_listening()
+        )
+        audio_active = bool(
+            getattr(self._audio_manager, "is_capturing", False)
+        ) if self._audio_manager is not None else False
+        self._voice_was_active = state_is_listening or audio_active
+
+        if not self._voice_was_active or voice is None:
+            return
+
+        loop = asyncio.get_running_loop()
+        stop_future = loop.run_in_executor(None, voice.stop)
+        await self._await_operation(stop_future, timeout=8.0, label="pausa del motor de voz")
+        self._voice_paused_for_onboarding = True
+
+        # Reabrir el mismo AudioManager con un callback neutro y conservarlo
+        # durante todos los pasos. Cada muestra se recoge mediante listener,
+        # no con un segundo stream ni reiniciando PortAudio entre frases.
+        if self._audio_manager is not None:
+            start_future = loop.run_in_executor(
+                None, lambda: self._audio_manager.start_capture(lambda *_args: None)
+            )
+            try:
+                await self._await_operation(
+                    start_future,
+                    timeout=8.0,
+                    label="inicio del micrófono para onboarding",
+                )
+                self._onboarding_capture_stream_started = True
+            except Exception:
+                self._voice_paused_for_onboarding = False
+                raise
+
+    async def _restore_voice_runtime(self) -> None:
+        """Cierra el stream exclusivo y reactiva VoiceManager si estaba activo."""
+        if self._onboarding_capture_stream_started and self._audio_manager is not None:
+            try:
+                stop_future = asyncio.get_running_loop().run_in_executor(
+                    None, self._audio_manager.stop_capture
+                )
+                await asyncio.wait_for(asyncio.shield(stop_future), timeout=8.0)
+            except Exception as exc:  # noqa: BLE001
+                self._show_error(f"No se pudo cerrar el micrófono de configuración: {exc}")
+            finally:
+                self._onboarding_capture_stream_started = False
+
+        if not self._voice_paused_for_onboarding:
+            return
+
+        voice = self._voice_manager
+        try:
+            if voice is not None and self._voice_was_active:
+                user_id = self._state_manager.state.user_id
+                if user_id and hasattr(voice, "config"):
+                    voice.config.user_id = user_id
+
+                # speak_text() puede dejar el estado en LISTENING/STANDBY
+                # aunque el worker esté detenido. Forzar DISABLED antes de
+                # start() evita que su guard de idempotencia omita el worker.
+                state = getattr(voice, "state", None)
+                if state is not None:
+                    state.set(VoiceState.DISABLED)
+
+                loop = asyncio.get_running_loop()
+                start_future = loop.run_in_executor(None, voice.start)
+                await asyncio.wait_for(asyncio.shield(start_future), timeout=12.0)
+        except Exception as exc:  # noqa: BLE001
+            self._show_error(f"No se pudo reactivar el motor de voz: {exc}")
+        finally:
+            self._voice_was_active = False
+            self._voice_paused_for_onboarding = False
 
     def cancel_onboarding(self) -> bool:
         """Solicita cancelación real y libera una captura que esté esperando."""
@@ -511,6 +602,7 @@ class OnboardingManager:
         self._state_manager.start_onboarding()
         
         try:
+            await self._suspend_voice_runtime()
             # Seleccionar y validar el micrófono antes de capturar identidad
             # o muestras biométricas. Detenerse ante el primer paso no aprobado.
             steps = [
@@ -566,6 +658,7 @@ class OnboardingManager:
         
         finally:
             self._is_running = False
+            await self._restore_voice_runtime()
     
     async def _run_welcome_step(self) -> None:
         """Paso 1: Bienvenida con voz y personalidad de JARVIS."""
@@ -1711,88 +1804,8 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
 
     async def _restore_voice_state(self) -> None:
-        """Restaura el estado de voz a STANDBY después del onboarding.
-        
-        Esto es crítico para asegurar que:
-        1. El estado de voz no quede en SPEAKING indefinidamente
-        2. El wake word detector esté activo
-        3. Los recursos temporales se liberen correctamente
-        4. No haya contaminación entre conversaciones
-        """
-        try:
-            if self._voice_manager is None:
-                print("Warning: Voice manager not available for state restoration")
-                return
-            
-            # 1. Asegurar que el estado de voz esté en STANDBY
-            # Si está en SPEAKING, esperar a que termine o forzar la finalización
-            if hasattr(self._voice_manager, 'state') and self._voice_manager.state:
-                current_state = self._voice_manager.state.state
-                
-                # Si está en SPEAKING, esperar a que termine la reproducción
-                if hasattr(self._voice_manager.state, 'SPEAKING') and current_state == self._voice_manager.state.SPEAKING:
-                    print("Voice manager still in SPEAKING state, waiting for completion...")
-                    # Esperar hasta 5 segundos a que termine la reproducción
-                    for _ in range(50):  # 50 * 0.1s = 5s
-                        await asyncio.sleep(0.1)
-                        if hasattr(self._voice_manager, 'state') and self._voice_manager.state:
-                            current_state = self._voice_manager.state.state
-                            if current_state != self._voice_manager.state.SPEAKING:
-                                break
-                
-                # Forzar el estado a STANDBY si está en un estado incorrecto
-                if hasattr(self._voice_manager.state, 'STANDBY'):
-                    # Verificar si el estado actual es válido para STANDBY
-                    valid_states = [
-                        getattr(self._voice_manager.state, 'STANDBY', None),
-                        getattr(self._voice_manager.state, 'LISTENING', None),
-                        getattr(self._voice_manager.state, 'DISABLED', None),
-                    ]
-                    
-                    if current_state not in valid_states:
-                        print(f"Forcing voice state to STANDBY from {current_state}")
-                        self._voice_manager.state.set(self._voice_manager.state.STANDBY)
-            
-            # 2. Limpiar cualquier tarea asíncrona pendiente del onboarding
-            if hasattr(self, '_current_task') and self._current_task:
-                if not self._current_task.done():
-                    self._current_task.cancel()
-                    try:
-                        await self._current_task
-                    except asyncio.CancelledError:
-                        pass
-                self._current_task = None
-            
-            # 3. Limpiar colas temporales del onboarding
-            if hasattr(self, '_segment_queue') and self._segment_queue:
-                # Vaciar la cola de segmentos
-                while not self._segment_queue.empty():
-                    try:
-                        self._segment_queue.get_nowait()
-                    except queue.Empty:
-                        break
-            
-            # 4. Asegurar que el wake word detector esté activo
-            if hasattr(self._voice_manager, '_wake') and self._voice_manager._wake:
-                # Verificar que el detector esté en modo correcto
-                if hasattr(self._voice_manager.config, 'wake_mode'):
-                    if self._voice_manager.config.wake_mode == "whisper":
-                        # Asegurar que esté en STANDBY para detección de wake word
-                        if hasattr(self._voice_manager.state, 'STANDBY'):
-                            self._voice_manager.state.set(self._voice_manager.state.STANDBY)
-            
-            # 5. Restaurar el perfil de identidad válido
-            if hasattr(self._state_manager.state, 'user_id') and self._state_manager.state.user_id:
-                # Asegurar que el usuario esté configurado correctamente
-                user_id = self._state_manager.state.user_id
-                if hasattr(self._voice_manager.config, 'user_id'):
-                    self._voice_manager.config.user_id = user_id
-            
-            print("Voice state restored to STANDBY after onboarding")
-            
-        except Exception as exc:
-            print(f"Warning: Failed to restore voice state: {exc}")
-            # No fallar el onboarding por esto, solo registrar el error
+        """Compatibilidad con el punto de restauración usado por el paso final."""
+        await self._restore_voice_runtime()
     
     async def run_single_step(self, step: OnboardingStep) -> OnboardingResult:
         """Ejecuta un solo paso del onboarding."""
@@ -1810,6 +1823,7 @@ class OnboardingManager:
         self._state_manager.begin_step(step)
         
         try:
+            await self._suspend_voice_runtime()
             if step == OnboardingStep.WELCOME:
                 await self._run_welcome_step()
             elif step == OnboardingStep.IDENTITY:
@@ -1872,6 +1886,15 @@ class OnboardingManager:
         
         finally:
             self._is_running = False
+            state = self._state_manager.state
+            # Mantener el runtime aislado entre pasos correctos del asistente.
+            # Si un paso falla/cancela o termina el onboarding, reactivar voz.
+            if (
+                step == OnboardingStep.COMPLETION
+                or step in state.failed_steps
+                or self._cancel_event.is_set()
+            ):
+                await self._restore_voice_runtime()
     
     def get_status(self) -> dict[str, Any]:
         """Obtiene el estado actual del onboarding."""
