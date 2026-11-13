@@ -1480,15 +1480,20 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
             return
         
-        resistance_results = {}
-        
-        async def _verify_primary(audio: np.ndarray) -> dict[str, Any]:
+        resistance_results: dict[str, dict[str, Any]] = {}
+
+        async def _verify_primary(audio: np.ndarray, test_name: str) -> dict[str, Any]:
+            self._show_instruction(f"Procesando verificación biométrica: {test_name}...")
             loop = asyncio.get_running_loop()
             verification = loop.run_in_executor(
                 None,
                 lambda: self._speaker_verifier.verify_speaker(audio, sample_rate=16000),
             )
-            result = await self._await_operation(verification, timeout=45.0, label="verificación biométrica")
+            result = await self._await_operation(
+                verification,
+                timeout=45.0,
+                label=f"verificación biométrica ({test_name})",
+            )
             self._check_cancelled()
             matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
             verified = bool(result.is_verified)
@@ -1498,63 +1503,98 @@ class OnboardingManager:
                 "is_verified": verified,
                 "confidence": float(result.confidence),
                 "speaker_id": matched_id,
+                "captured": True,
             }
 
+        async def _capture_and_verify(
+            test_key: str,
+            instruction: str,
+            *,
+            delay_before_capture: float = 0.0,
+        ) -> None:
+            self._show_instruction(instruction)
+            await self._speak(instruction)
+            if delay_before_capture:
+                await asyncio.sleep(delay_before_capture)
+
+            self._show_instruction(f"🎙️ ESCUCHANDO: {instruction}")
+            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            if audio is None:
+                resistance_results[test_key] = {
+                    "is_verified": False,
+                    "confidence": 0.0,
+                    "speaker_id": None,
+                    "captured": False,
+                    "error": self._current_error or "No se pudo capturar audio",
+                }
+                self._show_error(
+                    f"No se pudo capturar la muestra de la prueba «{test_key}». "
+                    "No la contaré como una verificación válida."
+                )
+                return
+
+            resistance_results[test_key] = await _verify_primary(audio, test_key)
+            self._show_instruction(
+                f"{'✓' if resistance_results[test_key]['is_verified'] else '✗'} "
+                f"Prueba «{test_key}» procesada. "
+                f"Confianza: {resistance_results[test_key]['confidence']:.2f}"
+            )
+
         # Prueba 1: el usuario habla sin audio externo.
-        test1_message = (
-            "Prueba 1 de 4: habla normalmente durante 3 segundos, sin música ni videos."
+        await _capture_and_verify(
+            "user_only",
+            "Prueba 1 de 4: habla normalmente durante 3 segundos, sin música ni videos.",
         )
-        self._show_instruction(test1_message)
-        await self._speak(test1_message)
-        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
-        if audio is not None:
-            resistance_results["user_only"] = await _verify_primary(audio)
 
         # Prueba 2: voz del usuario con ruido real de fondo.
-        test2_message = (
+        await _capture_and_verify(
+            "user_with_noise",
             "Prueba 2 de 4: reproduce un podcast o video a volumen bajo y habla "
-            "normalmente encima durante 3 segundos."
+            "normalmente encima durante 3 segundos.",
+            delay_before_capture=1.5,
         )
-        self._show_instruction(test2_message)
-        await self._speak(test2_message)
-        await asyncio.sleep(1.5)  # Dar tiempo a iniciar el audio de fondo.
-        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
-        if audio is not None:
-            resistance_results["user_with_noise"] = await _verify_primary(audio)
 
-        # Prueba 3: voz externa real. No imites otra voz: reproduce una voz
-        # de TV/podcast y permanece en silencio durante la captura.
-        test3_message = (
+        # Prueba 3: voz externa real. El usuario permanece en silencio.
+        await _capture_and_verify(
+            "different_voice",
             "Prueba 3 de 4: deja reproduciendo una voz de TV o podcast y no hables "
-            "durante 3 segundos. Necesito comprobar que no te confundo con otra persona."
+            "durante 3 segundos. Necesito comprobar que no te confundo con otra persona.",
+            delay_before_capture=1.5,
         )
-        self._show_instruction(test3_message)
-        await self._speak(test3_message)
-        await asyncio.sleep(1.5)  # Dar tiempo a iniciar la voz externa.
-        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
-        if audio is not None:
-            resistance_results["different_voice"] = await _verify_primary(audio)
 
         # Prueba 4: capturar el eco acústico mientras JARVIS reproduce TTS.
-        test4_message = (
+        test4_instruction = (
             "Prueba 4 de 4: comprobaré mi propio audio. No hables mientras escuchas "
             "la siguiente frase de JARVIS."
         )
-        self._show_instruction(test4_message)
+        self._show_instruction(test4_instruction)
         speak_task = asyncio.create_task(
             self._speak("Prueba de eco acústico. JARVIS está hablando ahora.")
         )
-        await asyncio.sleep(0.2)
         try:
             audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            if audio is None:
+                resistance_results["jarvis_speaking"] = {
+                    "is_verified": False,
+                    "confidence": 0.0,
+                    "speaker_id": None,
+                    "captured": False,
+                    "error": self._current_error or "No se pudo capturar audio",
+                }
+            else:
+                resistance_results["jarvis_speaking"] = await _verify_primary(
+                    audio,
+                    "jarvis_speaking",
+                )
         finally:
             await speak_task
-        if audio is not None:
-            resistance_results["jarvis_speaking"] = await _verify_primary(audio)
-        
+
         # Analizar resultados
-        verified_count = sum(1 for r in resistance_results.values() if r.get("is_verified", False))
-        total_tests = len(resistance_results)
+        verified_count = sum(
+            1 for r in resistance_results.values()
+            if r.get("captured", False) and r.get("is_verified", False)
+        )
+        total_tests = 4
         success_rate = verified_count / total_tests if total_tests > 0 else 0
         
         # Determinar si las pruebas fueron exitosas
@@ -1564,7 +1604,7 @@ class OnboardingManager:
         expected_not_verified = ["different_voice", "jarvis_speaking"]
         
         required_tests_present = all(
-            name in resistance_results
+            name in resistance_results and resistance_results[name].get("captured", False)
             for name in expected_verified + expected_not_verified
         )
         tests_passed = required_tests_present
