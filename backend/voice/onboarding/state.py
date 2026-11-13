@@ -224,6 +224,7 @@ class OnboardingStateManager:
         self._state.started_at = self._state.started_at or time.time()
         self._state.current_step = step
         self._state.failed_steps.discard(step)
+        self._state.completed_steps.discard(step)
         self._state.current_step_progress = 0.0
         self._state.last_updated = time.time()
         self._save_state()
@@ -262,8 +263,17 @@ class OnboardingStateManager:
         self._save_state()
     
     def update_step_progress(self, progress: float) -> None:
-        """Actualiza el progreso del paso actual."""
+        """Actualiza progreso total y del paso para que el asistente no parezca congelado."""
         self._state.current_step_progress = min(max(progress, 0.0), 100.0)
+        steps = list(OnboardingStep)
+        total = max(1, len(steps))
+        completed = len(self._state.completed_steps)
+        # Progreso ponderado: pasos completos + avance dentro del paso activo.
+        self._state.progress_percent = min(
+            99.0,
+            ((completed + self._state.current_step_progress / 100.0) / total) * 100.0,
+        )
+        self._state.last_updated = time.time()
         self._save_state()
     
     def mark_step_completed(self, step: OnboardingStep) -> None:
