@@ -379,3 +379,18 @@ def test_stt_legitimate_still_accepted(tmp_path):
     vm._handle_segment(_seg())
     assert _events_of(vm, "transcript_received")
     assert _events_of(vm, "chat_started")
+
+
+def test_wake_word_only_does_not_acknowledge_unverified_speaker(tmp_path):
+    mgr, _audio, _tts = _manager(transcript="JARVIS", wake_mode="manual")
+    acknowledgements = []
+    mgr._play_wake_ack = lambda: acknowledgements.append(True)
+    mgr._verify_active_speaker = lambda _segment: False
+    mgr._require_speaker_verification = True
+    mgr.state.set(VoiceState.LISTENING)
+
+    mgr._handle_segment(_seg())
+
+    assert acknowledgements == []
+    assert _events_of(mgr, "wake_word_only_rejected")
+    assert not _events_of(mgr, "wake_word_only_acknowledged")
