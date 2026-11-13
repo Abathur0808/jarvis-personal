@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -171,20 +173,41 @@ class OnboardingStateManager:
         self._state = self._load_state()
     
     def _load_state(self) -> OnboardingState:
-        """Carga el estado desde disco."""
-        if self._state_file.exists():
-            try:
-                with open(self._state_file, "r") as f:
-                    data = json.load(f)
-                return OnboardingState.from_dict(data)
-            except Exception:
-                pass  # Si falla, crear estado nuevo
-        return OnboardingState()
-    
+        """Carga el estado; una corrupción no debe borrar identidad en silencio."""
+        if not self._state_file.exists():
+            return OnboardingState()
+        try:
+            with open(self._state_file, "r", encoding="utf-8") as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict):
+                raise ValueError("la raíz debe ser un objeto JSON")
+            return OnboardingState.from_dict(data)
+        except Exception as exc:
+            raise RuntimeError(
+                f"No se pudo cargar el estado de onboarding desde {self._state_file}; "
+                "el archivo original se conserva y no se reiniciará la identidad automáticamente."
+            ) from exc
+
     def _save_state(self) -> None:
-        """Guarda el estado a disco."""
-        with open(self._state_file, "w") as f:
-            json.dump(self._state.to_dict(), f, indent=2)
+        """Persiste el estado mediante reemplazo atómico."""
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self._state_file.parent,
+                prefix=f".{self._state_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temp_path = Path(stream.name)
+                json.dump(self._state.to_dict(), stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, self._state_file)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
     
     @property
     def state(self) -> OnboardingState:
