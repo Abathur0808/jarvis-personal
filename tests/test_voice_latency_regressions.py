@@ -293,7 +293,9 @@ def test_audio_play_polls_cancel_check_while_stream_is_active(monkeypatch):
 
     def cancel_check():
         cancel_calls.append(True)
-        return True
+        # Primera llamada: preflight antes de abrir el stream.
+        # Segunda llamada: interrupción durante la reproducción.
+        return len(cancel_calls) >= 2
 
     audio.play(
         np.ones(16000, dtype=np.float32),
