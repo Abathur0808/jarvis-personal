@@ -47,7 +47,7 @@ def _is_smalltalk(text: str) -> bool:
 
 # E6-M1.2: entrada degenerada = solo wake word / activación sin consulta.
 # No contiene pregunta ni solicitud clara -> no recuperar recuerdos.
-_WAKE_WORDS_RE = re.compile(r"\b(jarvis|yarvis)\b", re.IGNORECASE)
+_WAKE_WORDS_RE = re.compile(r"\b(jarvis|yarvis|yarbis)\b", re.IGNORECASE)
 
 
 def _is_degenerate_input(text: str) -> bool:
