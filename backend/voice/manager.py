@@ -297,6 +297,11 @@ class VoiceManager:
         # para que el error de fallo del FD engine no sea sobrescrito por
         # la inicialización posterior (línea ~378).
         self._last_error: str | None = None
+        # La biometría creada en onboarding debe participar en el runtime.
+        # Se activa como requisito cuando el onboarding está completado.
+        self._speaker_verifier: Any | None = None
+        self._speaker_profile_manager: Any | None = None
+        self._require_speaker_verification = False
         # E6-M1.2: gating real de push-to-talk. Mientras esté armado,
         # solo se acepta un segmento con speech_start POSTERIOR al clic.
         self._ptt_armed = False
@@ -1858,6 +1863,85 @@ class VoiceManager:
                         else VoiceState.LISTENING
                     )
 
+    def configure_speaker_verification(
+        self,
+        verifier: Any | None,
+        profile_manager: Any | None,
+        *,
+        required: bool,
+    ) -> None:
+        """Conecta la biometría del onboarding con la puerta de entrada de voz."""
+        self._speaker_verifier = verifier
+        self._speaker_profile_manager = profile_manager
+        self._require_speaker_verification = bool(required)
+
+    def _verify_active_speaker(self, segment: np.ndarray) -> bool:
+        """Autoriza una consulta solo si coincide con el hablante del perfil activo."""
+        if not self._require_speaker_verification:
+            return True
+
+        verifier = self._speaker_verifier
+        profiles = self._speaker_profile_manager
+        expected_id = f"speaker_{self.config.user_id}"
+        if verifier is None or profiles is None:
+            self._cycle_event(
+                "speaker_verification_rejected",
+                reason="verificador o perfiles no disponibles",
+                expected_speaker=expected_id,
+            )
+            return False
+
+        try:
+            profile = profiles.get_profile(expected_id)
+            if profile is None or not profile.is_authorized or not profile.is_primary:
+                self._cycle_event(
+                    "speaker_verification_rejected",
+                    reason="perfil biométrico activo ausente o no autorizado",
+                    expected_speaker=expected_id,
+                )
+                return False
+
+            audio = np.asarray(segment, dtype=np.float32).reshape(-1)
+            if audio.size < int(self.config.sample_rate * 0.8):
+                self._cycle_event(
+                    "speaker_verification_rejected",
+                    reason="muestra demasiado corta",
+                    duration_ms=round(audio.size / self.config.sample_rate * 1000, 1),
+                )
+                return False
+
+            started = time.perf_counter()
+            result = verifier.verify_speaker(
+                audio,
+                sample_rate=self.config.sample_rate,
+            )
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            self.metrics["speaker_verification_ms"] = round(elapsed_ms, 1)
+            matched_id = (
+                getattr(result, "best_match_id", None)
+                or getattr(result, "speaker_id", None)
+            )
+            accepted = bool(
+                getattr(result, "is_verified", False)
+                and matched_id == expected_id
+            )
+            self._cycle_event(
+                "speaker_verification_completed",
+                accepted=accepted,
+                expected_speaker=expected_id,
+                matched_speaker=matched_id,
+                confidence=round(float(getattr(result, "confidence", 0.0)), 4),
+                duration_ms=round(elapsed_ms, 1),
+            )
+            return accepted
+        except Exception as exc:  # noqa: BLE001 - fallo biométrico = denegar
+            self._cycle_event(
+                "speaker_verification_rejected",
+                reason=f"error biométrico: {str(exc)[:160]}",
+                expected_speaker=expected_id,
+            )
+            return False
+
     def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False) -> None:
         segment_start = time.perf_counter()
         self.metrics["segments_processed"] += 1
@@ -1946,6 +2030,10 @@ class VoiceManager:
             self._cycle_event("wake_query_accepted", text=remainder[:120])
             self._listening_since = None
             self._cycle_begin()
+            if not self._verify_active_speaker(segment):
+                self._cycle_end(ok=False, error="speaker verification failed")
+                self.state.set(self._conversation_idle_state())
+                return
             self._run_query(remainder)
             return
 
@@ -2080,6 +2168,10 @@ class VoiceManager:
                 return
             self._echo_reject_streak = 0
             self._cycle_event("transcript_received", text=transcript[:120])
+            if not self._verify_active_speaker(segment):
+                self._cycle_end(ok=False, error="speaker verification failed")
+                self.state.set(self._conversation_idle_state())
+                return
             self._run_query(transcript)
             return
 
