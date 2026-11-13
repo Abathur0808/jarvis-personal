@@ -60,10 +60,12 @@ def test_llm_memory_extraction_accepts_brainmanager_tuple(tmp_path):
             "Estoy trabajando en JARVIS personal",
             provider_name="ollama",
             generate_fn=generate,
+            source_message_id=42,
         )
     )
 
     assert len(items) == 1
+    assert items[0].source_message_id == 42
     assert items[0].key == "proyecto_actual"
     assert items[0].value == "JARVIS personal"
     assert items[0].status == "pending"
