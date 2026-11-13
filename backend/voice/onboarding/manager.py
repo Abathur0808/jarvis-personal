@@ -2258,33 +2258,9 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
 
     async def _restore_voice_state(self) -> None:
-        """Restaura el runtime tras el onboarding o un paso final invocado aislado."""
-        if (
-            self._voice_paused_for_onboarding
-            or self._onboarding_capture_stream_started
-            or self._voice_initial_state is not None
-        ):
-            await self._restore_voice_runtime()
-            return
+        """Compatibilidad: toda restauración pasa por el gate de onboarding."""
+        await self._restore_voice_runtime()
 
-        # Compatibilidad con llamadas directas del paso de finalización y tests
-        # donde el runtime no pasó por _suspend_voice_runtime().
-        voice = self._voice_manager
-        if voice is None:
-            return
-        state = getattr(voice, "state", None)
-        if state is None:
-            return
-        config = getattr(voice, "config", None)
-        user_id = self._state_manager.state.user_id
-        if user_id and config is not None and hasattr(config, "user_id"):
-            config.user_id = user_id
-        state.set(
-            VoiceState.STANDBY
-            if getattr(config, "wake_mode", None) == "whisper"
-            else VoiceState.LISTENING
-        )
-    
     async def run_single_step(self, step: OnboardingStep) -> OnboardingResult:
         """Ejecuta un solo paso del onboarding."""
         if self._is_running:
