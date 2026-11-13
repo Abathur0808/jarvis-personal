@@ -585,18 +585,46 @@ class OnboardingManager:
             if callable(is_capturing):
                 is_capturing = is_capturing()
 
-            if not is_capturing:
-                current_device = getattr(self._audio_manager, "input_device", None)
-                if current_device != device:
+            current_device = getattr(self._audio_manager, "input_device", None)
+            if current_device != device:
+                set_devices = getattr(self._audio_manager, "set_devices", None)
+                if not callable(set_devices):
+                    raise RuntimeError(
+                        "El AudioManager no puede seleccionar el micrófono configurado."
+                    )
+
+                if is_capturing:
+                    restart_capture = getattr(
+                        self._audio_manager, "restart_capture", None
+                    )
+                    if not callable(restart_capture):
+                        raise RuntimeError(
+                            "El micrófono activo no coincide con el configurado "
+                            "y el stream no admite reinicio seguro."
+                        )
+
+                    def _switch_active_input():
+                        set_devices(input_device=device)
+                        restart_capture()
+
+                    switch_future = loop.run_in_executor(None, _switch_active_input)
+                    await self._await_operation(
+                        switch_future,
+                        timeout=12.0,
+                        label="cambio del micrófono activo",
+                    )
+                else:
                     set_device_future = loop.run_in_executor(
                         None,
-                        lambda: self._audio_manager.set_devices(input_device=device),
+                        lambda: set_devices(input_device=device),
                     )
                     await self._await_operation(
                         set_device_future,
                         timeout=5.0,
                         label="selección del micrófono",
                     )
+
+            if not is_capturing:
                 # Usa el mismo InputStream administrado por AudioManager. No se
                 # llama a sounddevice.rec()/wait(): abrir un segundo flujo sobre
                 # el AM310 podía competir con el stream permanente de JARVIS.
