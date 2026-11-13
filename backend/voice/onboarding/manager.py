@@ -29,6 +29,28 @@ class OnboardingCancelled(Exception):
     """Cancelación explícita solicitada desde la interfaz."""
 
 
+def _evaluate_resistance_results(
+    results: dict[str, dict[str, Any]],
+) -> tuple[bool, int, float]:
+    """Valida cuatro resultados esperados y falla cerrado ante capturas ausentes."""
+    expectations = {
+        "user_only": True,
+        "user_with_noise": True,
+        "different_voice": False,
+        "jarvis_speaking": False,
+    }
+    passed = 0
+    all_captured = True
+    for name, expected_verified in expectations.items():
+        result = results.get(name)
+        if not result or not result.get("captured", False):
+            all_captured = False
+            continue
+        if bool(result.get("is_verified", False)) is expected_verified:
+            passed += 1
+    return all_captured and passed == len(expectations), passed, passed / len(expectations)
+
+
 @dataclass
 class OnboardingResult:
     """Resultado de una operación de onboarding."""
@@ -1745,45 +1767,11 @@ class OnboardingManager:
             if not speak_task.done():
                 await speak_task
 
-        # Analizar resultados
+        # Evaluar resultados: una captura ausente nunca cuenta como prueba negativa válida.
         total_tests = 4
-        passed_count = sum(
-            1
-            for test_name, expected_verified in (
-                ("user_only", True),
-                ("user_with_noise", True),
-                ("different_voice", False),
-                ("jarvis_speaking", False),
-            )
-            if (
-                test_name in resistance_results
-                and resistance_results[test_name].get("captured", False)
-                and bool(resistance_results[test_name].get("is_verified", False))
-                is expected_verified
-            )
+        tests_passed, passed_count, success_rate = _evaluate_resistance_results(
+            resistance_results
         )
-        success_rate = passed_count / total_tests
-        
-        # Determinar si las pruebas fueron exitosas
-        # Esperamos que user_only y user_with_noise sean verificados
-        # different_voice y jarvis_speaking pueden no serlo
-        expected_verified = ["user_only", "user_with_noise"]
-        expected_not_verified = ["different_voice", "jarvis_speaking"]
-        
-        required_tests_present = all(
-            name in resistance_results and resistance_results[name].get("captured", False)
-            for name in expected_verified + expected_not_verified
-        )
-        tests_passed = required_tests_present
-        for test_name in expected_verified:
-            if not resistance_results.get(test_name, {}).get("is_verified", False):
-                tests_passed = False
-                break
-
-        for test_name in expected_not_verified:
-            if resistance_results.get(test_name, {}).get("is_verified", False):
-                tests_passed = False
-                break
         
         self._state_manager.set_test_result("resistance_tests", resistance_results)
         
