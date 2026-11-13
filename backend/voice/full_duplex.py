@@ -761,7 +761,12 @@ class FullDuplexEngine:
             self.config.interruption, on_event=on_interruption
         )
         self._on_block = on_block
-        self._lock = threading.Lock()
+        # process_block() emite on_interruption mientras mantiene este
+        # lock. VoiceManager._on_fd_interruption() llama cancel() desde
+        # ese mismo hilo, que vuelve a adquirirlo. Un Lock normal produce
+        # deadlock justo al confirmar el barge-in; RLock permite esa ruta
+        # reentrante sin abrir carreras entre hilos.
+        self._lock = threading.RLock()
         self._speaking = False
         self._generation = 0
         self._block_count = 0
