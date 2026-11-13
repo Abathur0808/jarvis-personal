@@ -1423,16 +1423,18 @@
   };
 
   function showOnboardingView() {
-    document.querySelectorAll(".hud-tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-    document.querySelector('[data-view="onboarding"]')?.classList.add("active");
+    // MARK 8 usa .holo-nav-item y .holo-view. No mezclar selectores
+    // de la interfaz HUD antigua: eso superponía NÚCLEO y ONBOARDING.
+    document.querySelectorAll(".holo-nav-item").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".holo-view").forEach((v) => v.classList.remove("active"));
+    document.querySelector('.holo-nav-item[data-view="onboarding"]')?.classList.add("active");
     $("view-onboarding")?.classList.add("active");
   }
 
   function hideOnboardingView() {
-    document.querySelectorAll(".hud-tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-    document.querySelector('[data-view="core"]')?.classList.add("active");
+    document.querySelectorAll(".holo-nav-item").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".holo-view").forEach((v) => v.classList.remove("active"));
+    document.querySelector('.holo-nav-item[data-view="core"]')?.classList.add("active");
     $("view-core")?.classList.add("active");
   }
 
@@ -1622,7 +1624,7 @@
     });
   }
 
-  async function checkOnboardingStatus() {
+  async function checkOnboardingStatus({ openIfPending = false } = {}) {
     try {
       const status = await api("/onboarding/status");
       onboardingState.status = status.status;
@@ -1637,11 +1639,10 @@
       onboardingState.instruction = status.instruction || onboardingState.instruction;
       onboardingState.isRunning = status.status === "in_progress";
 
-      // Si no está completado, mostrar onboarding
-      if (status.status !== "completed") {
-        showOnboardingView();
-        updateOnboardingUI();
-      }
+      // Solo abrir automáticamente al iniciar. El polling no debe
+      // secuestrar la navegación si el usuario cambia al CANAL o NÚCLEO.
+      if (openIfPending && status.status !== "completed") showOnboardingView();
+      updateOnboardingUI();
     } catch (e) {
       console.error("Error checking onboarding status:", e);
     }
@@ -1787,8 +1788,8 @@
     }, 1000);
   });
 
-  // Verificar estado de onboarding al iniciar
-  checkOnboardingStatus();
+  // Verificar estado de onboarding al iniciar; el polling posterior no cambia de vista.
+  checkOnboardingStatus({ openIfPending: true });
 
   // ---------- Arranque ----------
   loadMemories();
