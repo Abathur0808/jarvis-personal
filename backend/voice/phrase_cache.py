@@ -65,9 +65,14 @@ class PhraseCache:
         phrase_path = self.get_phrase_path(phrase)
         if phrase_path.exists():
             try:
-                audio = np.load(phrase_path)
-                # Asumir 16kHz por defecto (se puede ajustar según el TTS)
-                sample_rate = 16000
+                audio = np.load(phrase_path).astype(np.float32, copy=False)
+                # Cada entrada ya conserva su frecuencia en metadata.json.
+                # Forzar 16 kHz al reabrirla deformaba velocidad/tono en
+                # voces que sintetizan a 22.05/24 kHz u otra frecuencia.
+                info = self._metadata.get(phrase, {})
+                sample_rate = int(info.get("sample_rate", 16000)) if isinstance(info, dict) else 16000
+                if sample_rate <= 0:
+                    sample_rate = 16000
                 self._memory_cache[phrase] = (audio, sample_rate)
                 return (audio, sample_rate)
             except Exception:
