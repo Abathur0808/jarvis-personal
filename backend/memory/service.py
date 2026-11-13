@@ -650,7 +650,7 @@ class MemoryService:
     def _resolve_conflict_approval(self, item: MemoryItem, *, actor: str) -> None:
         """Al aprobar un '#alt', el confirmado base pasa a superseded
         y se le renombra la clave para liberar el UNIQUE(owner,scope,key)."""
-        alt_match = re.fullmatch(r"(.+)#alt(?:\\d+)?", item.key)
+        alt_match = re.fullmatch(r"(.+)#alt(?:\d+)?", item.key)
         if not alt_match:
             self._supersede_previous(item)
             return
