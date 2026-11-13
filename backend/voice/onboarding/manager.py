@@ -1056,85 +1056,67 @@ class OnboardingManager:
         
         resistance_results = {}
         
-        # Prueba 1: Usuario hablando solo
+        def _verify_primary(audio: np.ndarray) -> dict[str, Any]:
+            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
+            matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
+            verified = bool(result.is_verified)
+            if matched_id is not None:
+                verified = verified and matched_id == primary_speaker_id
+            return {
+                "is_verified": verified,
+                "confidence": float(result.confidence),
+                "speaker_id": matched_id,
+            }
+
+        # Prueba 1: el usuario habla sin audio externo.
         test1_message = (
-            "Prueba 1 de 4: Por favor, habla normalmente durante 5 segundos. "
-            "Puedes decir cualquier cosa."
+            "Prueba 1 de 4: habla normalmente durante 3 segundos, sin música ni videos."
         )
         self._show_instruction(test1_message)
         await self._speak(test1_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_only"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 2: Usuario con ruido de fondo (simulado)
+            resistance_results["user_only"] = _verify_primary(audio)
+
+        # Prueba 2: voz del usuario con ruido real de fondo.
         test2_message = (
-            "Prueba 2 de 4: Por favor, habla mientras hay ruido de fondo. "
-            "Puedes decir cualquier cosa."
+            "Prueba 2 de 4: reproduce un podcast o video a volumen bajo y habla "
+            "normalmente encima durante 3 segundos."
         )
         self._show_instruction(test2_message)
         await self._speak(test2_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_with_noise"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 3: Intentar con audio diferente (voz desconocida)
+            resistance_results["user_with_noise"] = _verify_primary(audio)
+
+        # Prueba 3: voz externa real. No imites otra voz: reproduce una voz
+        # de TV/podcast y permanece en silencio durante la captura.
         test3_message = (
-            "Prueba 3 de 4: Por favor, intenta hablar de manera diferente o usa otra voz. "
-            "Esto nos ayudará a verificar que puedo distinguir voces."
+            "Prueba 3 de 4: deja reproduciendo una voz de TV o podcast y no hables "
+            "durante 3 segundos. Necesito comprobar que no te confundo con otra persona."
         )
         self._show_instruction(test3_message)
         await self._speak(test3_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["different_voice"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 4: Audio con JARVIS hablando (simulado)
+            resistance_results["different_voice"] = _verify_primary(audio)
+
+        # Prueba 4: capturar el eco acústico mientras JARVIS reproduce TTS.
         test4_message = (
-            "Prueba 4 de 4: Por favor, escucha mientras JARVIS habla y luego habla tú. "
-            "Esto nos ayudará a verificar que no confundo mi propia voz con la tuya."
+            "Prueba 4 de 4: comprobaré mi propio audio. No hables mientras escuchas "
+            "la siguiente frase de JARVIS."
         )
         self._show_instruction(test4_message)
-        await self._speak(test4_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        speak_task = asyncio.create_task(
+            self._speak("Prueba de eco acústico. JARVIS está hablando ahora.")
+        )
+        await asyncio.sleep(0.2)
+        try:
+            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+        finally:
+            await speak_task
         if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["jarvis_speaking"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
+            resistance_results["jarvis_speaking"] = _verify_primary(audio)
         
         # Analizar resultados
         verified_count = sum(1 for r in resistance_results.values() if r.get("is_verified", False))
@@ -1147,18 +1129,20 @@ class OnboardingManager:
         expected_verified = ["user_only", "user_with_noise"]
         expected_not_verified = ["different_voice", "jarvis_speaking"]
         
-        tests_passed = True
+        required_tests_present = all(
+            name in resistance_results
+            for name in expected_verified + expected_not_verified
+        )
+        tests_passed = required_tests_present
         for test_name in expected_verified:
-            if test_name in resistance_results:
-                if not resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
-        
+            if not resistance_results.get(test_name, {}).get("is_verified", False):
+                tests_passed = False
+                break
+
         for test_name in expected_not_verified:
-            if test_name in resistance_results:
-                if resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
+            if resistance_results.get(test_name, {}).get("is_verified", False):
+                tests_passed = False
+                break
         
         self._state_manager.set_test_result("resistance_tests", resistance_results)
         
