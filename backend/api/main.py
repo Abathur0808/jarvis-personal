@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
+from backend.brain.providers.gemini import GeminiProvider
 from backend.brain.tools import ToolRegistry
 from backend.core.config import BrainConfig, Settings, load_settings
 from backend.memory.conversation import ConversationManager
@@ -229,6 +230,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "active_provider": brain.active_provider_name,
                 "providers": brain.provider_names,
                 "private_mode": brain.private_mode,
+            }
+            gemini = GeminiProvider(model=cfg.gemini_model)
+            out["gemini"] = {
+                "model": cfg.gemini_model,
+                "sdk_installed": gemini.sdk_installed,
+                "api_key_configured": gemini.api_key_configured,
+                "ready_for_request": gemini.ready,
+                "connection_tested": False,
             }
             if cfg.provider == "ollama" or "ollama" in brain.provider_names:
                 import httpx as _httpx
@@ -1372,10 +1381,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             model_name = "echo"
         
+        gemini = GeminiProvider(model=cfg.gemini_model)
         return {
             "provider": active_provider,
             "providers": brain.provider_names,
             "model": model_name,
+            "gemini": {
+                "model": cfg.gemini_model,
+                "sdk_installed": gemini.sdk_installed,
+                "api_key_configured": gemini.api_key_configured,
+                "ready_for_request": gemini.ready,
+                "connection_tested": False,
+            },
             "private_mode": brain.private_mode,
             "local": active_provider in {"ollama", "echo"},
             "attempts_ok": len(ok),
@@ -1523,11 +1540,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             model_name = "echo"
         
+        gemini = GeminiProvider(model=app.state.settings.brain.gemini_model)
         return {
             "ok": True,
             "provider": active_provider,
             "providers": app.state.brain.provider_names,
             "model": model_name,
+            "provider_ready": (
+                gemini.ready if active_provider == "gemini" else True
+            ),
+            "warning": (
+                "Gemini requiere google-genai instalado y GEMINI_API_KEY o "
+                "JARVIS_GEMINI_API_KEY configurada."
+                if active_provider == "gemini" and not gemini.ready else None
+            ),
         }
 
     @app.get("/brain/models")
