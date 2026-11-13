@@ -451,8 +451,9 @@ async def test_speech_aware_capture_stops_after_speech_and_trailing_silence(tmp_
         def feed():
             speech = np.full(512, 0.05, dtype=np.float32)
             silence = np.zeros(512, dtype=np.float32)
-            for block in [speech] * 20 + [silence] * 30:
-                time.sleep(0.005)
+            # 512/16000 s por bloque: simular ritmo real de 32 ms.
+            for block in [speech] * 30 + [silence] * 22:
+                time.sleep(0.032)
                 if listener in audio.listeners:
                     listener(block, time.monotonic(), None)
 
@@ -622,8 +623,8 @@ async def test_speech_aware_capture_accepts_weak_voice_that_matches_quality_floo
 
         def feed():
             silence = np.zeros(512, dtype=np.float32)
-            for block in [weak_voice] * 20 + [silence] * 30:
-                time.sleep(0.005)
+            for block in [weak_voice] * 20 + [silence] * 22:
+                time.sleep(0.032)
                 if listener in audio.listeners:
                     listener(block, time.monotonic(), None)
 
