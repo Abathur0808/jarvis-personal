@@ -69,8 +69,9 @@ class CalibrationProfile:
       compensación de buffer de salida).
     - ``stream_delay_ms``: pista de latencia de buffer para
       ``AudioProcessor`` (WebRTC AEC3). None si no se pudo determinar.
-    - ``separation_reliable``: True solo si ClockMapper validó la
-      separación salida/acústica/entrada con criterios verificables.
+    - ``separation_reliable``: True solo si ClockMapper validó los relojes.
+    - ``timestamp_alignment_valid``: se mapearon ADC/DAC a monotonic por stream.
+    - ``callback_continuity_valid``: no hubo gaps ni flags de PortAudio.
     """
 
     combination_id: str
@@ -210,10 +211,9 @@ class CalibrationProfile:
     def profile_state(self) -> str:
         """Estado de preparación para producción (MARK 7.9).
 
-        - ``pending``: perfil antiguo (schema_version < 2) o sin separación
-          fiable. NO aplicable en producción.
-        - ``structural``: estructuralmente válido pero separation_reliable=False.
-          NO aplicable en producción.
+        - ``pending``: perfil antiguo (schema_version < 2). NO aplicable.
+        - ``structural``: falta prueba de separación, alineación ADC/DAC
+          o continuidad de callbacks. NO aplicable en producción.
         - ``ready``: separation_reliable=True y campos necesarios presentes.
           Aplicable en producción.
         """
