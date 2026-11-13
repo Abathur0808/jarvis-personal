@@ -13,6 +13,8 @@ Todo es idempotente: puede ejecutarse en cada arranque.
 from __future__ import annotations
 
 import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -195,6 +197,8 @@ class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._local = threading.local()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
@@ -231,16 +235,49 @@ class Database:
                     f"ALTER TABLE memories ADD COLUMN {decl}"
                 )
 
+    @contextmanager
+    def transaction(self):
+        """Transacción atómica y segura ante concurrencia sobre la conexión compartida."""
+        with self._lock:
+            depth = getattr(self._local, "transaction_depth", 0)
+            savepoint = f"jarvis_sp_{depth}"
+            if depth == 0:
+                self._conn.execute("BEGIN IMMEDIATE")
+            else:
+                self._conn.execute(f"SAVEPOINT {savepoint}")
+            self._local.transaction_depth = depth + 1
+            try:
+                yield self
+            except Exception:
+                if depth == 0:
+                    self._conn.rollback()
+                else:
+                    self._conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise
+            else:
+                if depth == 0:
+                    self._conn.commit()
+                else:
+                    self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            finally:
+                self._local.transaction_depth = depth
+
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        cur = self._conn.execute(sql, params)
-        self._conn.commit()
-        return cur
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            if getattr(self._local, "transaction_depth", 0) == 0:
+                self._conn.commit()
+            return cur
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-        return self._conn.execute(sql, params).fetchall()
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
 
     def query_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
-        return self._conn.execute(sql, params).fetchone()
+        with self._lock:
+            return self._conn.execute(sql, params).fetchone()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
