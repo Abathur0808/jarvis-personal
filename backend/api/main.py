@@ -1562,7 +1562,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         models = {
             "ollama": ["llama3.2:latest", "llama3.2:1b", "mistral:latest", "codellama:latest"],
             "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"],
-            "gemini": ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
+            "gemini": ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
             "openai_compat": ["gpt-4", "gpt-3.5-turbo", "gpt-4-turbo"],
             "echo": ["echo"],
         }
