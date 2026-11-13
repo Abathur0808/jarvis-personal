@@ -116,6 +116,7 @@ class OnboardingManager:
         future = loop.run_in_executor(None, self._voice_manager.speak_text, text)
         try:
             await self._await_operation(future, timeout=35.0, label="TTS")
+            self._current_error = None
         except asyncio.TimeoutError as exc:
             self._show_error("La reproducción de voz no respondió en 35 segundos.")
             raise TimeoutError("onboarding_tts_timeout") from exc
@@ -141,7 +142,10 @@ class OnboardingManager:
             if isinstance(text, dict):
                 text = text.get("text", "")
             self._check_cancelled()
-            return str(text or "").strip()
+            transcript = str(text or "").strip()
+            if transcript:
+                self._current_error = None
+            return transcript
         except asyncio.TimeoutError:
             self._show_error("El reconocimiento de voz tardó más de 30 segundos.")
             return ""
@@ -747,6 +751,7 @@ class OnboardingManager:
         for attempt in range(2):
             self._show_instruction("🎙️ ESCUCHANDO: di «sí» o «adelante» para continuar.")
             audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
+            self._show_instruction("Procesando tu confirmación...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             normalized = " ".join(
                 "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in transcript.lower()).split()
@@ -755,7 +760,6 @@ class OnboardingManager:
                 token in normalized.split()
                 for token in ("si", "sí", "adelante", "listo", "vamos", "comencemos")
             )
-            self._show_instruction("Procesando tu confirmación...")
             if accepted:
                 break
             if attempt == 0:
