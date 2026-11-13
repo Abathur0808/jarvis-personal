@@ -56,11 +56,7 @@ from backend.voice.wake.ack import (
     save_ack_cache,
     voice_key_for,
 )
-from backend.voice.phrase_cache import (
-    get_phrase_cache,
-    get_phrase_preloader,
-    initialize_phrase_system,
-)
+from backend.voice.phrase_cache import get_phrase_cache
 from backend.voice.phrases import get_contextual_phrase, get_random_phrase
 from backend.voice.wake.detector import WhisperWakeDetector, ManualWakeDetector
 
@@ -948,11 +944,9 @@ class VoiceManager:
             target=self._warmup_progress, name="jarvis-progress-warmup",
             daemon=True,
         ).start()
-        # Inicializar sistema de frases (precarga en segundo plano)
-        threading.Thread(
-            target=self._warmup_phrases, name="jarvis-phrases-warmup",
-            daemon=True,
-        ).start()
+        # El banco general de frases se usa bajo demanda. No sintetizar
+        # 50 frases al arrancar: ese trabajo TTS competía con Fish/Edge y
+        # podía retrasar las primeras respuestas reales.
 
     def _warmup_stt(self) -> None:
         try:
@@ -1030,30 +1024,6 @@ class VoiceManager:
                 )
         except Exception:  # noqa: BLE001
             pass
-
-    def _warmup_phrases(self) -> None:
-        """Precarga el banco de frases en segundo plano."""
-        try:
-            # Inicializar el sistema de frases
-            initialize_phrase_system(self._tts)
-            
-            # Obtener el precargador
-            preloader = get_phrase_preloader(self._tts)
-            
-            # Ejecutar la precarga de forma síncrona en este hilo
-            import asyncio
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                # Crear una nueva tarea y ejecutarla
-                async def _preload():
-                    await preloader.preload_frequent_phrases(max_phrases=50)
-                
-                loop.run_until_complete(_preload())
-            finally:
-                loop.close()
-        except Exception as exc:  # noqa: BLE001
-            self._last_error = f"phrase_warmup_failed: {exc}"
 
     def _play_progress(self, category: str = "general") -> None:
         """Reproduce una frase de progreso cacheada (sin LLM/red).
