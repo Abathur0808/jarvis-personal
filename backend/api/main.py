@@ -1586,6 +1586,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.onboarding_manager.reset_onboarding()
             return {"ok": True, "message": "Onboarding reset"}
         
+        @app.post("/onboarding/cancel")
+        async def onboarding_cancel() -> dict[str, Any]:
+            """Cancela el trabajo de onboarding en backend, no solo su vista."""
+            _init_onboarding_components()
+            if app.state.onboarding_manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            cancelled = app.state.onboarding_manager.cancel_onboarding()
+            return {
+                "ok": cancelled,
+                "message": "Cancelación solicitada" if cancelled else "No hay una configuración activa",
+            }
+
         @app.post("/onboarding/user_response")
         async def onboarding_user_response() -> dict[str, Any]:
             """Notifica que el usuario ha respondido durante el onboarding."""
