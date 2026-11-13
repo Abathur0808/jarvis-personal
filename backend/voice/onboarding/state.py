@@ -230,6 +230,11 @@ class OnboardingStateManager:
         self._state.failed_steps.discard(step)
         self._state.completed_steps.discard(step)
         self._state.current_step_progress = 0.0
+        steps = max(1, len(OnboardingStep))
+        self._state.progress_percent = min(
+            99.0,
+            (len(self._state.completed_steps) / steps) * 100.0,
+        )
         self._state.last_updated = time.time()
         self._save_state()
     
