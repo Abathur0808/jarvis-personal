@@ -284,3 +284,31 @@ def test_turn_events_emitted():
     started = [e for e in mgr._cycle_log if e["event"] == "cycle_started"]
     assert started and started[0].get("turn", "").startswith("turn")
     assert "turn_ended" in events
+
+def test_voice_thread_id_is_stable_across_turns():
+    """Los turnos de voz de una misma sesión comparten historial."""
+    mgr, _audio, _tts = _manager()
+    first = mgr._get_voice_thread_id()
+    second = mgr._get_voice_thread_id()
+    assert first == second
+    assert first.startswith("voice_")
+
+
+def test_wake_word_only_in_conversation_mode_is_acknowledged():
+    """Decir solo «JARVIS» dentro del modo conversación recibe un ack."""
+    mgr, _audio, _tts = _manager(
+        wake_mode="manual", conversation_mode=True
+    )
+    acknowledgements = []
+    mgr._play_wake_ack = lambda: acknowledgements.append(True)
+    mgr._stt = FakeSTT(["JARVIS"])
+    mgr.state.set(VoiceState.LISTENING)
+
+    mgr._handle_segment(_segment(0.7))
+
+    assert acknowledgements == [True]
+    assert mgr.state.state == VoiceState.LISTENING
+    events = [e["event"] for e in mgr._cycle_log]
+    assert "wake_word_only_acknowledged" in events
+    assert "chat_started" not in events
+
