@@ -25,10 +25,11 @@ class FakeInputDevice:
 class FakeAudioManager:
     sample_rate = 16000
 
-    def __init__(self, *, active=True, emit_audio=True):
+    def __init__(self, *, active=True, emit_audio=True, signal=0.05):
         self.input_device = 4
         self.is_capturing = active
         self.emit_audio = emit_audio
+        self.signal = signal
         self.listeners = set()
         self.started = 0
         self.stopped = 0
@@ -53,7 +54,7 @@ class FakeAudioManager:
         self.listeners.add(listener)
         if self.emit_audio:
             def feed():
-                block = np.full(512, 0.05, dtype=np.float32)
+                block = np.full(512, self.signal, dtype=np.float32)
                 for _ in range(20):
                     time.sleep(0.005)
                     if listener in self.listeners:
@@ -234,3 +235,22 @@ async def test_manual_completion_step_marks_onboarding_completed(tmp_path):
 
     assert result.success is True
     assert manager.state.status is OnboardingStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_ambient_calibration_accepts_silence_without_weakening_voice_gate(tmp_path):
+    audio = FakeAudioManager(active=True, signal=0.0)
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    ambient = await manager._capture_audio_sample(
+        duration=0.5,
+        sample_rate=16000,
+        allow_silence=True,
+    )
+    assert ambient is not None
+    assert np.max(np.abs(ambient)) == 0.0
+    assert manager._validate_audio_quality(ambient, 16000, allow_silence=True) is True
+    assert manager._validate_audio_quality(ambient, 16000) is False
