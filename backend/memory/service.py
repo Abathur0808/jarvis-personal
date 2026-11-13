@@ -477,34 +477,48 @@ class MemoryService:
     # Recuperación contextual
     # ------------------------------------------------------------------
 
+    def retrieve_context_records(
+        self, user_id: str, query: str, *, limit: int = 5,
+        allow_shared: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Recupera recuerdos aprobados conservando su clasificación y vigencia.
+
+        La consulta nunca devuelve candidatos pendientes, conflictos,
+        recuerdos rechazados, archivados ni datos fuera del ámbito visible.
+        """
+        fts_query = sanitize_fts_query(query)
+        if not fts_query or limit <= 0:
+            return []
+        shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
+        params: tuple[Any, ...] = (fts_query, user_id, SHARED_OWNER, limit) if allow_shared else (fts_query, user_id, limit)
+        try:
+            rows = self._db.query(
+                f"""SELECT m.id, m.key, m.value, m.category, m.kind,
+                           m.importance, m.epistemic, m.source,
+                           m.confidence, m.valid_from, m.valid_to,
+                           m.last_confirmed_at, m.source_message_id
+                    FROM memories m
+                    JOIN memories_fts f ON f.rowid = m.id
+                    WHERE memories_fts MATCH ?
+                      AND m.status = 'approved'
+                      AND m.archived_at IS NULL
+                      AND (m.valid_from IS NULL OR date(m.valid_from) <= date('now'))
+                      AND (m.valid_to IS NULL OR date(m.valid_to) >= date('now'))
+                      AND ((m.scope='private' AND m.owner_id=?){shared_clause})
+                    ORDER BY m.confidence DESC, m.updated_at DESC
+                    LIMIT ?""",
+                params,
+            )
+        except sqlite3.OperationalError:
+            return []
+        return [dict(r) for r in rows]
+
     def retrieve_for_context(
         self, user_id: str, query: str, *, limit: int = 5
     ) -> list[str]:
-        """Devuelve recuerdos aprobados relevantes para `query`.
-
-        Visibles: privados del usuario + compartidos del hogar.
-        Usa FTS5; si la query no produce resultados, devuelve [].
-        """
-        fts_query = sanitize_fts_query(query)
-        if not fts_query:
-            return []
-        try:
-            rows = self._db.query(
-                """SELECT m.key, m.value, m.category FROM memories m
-                   JOIN memories_fts f ON f.rowid = m.id
-                   WHERE memories_fts MATCH ?
-                     AND m.status = 'approved'
-                     AND m.archived_at IS NULL
-                     AND ((m.scope='private' AND m.owner_id=?)
-                          OR (m.scope='shared' AND m.owner_id=?))
-                   ORDER BY m.confidence DESC, m.updated_at DESC
-                   LIMIT ?""",
-                (fts_query, user_id, SHARED_OWNER, limit),
-            )
-        except sqlite3.OperationalError:
-            # Query FTS inválida (caracteres especiales) -> sin recuerdos
-            return []
-        return [f"{r['key']}: {r['value']}" for r in rows]
+        """Compatibilidad: recuerdos aprobados en formato legible."""
+        records = self.retrieve_context_records(user_id, query, limit=limit)
+        return [f"{r['key']}: {r['value']}" for r in records]
 
     def retrieve_pending_for_context(
         self, user_id: str, query: str, *, limit: int = 3
