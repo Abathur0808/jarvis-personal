@@ -78,11 +78,10 @@ async def semantic_fragments(
 ) -> AsyncIterator[str]:
     """Agrupa tokens async en fragmentos hablables (streaming LLM).
 
-    E5 5F: el PRIMER fragmento del turno usa umbrales más cortos
-    (`first_min_chars`/`first_clause_min`) para que JARVIS empiece a
-    hablar antes, siempre en un límite de oración/cláusula natural y
-    nunca a mitad de palabra o número. Los fragmentos siguientes
-    conservan `min_chars`/cláusula 60.
+    El PRIMER fragmento usa límites más cortos y, si aún no hay
+    puntuación, puede salir con un corte suave de hasta
+    `first_max_chars` caracteres entre palabras. Los fragmentos siguientes
+    usan `max_chars`; ningún corte ocurre dentro de una palabra.
     """
     buf = ""
     emitted = False
