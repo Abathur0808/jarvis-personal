@@ -205,8 +205,9 @@ class OnboardingStateManager:
         ):
             self._state.completed_steps.clear()
             self._state.failed_steps.clear()
-            self._state.user_name = None
-            self._state.user_id = None
+            # La identidad ya registrada sobrevive a una pausa, fallo o
+            # reintento. Solo reset_onboarding() explícito permite iniciar
+            # el asistente con otra persona.
             self._state.primary_speaker_id = None
             self._state.registered_speakers.clear()
             self._state.test_results.clear()
