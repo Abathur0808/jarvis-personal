@@ -580,3 +580,23 @@ async def test_completion_restores_speaker_verification_as_required(tmp_path):
     assert result.success is True
     assert state.state.status is OnboardingStatus.COMPLETED
     assert voice.required is True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_onboarding_does_not_restart_unverified_voice(tmp_path):
+    audio = FakeAudioManager(active=True)
+    voice = FakeVoiceRuntime(audio)
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    manager = OnboardingManager(
+        audio_manager=audio,
+        voice_manager=voice,
+        state_manager=state,
+    )
+
+    await manager._suspend_voice_runtime()
+    state.pause_onboarding()
+    await manager._restore_voice_runtime()
+
+    assert voice.started == 0
+    assert voice.state.state is VoiceState.DISABLED
+    assert manager._voice_paused_for_onboarding is False
