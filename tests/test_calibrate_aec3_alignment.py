@@ -1,9 +1,13 @@
 """Pruebas unitarias para la alineación temporal de la calibración AEC3."""
 
+import numpy as np
+
 from scripts.calibrate_aec3 import (
-    _correct_delay_for_stream_origins,
+    _align_capture_to_output_start,
     _telemetry_is_continuous,
+    make_sweep,
 )
+from backend.voice.xcorrelate import estimate_delay
 from backend.voice.temporal_diag import TemporalTelemetry
 from backend.voice.calibration_store import (
     CalibrationProfile,
@@ -12,16 +16,27 @@ from backend.voice.calibration_store import (
 )
 
 
-def test_correct_delay_subtracts_capture_preroll():
-    # La captura empezó 100 ms antes que la reproducción.
-    assert abs(_correct_delay_for_stream_origins(285.8, 100.0, 100.1) - 185.8) < 1e-9
+def test_capture_is_cropped_to_dac_start_before_cross_correlation():
+    sr = 16000
+    ref = make_sweep(0.5, sr)
+    pre_roll = int(0.125 * sr)
+    acoustic_delay = int(0.025 * sr)
+    captured = np.zeros(pre_roll + acoustic_delay + ref.size + sr // 4, dtype=np.float32)
+    captured[pre_roll + acoustic_delay:pre_roll + acoustic_delay + ref.size] = ref
+    aligned = _align_capture_to_output_start(captured, 10.0, 10.125, sr)
+    assert aligned is not None
+    aligned_capture, offset_samples = aligned
+    assert offset_samples == pre_roll
+    result = estimate_delay(ref, aligned_capture, sr, max_lag_s=0.1)
+    assert abs(result["delay_ms"] - 25.0) <= 1.0
 
+def test_capture_alignment_rejects_output_timestamp_before_capture():
+    captured = np.zeros(16000, dtype=np.float32)
+    assert _align_capture_to_output_start(captured, 10.1, 10.0, 16000) is None
 
-def test_correct_delay_accounts_for_capture_starting_later():
-    # La captura empezó 25 ms después que la reproducción.
-    assert abs(_correct_delay_for_stream_origins(180.0, 50.025, 50.0) - 205.0) < 1e-9
-
-
+def test_capture_alignment_rejects_offset_beyond_captured_audio():
+    captured = np.zeros(16000, dtype=np.float32)
+    assert _align_capture_to_output_start(captured, 10.0, 11.1, 16000) is None
 def test_telemetry_accepts_normal_callback_jitter():
     snapshot = {
         "counts": {"blocks": 20, "input_overflow": 0, "input_underflow": 0,
