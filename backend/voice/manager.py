@@ -115,7 +115,7 @@ class VoiceConfig:
     # recarga en caliente. Si False, la salida es fija (manual/system).
     output_follow_windows: bool = True
     progress_enabled: bool = True        # E5 5F: frase de progreso en turnos lentos
-    progress_delay_ms: float = 8000.0    # E6-M1.1 VOICE: > TTFA Fish WS (~5 s)
+    progress_delay_ms: float = 1200.0    # Respuesta audible temprana mientras LLM/TTS procesan
     vad: VadConfig = field(default_factory=VadConfig)
 
 
@@ -293,56 +293,13 @@ class VoiceManager:
         self._ptt_lock = threading.Lock()
         # Cancela la reproducción por streaming en curso (barge-in / stop)
         self._speak_cancel = threading.Event()
-        # E6-M1 barge-in: cancelador de eco NLMS (referencia = audio
-        # reproducido). None si aec_enabled=False o si el motor
-        # full-duplex (AEC3) está activo (un único cancelador).
-        self._aec = (
-            EchoCanceller(
-                sample_rate=self.config.sample_rate,
-                mic_gain=self.config.input_gain,
-            )
-            if self.config.aec_enabled and not self.config.full_duplex_engine
-            else None
-        )
-        # MARK 7: motor full-duplex (AEC3 + controlador + generaciones).
-        # Si está habilitado, reemplaza al NLMS en el camino de SPEAKING.
+        # Los canceladores se configuran en un método común para poder
+        # aplicar también la configuración persistida al arrancar. Antes,
+        # load_persisted_config() restauraba full_duplex_engine DESPUÉS de
+        # construir el VoiceManager y el motor quedaba en el estado anterior.
+        self._aec: EchoCanceller | None = None
         self._fd_engine: FullDuplexEngine | None = None
-        if self.config.full_duplex_engine:
-            try:
-                fd_cfg = FullDuplexConfig(
-                    sample_rate=self.config.sample_rate,
-                    block_size=getattr(self._audio, "block_size", 512),
-                    aec_delay_ms=self.config.aec3_delay_ms,
-                    noise_suppression=self.config.aec3_noise_suppression,
-                    high_pass_filter=self.config.aec3_high_pass,
-                    auto_gain_control=self.config.aec3_auto_gain,
-                    stream_delay_ms=self.config.stream_delay_ms,
-                )
-                self._fd_engine = FullDuplexEngine(
-                    fd_cfg,
-                    on_interruption=self._on_fd_interruption,
-                    on_block=self._on_fd_block,
-                )
-                # La referencia far se alimenta desde el callback REAL de
-                # salida del altavoz (audio emitido, no encolado).
-                set_listener = getattr(self._audio, "set_reference_listener", None)
-                if set_listener is not None:
-                    set_listener(self._fd_engine.push_far)
-            except Exception as exc:  # noqa: BLE001
-                self._fd_engine = None
-                self._last_error = f"full_duplex_init_failed: {exc}"
-                # MARK 7.16: fallback al AEC NLMS si el FD engine falla.
-                # Sin esto, self._aec es None (porque full_duplex_engine=True
-                # lo desactiva) y el sistema queda SIN cancelación de eco
-                # durante SPEAKING, causando barge-in falsos por eco residual.
-                if self.config.aec_enabled and self._aec is None:
-                    try:
-                        self._aec = EchoCanceller(
-                            sample_rate=self.config.sample_rate,
-                            mic_gain=self.config.input_gain,
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
+        self._configure_audio_cancellation()
         # MARK 7.5: gestión de dispositivos (micrófono/ salida independientes)
         # y calibraciones AEC3 por combinación.
         self._device_manager = DeviceManager(audio)
@@ -445,6 +402,56 @@ class VoiceManager:
         }
         # Latencia por etapa de la última consulta (ms)
         self.last_stage_ms: dict[str, float] = {}
+
+    def _configure_audio_cancellation(self) -> None:
+        """Construye AEC3 si está habilitado; usa NLMS como fallback.
+
+        Se invoca durante la construcción y después de restaurar la
+        configuración persistida, antes de abrir el stream de captura.
+        """
+        set_listener = getattr(self._audio, "set_reference_listener", None)
+        if callable(set_listener):
+            try:
+                set_listener(None)
+            except Exception:  # noqa: BLE001
+                pass
+
+        self._fd_engine = None
+        self._aec = None
+        if self.config.full_duplex_engine:
+            try:
+                fd_cfg = FullDuplexConfig(
+                    sample_rate=self.config.sample_rate,
+                    block_size=getattr(self._audio, "block_size", 512),
+                    aec_delay_ms=self.config.aec3_delay_ms,
+                    noise_suppression=self.config.aec3_noise_suppression,
+                    high_pass_filter=self.config.aec3_high_pass,
+                    auto_gain_control=self.config.aec3_auto_gain,
+                    stream_delay_ms=self.config.stream_delay_ms,
+                )
+                self._fd_engine = FullDuplexEngine(
+                    fd_cfg,
+                    on_interruption=self._on_fd_interruption,
+                    on_block=self._on_fd_block,
+                )
+                # Referencia far desde el callback REAL del altavoz.
+                if callable(set_listener):
+                    set_listener(self._fd_engine.push_far)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._fd_engine = None
+                self._last_error = f"full_duplex_init_failed: {exc}"
+
+        # Fallback deliberado si AEC3 está deshabilitado o no disponible.
+        if self.config.aec_enabled:
+            try:
+                self._aec = EchoCanceller(
+                    sample_rate=self.config.sample_rate,
+                    mic_gain=self.config.input_gain,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._aec = None
+                self._last_error = f"aec_init_failed: {exc}"
 
     # ------------------------------------------------------------------
     # MARK 7.5: gestión de dispositivos y calibración AEC3 por combinación
@@ -3002,10 +3009,9 @@ class VoiceManager:
                 batch_samples = int(audio.size)
                 end_after = False
                 pending_item = None
-                max_batch_samples = int(sr * 4.0)  # 4 segundos de audio
-                max_parts = 20  # Aumentar límite de partes
-                batch_wait_ms = 200  # Esperar hasta 200ms por más chunks
-                min_batch_samples = int(sr * 0.5)  # Mínimo 0.5s para considerar batch
+                max_batch_samples = int(sr * 2.0)  # Mantener batches cortos e interrumpibles
+                max_parts = 8
+                batch_wait_ms = 60  # Reducir la espera entre fragmentos
                 
                 # Intentar obtener más chunks con timeout
                 batch_start = time.perf_counter()
@@ -3032,18 +3038,11 @@ class VoiceManager:
                         pending_item = nxt
                         break
                 
-                # Solo hacer batch si tenemos suficiente audio
-                if len(parts) > 1 and batch_samples >= min_batch_samples:
+                # Concatenar siempre los fragmentos extraídos. synth_q tiene
+                # maxsize=1: intentar reinsertar varios fragmentos cortos
+                # descartaba silenciosamente todos salvo el primero.
+                if len(parts) > 1:
                     audio = np.concatenate(parts)
-                else:
-                    # No hay suficiente audio para batch, reproducir individualmente
-                    if len(parts) > 1:
-                        # Devolver los chunks extra a la cola para el siguiente ciclo
-                        for part in parts[1:]:
-                            try:
-                                synth_q.put_nowait((None, part, sr))
-                            except queue.Full:
-                                pass
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event(
@@ -3382,10 +3381,9 @@ class VoiceManager:
                 batch_samples = int(audio.size)
                 end_after = False
                 pending_item = None
-                max_batch_samples = int(sr * 4.0)  # 4 segundos de audio
-                max_parts = 20
-                batch_wait_ms = 200  # Esperar hasta 200ms por más chunks
-                min_batch_samples = int(sr * 0.5)  # Mínimo 0.5s para batch
+                max_batch_samples = int(sr * 2.0)
+                max_parts = 8
+                batch_wait_ms = 60
                 
                 # Intentar obtener más chunks con timeout
                 while len(parts) < max_parts and batch_samples < max_batch_samples:
@@ -3404,17 +3402,11 @@ class VoiceManager:
                         pending_item = nxt
                         break
                 
-                # Solo hacer batch si tenemos suficiente audio
-                if len(parts) > 1 and batch_samples >= min_batch_samples:
+                # chunk_q también tiene maxsize=1. Una vez extraídos,
+                # los chunks cortos se concatenan; nunca se reinsertan varios
+                # elementos en una cola que no puede almacenarlos.
+                if len(parts) > 1:
                     audio = np.concatenate(parts)
-                else:
-                    # Devolver chunks extra a la cola
-                    if len(parts) > 1:
-                        for part in parts[1:]:
-                            try:
-                                chunk_q.put_nowait((None, part, sr))
-                            except queue.Full:
-                                pass
                 
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
@@ -3533,9 +3525,19 @@ class VoiceManager:
             data = json.loads(self._config_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             return
+        audio_engine_keys = {
+            "full_duplex_engine", "aec3_delay_ms",
+            "aec3_noise_suppression", "aec3_high_pass", "aec3_auto_gain",
+        }
+        audio_engine_changed = False
         for key in self._PERSIST_KEYS:
             if key in data and hasattr(self.config, key):
+                old_value = getattr(self.config, key)
                 setattr(self.config, key, data[key])
+                if key in audio_engine_keys and old_value != data[key]:
+                    audio_engine_changed = True
+        if audio_engine_changed:
+            self._configure_audio_cancellation()
         self._sync_vad()
         if "wake_mode" in data or "wake_word" in data:
             self._wake = (
