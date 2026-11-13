@@ -455,12 +455,29 @@ class ConversationManager:
                     memories.extend(f"[PREFERENCIA LEGADA] {k}: {v}" for k, v in list(prefs.items())[:5])
             except Exception:  # noqa: BLE001
                 pass
-        # Recuerdos estructurados: aprobados (hechos) + pendientes
-        # (etiquetados, nunca presentados como confirmados).
+        # Recuerdos estructurados: solo aprobados, vigentes y visibles
+        # para el perfil. Preservar metadatos evita que el LLM confunda
+        # preferencias, hipótesis, proyectos y hechos.
         if self._memory_service is not None:
-            memories.extend(
-                self._memory_service.retrieve_for_context(user_id, query, limit=5)
-            )
+            try:
+                records = self._memory_service.retrieve_context_records(
+                    user_id, query, limit=5, allow_shared=allow_shared
+                )
+                for item in records:
+                    labels = [
+                        "RECUERDO APROBADO",
+                        f"categoria={item.get('category') or 'sin_clasificar'}",
+                        f"tipo={item.get('kind') or 'fact'}",
+                        f"certeza={item.get('epistemic') or 'desconocida'}",
+                        f"origen={item.get('source') or 'desconocido'}",
+                    ]
+                    if item.get("valid_from"):
+                        labels.append(f"vigente_desde={item['valid_from']}")
+                    if item.get("valid_to"):
+                        labels.append(f"vigente_hasta={item['valid_to']}")
+                    memories.append(f"[{' | '.join(labels)}] {item['key']}: {item['value']}")
+            except Exception:  # noqa: BLE001 - memoria no debe romper el turno
+                pass
             # Consulta explícita de memoria: recuperar los aprobados
             # visibles de forma amplia (la FTS por tokens de la pregunta
             # no encontraría nada útil).
