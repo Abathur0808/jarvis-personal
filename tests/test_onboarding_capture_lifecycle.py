@@ -364,6 +364,32 @@ def test_audio_manager_capture_listener_survives_primary_callback_error(monkeypa
     assert float(np.mean(received[0])) == pytest.approx(0.05)
 
 
+def test_audio_manager_capture_listener_receives_blocks_without_primary_callback(monkeypatch):
+    class FakeSoundDevice:
+        default = SimpleNamespace(device=(4, 8))
+
+        def query_devices(self, index):
+            return {
+                "default_samplerate": 16000,
+                "max_input_channels": 1,
+            }
+
+    monkeypatch.setattr(audio_module, "sd", FakeSoundDevice())
+    manager = audio_module.AudioManager(input_device=4, sample_rate=16000)
+    received = []
+    manager.add_capture_listener(lambda block, *_args: received.append(block.copy()))
+
+    manager._on_audio(
+        np.full((512, 1), 0.04, dtype=np.float32),
+        512,
+        None,
+        None,
+    )
+
+    assert len(received) == 1
+    assert float(np.mean(received[0])) == pytest.approx(0.04)
+
+
 
 
 
