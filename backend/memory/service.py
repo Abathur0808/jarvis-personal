@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from functools import wraps
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -34,6 +35,15 @@ SHARED_SCOPE = "shared"
 PRIVATE_SCOPE = "private"
 
 VALID_STATUSES = ("pending", "approved", "rejected", "conflict", "superseded")
+
+
+def _atomic(method):
+    """Ejecuta una operación de memoria y su auditoría en una transacción."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._db.transaction():
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 @dataclass(frozen=True)
@@ -147,17 +157,21 @@ class MemoryService:
         self, user_id: str, *, memory_id: int | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
         """Eventos de auditoría visibles para el usuario (propios + shared)."""
+        owners = (user_id, SHARED_OWNER)
         if memory_id is not None:
+            visible = self.get_memory(memory_id, user_id)
+            if visible is None:
+                return []
             rows = self._db.query(
                 """SELECT * FROM memory_events
                    WHERE owner_id=? AND memory_id=? ORDER BY id DESC LIMIT ?""",
-                (user_id, memory_id, limit),
+                (visible.owner_id, memory_id, limit),
             )
         else:
             rows = self._db.query(
-                """SELECT * FROM memory_events WHERE owner_id=?
+                """SELECT * FROM memory_events WHERE owner_id IN (?,?)
                    ORDER BY id DESC LIMIT ?""",
-                (user_id, limit),
+                (*owners, limit),
             )
         return [dict(r) for r in rows]
 
@@ -165,6 +179,7 @@ class MemoryService:
     # Extracción y almacenamiento
     # ------------------------------------------------------------------
 
+    @_atomic
     def process_user_message(
         self,
         user_id: str,
@@ -276,6 +291,7 @@ class MemoryService:
             raise ValueError("no se pudo almacenar el recuerdo")
         return item
 
+    @_atomic
     def _store_candidate(
         self,
         user_id: str,
@@ -383,6 +399,7 @@ class MemoryService:
             self._db.query_one("SELECT * FROM memories WHERE id=?", (new_id,))
         )
 
+    @_atomic
     def _store_conflict_alt(
         self,
         *,
@@ -404,11 +421,21 @@ class MemoryService:
         estado del original; ningún proceso automático lo modifica.
         """
         alt_key = f"{cand.key}#alt"
-        # Si ya existe un alt pendiente/conflict para esta clave, se actualiza.
+        # Reutilizar solo una propuesta aún abierta. Una alternativa
+        # rechazada conserva su historial y nunca se reactiva en silencio.
         alt = self._db.query_one(
             "SELECT * FROM memories WHERE owner_id=? AND scope=? AND key=?",
             (owner_id, scope, alt_key),
         )
+        if alt is not None and alt["status"] not in ("pending", "conflict"):
+            suffix = 2
+            while self._db.query_one(
+                "SELECT id FROM memories WHERE owner_id=? AND scope=? AND key=?",
+                (owner_id, scope, f"{cand.key}#alt{suffix}"),
+            ) is not None:
+                suffix += 1
+            alt_key = f"{cand.key}#alt{suffix}"
+            alt = None
         if alt is not None and alt["status"] in ("pending", "conflict"):
             prev_value = alt["value"]
             self._db.execute(
@@ -517,7 +544,7 @@ class MemoryService:
         self, user_id: str, query: str, *, limit: int = 5
     ) -> list[str]:
         """Compatibilidad: recuerdos aprobados en formato legible."""
-        records = self.retrieve_context_records(user_id, query, limit=limit)
+        records = self.retrieve_context_records(user_id, query, limit=limit, allow_shared=False)
         return [f"{r['key']}: {r['value']}" for r in records]
 
     def retrieve_pending_for_context(
@@ -596,6 +623,7 @@ class MemoryService:
             return None  # privado de otro usuario
         return item
 
+    @_atomic
     def approve(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
         item = self.get_memory(memory_id, user_id)
         if item is None or item.status not in ("pending", "conflict"):
@@ -622,10 +650,11 @@ class MemoryService:
     def _resolve_conflict_approval(self, item: MemoryItem, *, actor: str) -> None:
         """Al aprobar un '#alt', el confirmado base pasa a superseded
         y se le renombra la clave para liberar el UNIQUE(owner,scope,key)."""
-        if not item.key.endswith("#alt"):
+        alt_match = re.fullmatch(r"(.+)#alt(?:\\d+)?", item.key)
+        if not alt_match:
             self._supersede_previous(item)
             return
-        base_key = item.key[:-4]  # quita '#alt'
+        base_key = alt_match.group(1)
         # El confirmado vigente con la clave base
         base = self._db.query_one(
             """SELECT id FROM memories
@@ -651,6 +680,7 @@ class MemoryService:
             (base_key, base["id"] if base else None, item.id),
         )
 
+    @_atomic
     def reject(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
         item = self.get_memory(memory_id, user_id)
         if item is None or item.status not in ("pending", "conflict"):
@@ -663,6 +693,7 @@ class MemoryService:
         self._clear_voice_if(memory_id, user_id)
         return self.get_memory(memory_id, user_id)
 
+    @_atomic
     def archive(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
         """Archiva un recuerdo aprobado (M1: archived_at NOT NULL).
 
@@ -679,6 +710,7 @@ class MemoryService:
         self._log_event(memory_id, item.owner_id, "archived", actor, {"key": item.key})
         return self.get_memory(memory_id, user_id)
 
+    @_atomic
     def unarchive(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
         item = self.get_memory(memory_id, user_id)
         if item is None or item.archived_at is None:
@@ -690,6 +722,7 @@ class MemoryService:
         self._log_event(memory_id, item.owner_id, "unarchived", actor, {"key": item.key})
         return self.get_memory(memory_id, user_id)
 
+    @_atomic
     def correct(
         self, memory_id: int, user_id: str, *, value: str | None = None,
         key: str | None = None,
@@ -699,30 +732,42 @@ class MemoryService:
         if item is None:
             return None
         old_value, old_key = item.value, item.key
-        if value is not None:
-            from backend.memory.extractor import is_sensitive
-            if is_sensitive(value):
-                raise ValueError("el valor contiene datos sensibles")
+        from backend.memory.extractor import is_sensitive
+        clean_value = value.strip() if value is not None else None
+        clean_key = key.strip() if key is not None else None
+        if clean_value is not None:
+            if not clean_value or is_sensitive(clean_value):
+                raise ValueError("el valor está vacío o contiene datos sensibles")
             self._db.execute(
                 "UPDATE memories SET value=?, updated_at=datetime('now') WHERE id=?",
-                (value, memory_id),
+                (clean_value, memory_id),
             )
-        if key is not None:
+        if clean_key is not None:
+            if not clean_key or is_sensitive(clean_key):
+                raise ValueError("la clave está vacía o contiene datos sensibles")
+            duplicate = self._db.query_one(
+                """SELECT id FROM memories
+                   WHERE owner_id=? AND scope=? AND key=? AND id<>?""",
+                (item.owner_id, item.scope, clean_key, memory_id),
+            )
+            if duplicate is not None:
+                raise ValueError("ya existe un recuerdo con esa clave")
             self._db.execute(
                 "UPDATE memories SET key=?, updated_at=datetime('now') WHERE id=?",
-                (key, memory_id),
+                (clean_key, memory_id),
             )
         self._log_event(
             memory_id, item.owner_id, "corrected", "user",
             {
                 "old_value": old_value[:200],
-                "new_value": (value or old_value)[:200],
+                "new_value": (clean_value or old_value)[:200],
                 "old_key": old_key,
-                "new_key": key or old_key,
+                "new_key": clean_key or old_key,
             },
         )
         return self.get_memory(memory_id, user_id)
 
+    @_atomic
     def delete(self, memory_id: int, user_id: str) -> bool:
         item = self.get_memory(memory_id, user_id)
         if item is None:
