@@ -1506,7 +1506,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Onboarding de voz ----------
     try:
         from backend.voice.onboarding.manager import OnboardingManager
-        from backend.voice.onboarding.state import OnboardingStep
+        from backend.voice.onboarding.state import OnboardingStateManager, OnboardingStep
         from backend.voice.speaker.verification import SpeakerVerifier
         from backend.voice.speaker.profiles import SpeakerProfileManager
         from backend.voice.vad.silero import SileroVAD
@@ -1530,12 +1530,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.speaker_verifier = SpeakerVerifier(
                     device="auto",
                     threshold=0.5,
-                    model_cache_dir=Path("data/speaker_models"),
+                    model_cache_dir=settings.data_dir / "speaker_models",
                 )
                 
                 # Inicializar speaker profiles
                 app.state.speaker_profile_manager = SpeakerProfileManager(
-                    profiles_dir=Path("data/speaker_profiles")
+                    profiles_dir=settings.data_dir / "speaker_profiles"
                 )
                 
                 # Inicializar onboarding manager
@@ -1556,6 +1556,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     profile_store=app.state.profiles,
                     voice_manager=app.state.voice if app.state.voice else None,
                     stt_engine=app.state.voice._stt if app.state.voice else None,
+                    state_manager=OnboardingStateManager(
+                        state_file=settings.data_dir / "onboarding_state.json"
+                    ),
                 )
                 # Recuperar la identidad persistida antes de activar la
                 # política biométrica. Migra instalaciones que completaron
