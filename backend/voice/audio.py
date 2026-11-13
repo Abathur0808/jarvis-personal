@@ -384,12 +384,18 @@ class AudioManager:
                     # Entregar cada bloque al consumidor.
                     for block in blocks:
                         timestamp = time.monotonic()
-                        cb(block, timestamp, status)
+                        try:
+                            cb(block, timestamp, status)
+                        except Exception:  # noqa: BLE001 - observadores independientes
+                            pass
                         self._notify_capture_listeners(block, timestamp, status)
                 else:
                     # Sin remuestreo: entregar bloque directo.
                     timestamp = time.monotonic()
-                    cb(block_native, timestamp, status)
+                    try:
+                        cb(block_native, timestamp, status)
+                    except Exception:  # noqa: BLE001 - observadores independientes
+                        pass
                     self._notify_capture_listeners(block_native, timestamp, status)
             except Exception:  # noqa: BLE001 - un callback no mata el stream
                 pass
