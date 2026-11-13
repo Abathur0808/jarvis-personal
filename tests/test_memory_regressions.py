@@ -168,3 +168,18 @@ def test_unthreaded_chat_history_excludes_voice_sessions(tmp_path):
     assert [
         m["content"] for m in repo.get_history("alice", thread_id="voice_session_1")
     ] == ["voice session message"]
+
+
+def test_profile_persists_primary_speaker_link(tmp_path):
+    from backend.memory.database import Database
+    from backend.users.profiles import ProfileStore
+
+    profiles = ProfileStore(Database(tmp_path / "speaker-link.db"))
+    profiles.create("alice", "Alice")
+    updated = profiles.update_voice_prefs(
+        "alice",
+        {"primary_speaker_id": "speaker_alice", "speaker_enrolled": True},
+    )
+    assert updated is not None
+    assert updated.voice_prefs["primary_speaker_id"] == "speaker_alice"
+    assert updated.voice_prefs["speaker_enrolled"] is True
