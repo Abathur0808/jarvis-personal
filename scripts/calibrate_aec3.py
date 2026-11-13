@@ -398,7 +398,9 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         def _in_cb(indata, frames, time_info, status):  # noqa: ANN001
             nonlocal first_input_adc_time
             now = time.monotonic()
-            telem_in.record_callback(now, frames=frames, time_info=time_info, status=status)
+            telem_in.record_callback(
+                now, frames=frames, time_info=time_info, status=status,
+                buffer_timestamp="input_buffer_adc")
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
@@ -411,7 +413,9 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         def _out_cb(outdata, frames, time_info, status):  # noqa: ANN001
             nonlocal first_output_dac_time
             now = time.monotonic()
-            telem_out.record_callback(now, frames=frames, time_info=time_info, status=status)
+            telem_out.record_callback(
+                now, frames=frames, time_info=time_info, status=status,
+                buffer_timestamp="output_buffer_dac")
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
