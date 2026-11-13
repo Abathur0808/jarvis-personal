@@ -642,8 +642,16 @@ class OnboardingManager:
                     continue
             
             audio_samples.append(audio)
-            self._show_instruction(f"✓ Frase {i+1} capturada correctamente. ¡Perfecto!")
-            await asyncio.sleep(1)
+            self._show_instruction(
+                f"✓ Muestra {i + 1} de {len(phrases)} recibida correctamente. "
+                "Preparando la siguiente frase..."
+            )
+            # Confirmación audible: el usuario no debe interpretar el silencio
+            # posterior a la captura como un micrófono que sigue escuchando.
+            await self._speak(
+                f"Perfecto. Recibí la muestra {i + 1} de {len(phrases)}."
+            )
+            await asyncio.sleep(0.4)
         
         # Verificar que tenemos suficientes muestras válidas
         if len(audio_samples) < 3:
