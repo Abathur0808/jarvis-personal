@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,23 +133,58 @@ class SpeakerVerifier:
             raise RuntimeError(f"Failed to load speaker verification model: {exc}") from exc
     
     def _load_embeddings(self) -> None:
-        """Carga embeddings guardados desde disco."""
+        """Carga embeddings; nunca convierte corrupción silenciosa en pérdida de identidad."""
         embeddings_file = self._model_cache_dir / "embeddings.json"
-        if embeddings_file.exists():
-            try:
-                with open(embeddings_file, "r") as f:
-                    data = json.load(f)
-                for speaker_id, emb_data in data.items():
-                    self._embeddings[speaker_id] = SpeakerEmbedding.from_dict(emb_data)
-            except Exception:
-                pass  # Si falla, empezar con embeddings vacíos
-    
+        if not embeddings_file.exists():
+            return
+        try:
+            with open(embeddings_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("la raíz debe ser un objeto JSON")
+            loaded: dict[str, SpeakerEmbedding] = {}
+            for speaker_id, emb_data in data.items():
+                if not isinstance(emb_data, dict):
+                    raise ValueError(f"embedding inválido para {speaker_id}")
+                embedding = SpeakerEmbedding.from_dict(emb_data)
+                if embedding.speaker_id != speaker_id:
+                    raise ValueError(f"ID inconsistente para {speaker_id}")
+                if (
+                    embedding.embedding.ndim != 1
+                    or embedding.embedding.size == 0
+                    or not np.all(np.isfinite(embedding.embedding))
+                ):
+                    raise ValueError(f"vector inválido para {speaker_id}")
+                loaded[speaker_id] = embedding
+            self._embeddings = loaded
+        except Exception as exc:
+            raise RuntimeError(
+                f"No se pudieron cargar las huellas biométricas desde {embeddings_file}; "
+                "el archivo original se conserva y la verificación debe permanecer bloqueada."
+            ) from exc
+
     def _save_embeddings(self) -> None:
-        """Guarda embeddings a disco."""
+        """Guarda embeddings con reemplazo atómico para evitar JSON truncados."""
         embeddings_file = self._model_cache_dir / "embeddings.json"
         data = {sid: emb.to_dict() for sid, emb in self._embeddings.items()}
-        with open(embeddings_file, "w") as f:
-            json.dump(data, f, indent=2)
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=embeddings_file.parent,
+                prefix=f".{embeddings_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temp_path = Path(stream.name)
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, embeddings_file)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
     
     def extract_embedding(self, audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
         """Extrae embedding de voz de un segmento de audio.
@@ -184,7 +221,7 @@ class SpeakerVerifier:
         speaker_id: str,
         audio_samples: list[np.ndarray],
         sample_rate: int = 16000,
-        quality_threshold: float = 0.3,
+        quality_threshold: float = 0.002,
     ) -> SpeakerEmbedding:
         """Registra un nuevo hablante con múltiples muestras.
         
@@ -199,21 +236,34 @@ class SpeakerVerifier:
         """
         if not audio_samples:
             raise ValueError("No audio samples provided")
-        
-        # Validar calidad de muestras
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
+        if not 0.0 <= quality_threshold <= 1.0:
+            raise ValueError("quality_threshold must be between 0 and 1")
+
+        # Validar calidad en audio float32 normalizado (-1..1). El umbral
+        # por defecto debe representar una señal útil de micrófono, no exigir
+        # RMS 0.3, que es una amplitud extraordinariamente alta para voz real.
         valid_samples = []
         for sample in audio_samples:
-            # Verificar duración mínima (0.5s)
-            duration = len(sample) / sample_rate
-            if duration < 0.5:
+            signal = np.asarray(sample, dtype=np.float32).reshape(-1)
+            if signal.size < int(0.5 * sample_rate):
                 continue
-            
-            # Verificar nivel de señal
-            rms = np.sqrt(np.mean(sample ** 2))
-            if rms < quality_threshold:
+            if not np.all(np.isfinite(signal)):
                 continue
-            
-            valid_samples.append(sample)
+
+            peak = float(np.max(np.abs(signal)))
+            rms = float(np.sqrt(np.mean(np.square(signal), dtype=np.float64)))
+            clipped_ratio = float(np.mean(np.abs(signal) >= 0.999))
+            if (
+                rms < quality_threshold
+                or peak < 0.005
+                or peak > 1.0
+                or clipped_ratio > 0.01
+            ):
+                continue
+
+            valid_samples.append(signal)
         
         if not valid_samples:
             raise ValueError("No valid audio samples after quality check")
