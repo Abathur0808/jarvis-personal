@@ -98,7 +98,21 @@ def test_search_messages_empty_query(tmp_path):
 def test_recall_query_removes_conversational_stopwords():
     assert sanitize_recall_query("¿Qué hora es?") == "hora"
     assert sanitize_recall_query("¿Qué recuerdas de mí?") == ""
-    assert sanitize_recall_query("¿Cuál es mi comida favorita?") == "comida OR favorita"
+    query = sanitize_recall_query("¿Cuál es mi comida favorita?")
+    assert "comida" in query
+    assert "favorita" in query
+    assert "favorite" in query
+    assert "preference" in query
+
+
+
+
+def test_context_recall_requires_two_matching_terms_for_multi_term_queries(tmp_path):
+    svc = MemoryService(Database(tmp_path / "coverage.db"))
+    # Coincidir solo con "comida" no basta para atribuir al usuario una
+    # preferencia específica que la pregunta no está consultando.
+    svc.store_manual("alice", "comida", "pizza", category="fact")
+    assert svc.retrieve_for_context("alice", "comida favorita") == []
 
 
 def test_common_question_words_do_not_recall_unrelated_memory(tmp_path):
