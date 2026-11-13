@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 import threading
 import time
@@ -536,7 +537,7 @@ def test_speaker_registration_default_accepts_normalized_microphone_audio(tmp_pa
     registered = verifier.register_speaker("speaker_test", [sample])
 
     assert registered.sample_count == 1
-    stored = __import__("json").loads(
+    stored = json.loads(
         (tmp_path / "embeddings.json").read_text(encoding="utf-8")
     )
     assert stored["speaker_test"]["sample_count"] == 1
@@ -601,6 +602,60 @@ def test_corrupt_speaker_profile_file_is_not_silently_treated_as_empty(tmp_path)
         SpeakerProfileManager(tmp_path)
 
     assert path.read_text(encoding="utf-8") == original
+
+
+
+
+@pytest.mark.asyncio
+async def test_speech_aware_capture_accepts_weak_voice_that_matches_quality_floor(tmp_path):
+    audio = FakeAudioManager(active=True, emit_audio=False)
+
+    weak_voice = np.zeros(512, dtype=np.float32)
+    weak_voice[:70] = 0.006
+    assert float(np.sqrt(np.mean(np.square(weak_voice)))) < 0.0025
+    assert float(np.sqrt(np.mean(np.square(weak_voice)))) >= 0.002
+    assert float(np.max(np.abs(weak_voice))) >= 0.005
+
+    def add_listener(listener):
+        audio.listeners.add(listener)
+
+        def feed():
+            silence = np.zeros(512, dtype=np.float32)
+            for block in [weak_voice] * 20 + [silence] * 30:
+                time.sleep(0.005)
+                if listener in audio.listeners:
+                    listener(block, time.monotonic(), None)
+
+        threading.Thread(target=feed, daemon=True).start()
+
+    audio.add_capture_listener = add_listener
+    manager = OnboardingManager(
+        audio_manager=audio,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    captured = await manager._capture_audio_sample(
+        duration=3.0,
+        sample_rate=16000,
+        speech_aware=True,
+    )
+
+    assert captured is not None
+    assert captured.size / 16000 < 1.0
+    assert not audio.listeners
+
+
+def test_onboarding_biometric_registration_uses_same_rms_floor_as_capture():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "backend/voice/onboarding/manager.py"
+    ).read_text(encoding="utf-8")
+    start = source.index("async def _run_biometric_training_step")
+    end = source.index("async def _run_microphone_setup_step", start)
+    step = source[start:end]
+
+    assert "quality_threshold=0.002" in step
+    assert "quality_threshold=0.005" not in step
 
 
 def test_biometric_retry_model_warmup_happens_before_phrase_capture():
