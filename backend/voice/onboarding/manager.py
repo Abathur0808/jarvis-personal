@@ -633,13 +633,17 @@ class OnboardingManager:
         # Registrar hablante
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
-            self._speaker_verifier.register_speaker(
-                speaker_id=speaker_id,
-                audio_samples=audio_samples,
-                sample_rate=sample_rate,
-                # Umbral RMS realista para micrófonos USB; 0.3 descartaba
-                # prácticamente todas las muestras normales sin ganancia extrema.
-                quality_threshold=0.005,
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None,
+                lambda: self._speaker_verifier.register_speaker(
+                    speaker_id=speaker_id,
+                    audio_samples=audio_samples,
+                    sample_rate=sample_rate,
+                    # Umbral RMS realista para micrófonos USB; 0.3 descartaba
+                    # prácticamente todas las muestras normales sin ganancia extrema.
+                    quality_threshold=0.005,
+                ),
             )
             
             # Crear perfil
@@ -1088,8 +1092,12 @@ class OnboardingManager:
         
         resistance_results = {}
         
-        def _verify_primary(audio: np.ndarray) -> dict[str, Any]:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
+        async def _verify_primary(audio: np.ndarray) -> dict[str, Any]:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None,
+                lambda: self._speaker_verifier.verify_speaker(audio, sample_rate=16000),
+            )
             matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
             verified = bool(result.is_verified)
             if matched_id is not None:
@@ -1108,7 +1116,7 @@ class OnboardingManager:
         await self._speak(test1_message)
         audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            resistance_results["user_only"] = _verify_primary(audio)
+            resistance_results["user_only"] = await _verify_primary(audio)
 
         # Prueba 2: voz del usuario con ruido real de fondo.
         test2_message = (
@@ -1117,9 +1125,10 @@ class OnboardingManager:
         )
         self._show_instruction(test2_message)
         await self._speak(test2_message)
+        await asyncio.sleep(1.5)  # Dar tiempo a iniciar el audio de fondo.
         audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            resistance_results["user_with_noise"] = _verify_primary(audio)
+            resistance_results["user_with_noise"] = await _verify_primary(audio)
 
         # Prueba 3: voz externa real. No imites otra voz: reproduce una voz
         # de TV/podcast y permanece en silencio durante la captura.
@@ -1129,9 +1138,10 @@ class OnboardingManager:
         )
         self._show_instruction(test3_message)
         await self._speak(test3_message)
+        await asyncio.sleep(1.5)  # Dar tiempo a iniciar la voz externa.
         audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
         if audio is not None:
-            resistance_results["different_voice"] = _verify_primary(audio)
+            resistance_results["different_voice"] = await _verify_primary(audio)
 
         # Prueba 4: capturar el eco acústico mientras JARVIS reproduce TTS.
         test4_message = (
@@ -1148,7 +1158,7 @@ class OnboardingManager:
         finally:
             await speak_task
         if audio is not None:
-            resistance_results["jarvis_speaking"] = _verify_primary(audio)
+            resistance_results["jarvis_speaking"] = await _verify_primary(audio)
         
         # Analizar resultados
         verified_count = sum(1 for r in resistance_results.values() if r.get("is_verified", False))
