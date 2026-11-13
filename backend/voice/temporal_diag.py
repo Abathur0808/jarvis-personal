@@ -120,6 +120,7 @@ class TemporalTelemetry:
         proc_time_s: float | None = None,
         time_info: Any = None,
         status: Any = None,
+        buffer_timestamp: str | None = None,
     ) -> None:
         """Registra un callback. Nunca lanza; acotado y no bloqueante."""
         try:
@@ -144,9 +145,14 @@ class TemporalTelemetry:
                         self._pa_current.append(ct)
                     # input_buffer_adc para entrada, output_buffer_dac para salida.
                     # Se guarda el que esté disponible (no se mezclan relojes).
-                    bt = pa.get("input_buffer_adc")
-                    if bt is None:
+                    if buffer_timestamp == "output_buffer_dac":
                         bt = pa.get("output_buffer_dac")
+                    elif buffer_timestamp == "input_buffer_adc":
+                        bt = pa.get("input_buffer_adc")
+                    else:
+                        bt = pa.get("input_buffer_adc")
+                        if bt is None:
+                            bt = pa.get("output_buffer_dac")
                     if bt is not None:
                         self._pa_buffer.append(bt)
                 # Flags de PortAudio.
