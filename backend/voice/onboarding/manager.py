@@ -208,8 +208,17 @@ class OnboardingManager:
                     channels=channels,
                     dtype="float32",
                     device=device,
+                    blocking=False,
                 )
-                sd.wait()
+                try:
+                    # Nunca dejar una prueba de onboarding esperando al micrófono
+                    # indefinidamente. El margen cubre scheduling y dispositivos USB.
+                    sd.wait(timeout=duration + 3.0)
+                except Exception as exc:
+                    sd.stop()
+                    raise TimeoutError(
+                        f"La captura de audio no terminó dentro de {duration + 3.0:.1f}s"
+                    ) from exc
                 captured = np.asarray(audio_data, dtype=np.float32)
                 if captured.ndim > 1:
                     # Elegir el canal con mejor energía evita cancelar canales
@@ -606,11 +615,18 @@ class OnboardingManager:
             # Hacer que JARVIS diga la frase
             await self._speak(f"Repite: {phrase}")
             
-            # La instrucción ya fue reproducida por TTS; basta una pausa breve.
+            # La instrucción ya fue reproducida por TTS; abrir una ventana
+            # de captura acotada y reflejar el estado real en la interfaz.
             await asyncio.sleep(0.5)
-            
-            # Capturar audio real
+            self._show_instruction(
+                f"🎙️ ESCUCHANDO: repite la frase {i + 1} de {len(phrases)}."
+            )
+
+            # Capturar audio real. _capture_audio_sample tiene timeout duro:
+            # si PortAudio no cierra la captura, el onboarding falla con error
+            # visible en lugar de quedarse eternamente en «escuchando».
             audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
+            self._show_instruction(f"Procesando muestra {i + 1} de {len(phrases)}...")
 
             if audio is None:
                 self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
