@@ -368,6 +368,9 @@ class AudioManager:
         self.start_capture(cb)
 
     def stop_capture(self) -> None:
+        # Mantener el lock hasta que PortAudio haya detenido y cerrado el
+        # stream. Si se libera antes, un start_capture concurrente puede
+        # abrir otro InputStream mientras el anterior aún posee el dispositivo.
         with self._lock:
             stream, self._stream = self._stream, None
             cb = self._callback
@@ -380,70 +383,62 @@ class AudioManager:
                         cb(block, time.monotonic(), None)
                 except Exception:  # noqa: BLE001
                     pass
+            if self._capture_resampler is not None:
                 self._capture_resampler.reset()
                 self._capture_resampler = None
             # MARK 7.10.4.2: reiniciar conversor estéreo→mono.
             self._stereo_converter.reset()
             self.capture_sample_rate = None
-        if stream is not None:
-            try:
-                stream.stop()
-                stream.close()
-            except Exception:  # noqa: BLE001 - ya puede estar cerrado
-                pass
+            if stream is not None:
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:  # noqa: BLE001 - ya puede estar cerrado
+                    pass
 
     def _on_audio(self, indata, frames, time_info, status) -> None:
-        # MARK 7.2: NO descartar bloques con status. El overflow/xrun es una
-        # discontinuidad que el motor full-duplex debe conocer para
-        # realinear el reloj near/far; descartar el bloque silenciosamente
-        # perdería muestras y desalinearía near respecto a far. Se entrega
-        # el bloque con su timestamp (time.monotonic() al inicio del
-        # callback ≈ fin de la captura del bloque) y el status para que el
-        # consumidor decida.
+        # Procesar el bloque si existe callback principal O suscriptores.
+        # Los listeners de onboarding/diagnóstico son independientes del
+        # callback de VoiceManager: un fallo o ausencia de este último no
+        # debe silenciar las capturas temporales.
         cb = self._callback
-        if cb is not None:
-            try:
-                # MARK 7.10.4.2: convertir estéreo a mono con detección de fase.
-                # indata shape: (frames, channels). Canales=2 capturado.
-                if indata.ndim > 1 and indata.shape[1] > 1:
-                    # Usar conversor robusto que evita cancelación de fase.
-                    block_native = self._stereo_converter.convert(indata)
-                elif indata.ndim > 1:
-                    block_native = indata[:, 0].copy()
-                else:
-                    block_native = indata.copy()
-                
-                # MARK 7.10.3-B: detectar clipping (valores fuera de [-1, 1])
-                # para monitoreo. No se descarta el bloque, solo se marca.
-                if block_native.size > 0:
-                    peak = float(np.max(np.abs(block_native)))
-                    if peak > 1.0:
-                        self._clipping_detected = True
-                        self._clipping_count += 1
-                        self._clipping_peak = max(self._clipping_peak, peak)
-                
-                # MARK 7.10.4: remuestrear a sample_rate si es necesario.
-                if self._capture_resampler is not None:
-                    # StreamingResampler devuelve lista de bloques de tamaño fijo.
-                    blocks = self._capture_resampler.process(block_native)
-                    # Entregar cada bloque al consumidor.
-                    for block in blocks:
-                        timestamp = time.monotonic()
-                        try:
-                            cb(block, timestamp, status)
-                        except Exception:  # noqa: BLE001 - observadores independientes
-                            pass
-                        self._notify_capture_listeners(block, timestamp, status)
-                else:
-                    # Sin remuestreo: entregar bloque directo.
-                    timestamp = time.monotonic()
+        with self._capture_listener_lock:
+            has_listeners = bool(self._capture_listeners)
+        if cb is None and not has_listeners:
+            return
+
+        try:
+            # MARK 7.10.4.2: convertir estéreo a mono con detección de fase.
+            if indata.ndim > 1 and indata.shape[1] > 1:
+                block_native = self._stereo_converter.convert(indata)
+            elif indata.ndim > 1:
+                block_native = indata[:, 0].copy()
+            else:
+                block_native = indata.copy()
+
+            # Detectar clipping para telemetría sin descartar el bloque.
+            if block_native.size > 0:
+                peak = float(np.max(np.abs(block_native)))
+                if peak > 1.0:
+                    self._clipping_detected = True
+                    self._clipping_count += 1
+                    self._clipping_peak = max(self._clipping_peak, peak)
+
+            if self._capture_resampler is not None:
+                blocks = self._capture_resampler.process(block_native)
+            else:
+                blocks = [block_native]
+
+            for block in blocks:
+                timestamp = time.monotonic()
+                if cb is not None:
                     try:
-                        cb(block_native, timestamp, status)
-                    except Exception:  # noqa: BLE001 - observadores independientes
+                        cb(block, timestamp, status)
+                    except Exception:  # noqa: BLE001 - el callback principal es aislado
                         pass
-                    self._notify_capture_listeners(block_native, timestamp, status)
-            except Exception:  # noqa: BLE001 - un callback no mata el stream
-                pass
+                self._notify_capture_listeners(block, timestamp, status)
+        except Exception:  # noqa: BLE001 - un callback no mata el stream
+            pass
 
     # ------------------------------------------------------------------
     # Reproducción
