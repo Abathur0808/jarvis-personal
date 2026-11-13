@@ -1498,7 +1498,12 @@
       const resultsDiv = $("onboarding-results");
       const errorDiv = $("onboarding-error");
 
-      if (onboardingState.isRunning && ["biometric_training", "microphone_setup", "environmental_calibration", "wake_word_setup", "resistance_tests"].includes(onboardingState.currentStep)) {
+      const currentStepKey = [
+        "welcome", "identity", "microphone_setup", "biometric_training",
+        "environmental_calibration", "wake_word_setup", "resistance_tests",
+        "diagnostics", "completion"
+      ][onboardingState.currentStep];
+      if (onboardingState.isRunning && ["biometric_training", "microphone_setup", "environmental_calibration", "wake_word_setup", "resistance_tests"].includes(currentStepKey)) {
         audioIndicator.classList.remove("hidden");
       } else {
         audioIndicator.classList.add("hidden");
@@ -1554,19 +1559,59 @@
     resultsDiv.innerHTML = "";
     const results = onboardingState.results;
 
-    // Mostrar resultados de cada paso completado
     Object.entries(results).forEach(([key, value]) => {
-      if (typeof value === "object" && value !== null) {
-        const item = document.createElement("div");
-        item.className = "result-item";
-        item.innerHTML = `
-          <span class="result-label">${escapeHtml(key.replace(/_/g, " "))}</span>
-          <span class="result-value ${value.success ? "success" : value.warning ? "warning" : "error"}">
-            ${value.success ? "✓" : value.warning ? "⚠" : "✗"} ${escapeHtml(value.message || "")}
-          </span>
-        `;
-        resultsDiv.appendChild(item);
+      if (typeof value !== "object" || value === null) return;
+
+      let status = value.status || (
+        value.tests_passed === true ? "PASS" :
+        value.tests_passed === false ? "FAIL" :
+        value.success === true ? "PASS" :
+        value.warning === true ? "WARNING" : "INFO"
+      );
+      let summary = value.message || "";
+
+      if (key === "microphone_test") {
+        status = value.rms > 0.01 ? "PASS" : value.rms > 0.005 ? "WARNING" : "FAIL";
+        summary = `${value.device_name || "Micrófono"} · RMS ${Number(value.rms || 0).toFixed(3)} · ${Number(value.sample_rate || 0)} Hz`;
+      } else if (key === "environmental_calibration") {
+        const snr = Number(value.signal_to_noise_ratio || 0);
+        status = snr > 5 ? "PASS" : snr > 2 ? "WARNING" : "FAIL";
+        summary = `Ruido: ${value.ambient_noise?.level || "s/d"} · Voz: ${value.voice_capture?.quality || "s/d"} · SNR ${snr.toFixed(1)}`;
+      } else if (key === "wake_word_setup") {
+        status = value.tests_passed === true ? "PASS" : value.status === "UNAVAILABLE" ? "UNAVAILABLE" : "FAIL";
+        summary = `${value.successful_detections || 0}/${value.total_attempts || 0} detecciones · ${Math.round(Number(value.detection_rate || 0) * 100)}% · falso positivo: ${value.false_positive ? "sí" : "no"}`;
+      } else if (key === "resistance_tests") {
+        const names = {
+          user_only: "Tu voz",
+          user_with_noise: "Tu voz + ruido",
+          different_voice: "Voz externa",
+          jarvis_speaking: "Eco de JARVIS"
+        };
+        summary = Object.entries(value).map(([name, result]) =>
+          `${names[name] || name}: ${result.is_verified ? "reconocida" : "rechazada"} (${Number(result.confidence || 0).toFixed(2)})`
+        ).join(" · ");
+        const expected = ["user_only", "user_with_noise", "different_voice", "jarvis_speaking"];
+        const complete = expected.every((name) => Object.prototype.hasOwnProperty.call(value, name));
+        const pass = complete &&
+          value.user_only.is_verified && value.user_with_noise.is_verified &&
+          !value.different_voice.is_verified && !value.jarvis_speaking.is_verified;
+        status = pass ? "PASS" : "FAIL";
+      } else if (!summary) {
+        summary = Object.entries(value)
+          .filter(([, v]) => ["string", "number", "boolean"].includes(typeof v))
+          .map(([name, v]) => `${name.replace(/_/g, " ")}: ${String(v)}`)
+          .join(" · ");
       }
+
+      const cssClass = status === "PASS" ? "success" : status === "WARNING" ? "warning" : "error";
+      const icon = status === "PASS" ? "✓" : status === "WARNING" || status === "INFO" ? "⚠" : "✗";
+      const item = document.createElement("div");
+      item.className = "result-item";
+      item.innerHTML = `
+        <span class="result-label">${escapeHtml(key.replace(/_/g, " "))}</span>
+        <span class="result-value ${cssClass}">${icon} ${escapeHtml(status)} — ${escapeHtml(summary)}</span>
+      `;
+      resultsDiv.appendChild(item);
     });
   }
 
@@ -1627,6 +1672,7 @@
       updateOnboardingUI();
     } finally {
       onboardingState.isRunning = false;
+      updateOnboardingUI();
     }
   }
 
@@ -1648,11 +1694,16 @@
       ];
       const stepIndex = stepNames.indexOf(payload.current_step || stepName);
       if (stepIndex >= 0) onboardingState.currentStep = stepIndex;
+      const existingResult = onboardingState.results[stepName] || {};
       if (result.success) {
-        onboardingState.results[stepName] = { success: true, message: result.message };
+        onboardingState.results[stepName] = { ...existingResult, success: true, message: result.message };
         onboardingState.error = null;
       } else {
-        onboardingState.results[stepName] = { success: false, message: result.error || "Error" };
+        onboardingState.results[stepName] = {
+          ...existingResult,
+          success: false,
+          message: result.error || result.message || "Error"
+        };
         onboardingState.error = result.error || result.message || "El paso necesita revisión";
       }
     } catch (e) {
