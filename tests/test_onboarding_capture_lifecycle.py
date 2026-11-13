@@ -216,3 +216,21 @@ def test_step_progress_updates_global_progress_and_retry_resets_step(tmp_path):
     assert OnboardingStep.WELCOME not in state.state.completed_steps
     state.update_step_progress(25)
     assert state.state.progress_percent < (1 / len(OnboardingStep)) * 100
+
+
+@pytest.mark.asyncio
+async def test_manual_completion_step_marks_onboarding_completed(tmp_path):
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    manager = OnboardingManager(
+        audio_manager=FakeAudioManager(active=False),
+        state_manager=state,
+    )
+
+    async def complete_step():
+        state.mark_step_completed(OnboardingStep.COMPLETION)
+
+    manager._run_completion_step = complete_step
+    result = await manager.run_single_step(OnboardingStep.COMPLETION)
+
+    assert result.success is True
+    assert manager.state.status is OnboardingStatus.COMPLETED
