@@ -99,6 +99,10 @@ class OnboardingManager:
         self._current_error: str | None = None
         self._cancel_event = threading.Event()
         self._async_cancel_event = asyncio.Event()
+        # Los futures de executor no se pueden detener a la fuerza. Estos
+        # locks impiden que un timeout/reintento solape inferencias en GPU.
+        self._stt_execution_lock = threading.Lock()
+        self._speaker_execution_lock = threading.Lock()
         self._active_capture_wakeup: threading.Event | None = None
         self._voice_was_active = False
         self._voice_initial_state: Any | None = None
@@ -183,10 +187,13 @@ class OnboardingManager:
         if self._stt_engine is None:
             return ""
         loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(
-            None,
-            lambda: self._stt_engine.transcribe(audio, sample_rate=sample_rate),
-        )
+        def _run_stt():
+            with self._stt_execution_lock:
+                if self._cancel_event.is_set():
+                    raise OnboardingCancelled("onboarding_cancelled")
+                return self._stt_engine.transcribe(audio, sample_rate=sample_rate)
+
+        future = loop.run_in_executor(None, _run_stt)
         try:
             text = await self._await_operation(future, timeout=30.0, label="STT")
             if isinstance(text, dict):
@@ -1116,17 +1123,20 @@ class OnboardingManager:
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
             loop = asyncio.get_running_loop()
-            registration = loop.run_in_executor(
-                None,
-                lambda: self._speaker_verifier.register_speaker(
-                    speaker_id=speaker_id,
-                    audio_samples=audio_samples,
-                    sample_rate=sample_rate,
-                    # Umbral RMS realista para micrófonos USB; 0.3 descartaba
-                    # prácticamente todas las muestras normales sin ganancia extrema.
-                    quality_threshold=0.005,
-                ),
-            )
+            def _register_speaker():
+                with self._speaker_execution_lock:
+                    if self._cancel_event.is_set():
+                        raise OnboardingCancelled("onboarding_cancelled")
+                    return self._speaker_verifier.register_speaker(
+                        speaker_id=speaker_id,
+                        audio_samples=audio_samples,
+                        sample_rate=sample_rate,
+                        # Umbral RMS realista para micrófonos USB; 0.3 descartaba
+                        # prácticamente todas las muestras normales sin ganancia extrema.
+                        quality_threshold=0.005,
+                    )
+
+            registration = loop.run_in_executor(None, _register_speaker)
             await self._await_operation(registration, timeout=90.0, label="registro biométrico")
             self._check_cancelled()
             
@@ -1631,10 +1641,16 @@ class OnboardingManager:
         async def _verify_primary(audio: np.ndarray, test_name: str) -> dict[str, Any]:
             self._show_instruction(f"Procesando verificación biométrica: {test_name}...")
             loop = asyncio.get_running_loop()
-            verification = loop.run_in_executor(
-                None,
-                lambda: self._speaker_verifier.verify_speaker(audio, sample_rate=16000),
-            )
+            def _verify_speaker():
+                with self._speaker_execution_lock:
+                    if self._cancel_event.is_set():
+                        raise OnboardingCancelled("onboarding_cancelled")
+                    return self._speaker_verifier.verify_speaker(
+                        audio,
+                        sample_rate=16000,
+                    )
+
+            verification = loop.run_in_executor(None, _verify_speaker)
             result = await self._await_operation(
                 verification,
                 timeout=45.0,
