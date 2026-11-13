@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from backend.agent.executor import AgentManager, AgentLimits
-from backend.brain.context import ASSISTANT_NAME, DEFAULT_SYSTEM_PROMPT, build_messages
+from backend.brain.context import ASSISTANT_NAME, DEFAULT_SYSTEM_PROMPT, build_messages, identity_block
 from backend.brain.tools import ToolRegistry
 
 
@@ -22,6 +22,7 @@ def test_prompt_defines_yarbis_identity():
     assert "Tu nombre es Yarbis" in DEFAULT_SYSTEM_PROMPT
     assert "nunca el tuyo" in DEFAULT_SYSTEM_PROMPT
     assert "Me llamo Yarbis" in DEFAULT_SYSTEM_PROMPT
+    assert "Me llamo JARVIS" not in DEFAULT_SYSTEM_PROMPT
 
 
 def test_prompt_person_rule():
@@ -31,6 +32,9 @@ def test_prompt_person_rule():
     assert "'Me llamo Yarbis'" in DEFAULT_SYSTEM_PROMPT
     assert "primera y segunda persona" in DEFAULT_SYSTEM_PROMPT
     assert "el nombre del proyecto es JARVIS" in DEFAULT_SYSTEM_PROMPT
+    identity = identity_block("gemini (gemini-3.8-flash)")
+    assert "Te llamas Yarbis" in identity
+    assert "Te llamas JARVIS" not in identity
     # Diego no está hardcodeado: la regla es dinámica
     assert "Diego" not in DEFAULT_SYSTEM_PROMPT
 
@@ -121,3 +125,13 @@ def test_yarbis_wake_name_is_treated_as_activation_only():
     from backend.memory.conversation import _is_degenerate_input
 
     assert _is_degenerate_input("Yarbis.")
+
+
+def test_gemini_streaming_capability_is_declared_without_claiming_vision():
+    from backend.brain.router import capabilities_for
+
+    caps = capabilities_for("gemini")
+    assert caps.supports_text is True
+    assert caps.supports_streaming is True
+    assert caps.supports_vision is False
+    assert caps.supports_tools is False
