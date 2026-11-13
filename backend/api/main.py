@@ -186,6 +186,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         return None
 
+    def _can_access_shared_memory(user_id: str) -> bool:
+        """Solo perfiles adultos admin pueden leer o gestionar memoria del hogar."""
+        try:
+            profile = app.state.profiles.get(user_id)
+            return bool(
+                profile is not None
+                and not profile.is_minor
+                and profile.permissions == "admin"
+            )
+        except Exception:  # noqa: BLE001 - fallo cerrado ante permisos desconocidos
+            return False
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db = Database(settings.data_dir / "jarvis.db")
@@ -664,6 +676,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Memoria kv (preferencias/recuerdos simples) ----------
     @app.get("/memory/{user_id}")
     async def get_memories(user_id: str, shared: bool = False) -> dict[str, Any]:
+        if shared and not _can_access_shared_memory(user_id):
+            raise HTTPException(status_code=403, detail="permiso de memoria compartida requerido")
         return {
             "user_id": user_id,
             "shared": shared,
@@ -673,10 +687,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/memory/{user_id}/remember")
     async def remember(user_id: str, req: RememberRequest) -> dict[str, Any]:
         profile = app.state.profiles.ensure(user_id)
-        if req.shared and profile.is_minor:
+        if req.shared and (
+            profile.is_minor or not _can_access_shared_memory(user_id)
+        ):
             raise HTTPException(
                 status_code=403,
-                detail="los perfiles de menores no pueden escribir memoria compartida",
+                detail="solo un perfil adulto administrador puede escribir memoria compartida",
             )
         try:
             app.state.memory.remember(
@@ -688,6 +704,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/memory/{user_id}/remember/{key}")
     async def forget(user_id: str, key: str, shared: bool = False) -> dict[str, Any]:
+        if shared and not _can_access_shared_memory(user_id):
+            raise HTTPException(status_code=403, detail="permiso de memoria compartida requerido")
         deleted = app.state.memory.forget(user_id, key, shared=shared)
         return {"ok": deleted, "user_id": user_id, "key": key}
 
@@ -719,21 +737,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status: str | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
+        allow_shared = _can_access_shared_memory(user_id)
+        if scope == "shared" and not allow_shared:
+            raise HTTPException(status_code=403, detail="permiso de memoria compartida requerido")
         items = app.state.memory_service.list_memories(
-            user_id, status=status, scope=scope
+            user_id, status=status, scope=scope, include_shared=allow_shared
         )
         return {"user_id": user_id, "items": [i.to_dict() for i in items]}
 
     @app.post("/memory/{user_id}/memories/{memory_id}/approve")
     async def approve_memory(user_id: str, memory_id: int) -> dict[str, Any]:
-        item = app.state.memory_service.approve(memory_id, user_id)
+        item = app.state.memory_service.approve(
+            memory_id, user_id, allow_shared=_can_access_shared_memory(user_id)
+        )
         if item is None:
             raise HTTPException(status_code=404, detail="recuerdo no encontrado o no modificable")
         return {"ok": True, "memory": item.to_dict()}
 
     @app.post("/memory/{user_id}/memories/{memory_id}/reject")
     async def reject_memory(user_id: str, memory_id: int) -> dict[str, Any]:
-        item = app.state.memory_service.reject(memory_id, user_id)
+        item = app.state.memory_service.reject(
+            memory_id, user_id, allow_shared=_can_access_shared_memory(user_id)
+        )
         if item is None:
             raise HTTPException(status_code=404, detail="recuerdo no encontrado o no modificable")
         return {"ok": True, "memory": item.to_dict()}
@@ -744,7 +769,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         try:
             item = app.state.memory_service.correct(
-                memory_id, user_id, value=req.value, key=req.key
+                memory_id, user_id, value=req.value, key=req.key,
+                allow_shared=_can_access_shared_memory(user_id)
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -754,7 +780,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/memory/{user_id}/memories/{memory_id}")
     async def delete_memory(user_id: str, memory_id: int) -> dict[str, Any]:
-        deleted = app.state.memory_service.delete(memory_id, user_id)
+        deleted = app.state.memory_service.delete(
+            memory_id, user_id, allow_shared=_can_access_shared_memory(user_id)
+        )
         if not deleted:
             raise HTTPException(status_code=404, detail="recuerdo no encontrado")
         return {"ok": True, "memory_id": memory_id}
@@ -762,14 +790,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- E6-M1: archivado, auditoría y propuesta de voz ----------
     @app.post("/memory/{user_id}/memories/{memory_id}/archive")
     async def archive_memory(user_id: str, memory_id: int) -> dict[str, Any]:
-        item = app.state.memory_service.archive(memory_id, user_id)
+        item = app.state.memory_service.archive(
+            memory_id, user_id, allow_shared=_can_access_shared_memory(user_id)
+        )
         if item is None:
             raise HTTPException(status_code=404, detail="recuerdo no encontrado o no archivable")
         return {"ok": True, "memory": item.to_dict()}
 
     @app.post("/memory/{user_id}/memories/{memory_id}/unarchive")
     async def unarchive_memory(user_id: str, memory_id: int) -> dict[str, Any]:
-        item = app.state.memory_service.unarchive(memory_id, user_id)
+        item = app.state.memory_service.unarchive(
+            memory_id, user_id, allow_shared=_can_access_shared_memory(user_id)
+        )
         if item is None:
             raise HTTPException(status_code=404, detail="recuerdo no encontrado o no archivado")
         return {"ok": True, "memory": item.to_dict()}
@@ -781,7 +813,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "user_id": user_id,
             "events": app.state.memory_service.list_events(
-                user_id, memory_id=memory_id, limit=min(limit, 500)
+                user_id, memory_id=memory_id, limit=min(limit, 500),
+                allow_shared=_can_access_shared_memory(user_id)
             ),
         }
 
