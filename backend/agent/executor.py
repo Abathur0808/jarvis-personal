@@ -306,7 +306,17 @@ class AgentManager:
             context = ""
             if self._context_fn is not None:
                 try:
-                    context = await self._context_fn(task.user_id) or ""
+                    import inspect
+                    try:
+                        accepts_query = len(inspect.signature(self._context_fn).parameters) >= 2
+                    except (TypeError, ValueError):
+                        accepts_query = False
+                    context_result = (
+                        self._context_fn(task.user_id, task.objective)
+                        if accepts_query else self._context_fn(task.user_id)
+                    )
+                    context = await context_result if inspect.isawaitable(context_result) else context_result
+                    context = context or ""
                 except Exception:  # noqa: BLE001
                     context = ""
             if context:
@@ -416,7 +426,17 @@ class AgentManager:
         system = DEFAULT_SYSTEM_PROMPT
         if self._context_fn is not None:
             try:
-                context = await self._context_fn(task.user_id) or ""
+                import inspect
+                try:
+                    accepts_query = len(inspect.signature(self._context_fn).parameters) >= 2
+                except (TypeError, ValueError):
+                    accepts_query = False
+                context_result = (
+                    self._context_fn(task.user_id, task.objective)
+                    if accepts_query else self._context_fn(task.user_id)
+                )
+                context = await context_result if inspect.isawaitable(context_result) else context_result
+                context = context or ""
                 if context:
                     system += (
                         "\n\nContexto del usuario (memoria aprobada y "
