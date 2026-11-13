@@ -86,3 +86,36 @@ def test_llm_memory_extraction_still_accepts_plain_text_result(tmp_path):
 
     assert len(items) == 1
     assert items[0].value == "aprender robótica"
+
+
+def test_database_transaction_rolls_back_all_writes(tmp_path):
+    db = Database(tmp_path / "atomic.db")
+    try:
+        with db.transaction():
+            db.execute(
+                "INSERT INTO profiles(user_id, display_name) VALUES(?, ?)",
+                ("alice", "Alice"),
+            )
+            db.execute(
+                "INSERT INTO profiles(user_id, display_name) VALUES(?, ?)",
+                ("alice", "duplicate"),
+            )
+    except Exception:
+        pass
+    assert db.query_one("SELECT user_id FROM profiles WHERE user_id='alice'") is None
+    db.close()
+
+
+def test_structured_context_preserves_provenance_and_scope(tmp_path):
+    service = MemoryService(Database(tmp_path / "provenance.db"))
+    service.store_manual("alice", "favorite_food", "pastel de choclo", category="preference")
+    service.store_manual("alice", "home_note", "shared fact", scope="shared")
+    private = service.retrieve_context_records("alice", "favorite food")
+    assert len(private) == 1
+    assert private[0]["category"] == "preference"
+    assert private[0]["kind"] == "preference"
+    assert private[0]["epistemic"] == "confirmed"
+    assert private[0]["source"] == "manual"
+    assert all(item["key"] != "home_note" for item in private)
+    shared = service.retrieve_context_records("alice", "home note", allow_shared=True)
+    assert any(item["key"] == "home_note" for item in shared)
