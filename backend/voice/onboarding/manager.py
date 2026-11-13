@@ -562,6 +562,8 @@ class OnboardingManager:
         last_speech_at = 0.0
         pre_roll: list[np.ndarray] = []
         pre_roll_samples = 0
+        speech_chunks: list[np.ndarray] = []
+        last_speech_end = 0
         loop = asyncio.get_running_loop()
 
         try:
@@ -660,6 +662,7 @@ class OnboardingManager:
             def _on_capture_block(block: np.ndarray, _timestamp: float, _status: Any) -> None:
                 nonlocal collected, capture_elapsed, speech_started
                 nonlocal speech_samples, last_speech_at, pre_roll_samples
+                nonlocal last_speech_end
                 if done.is_set() or self._cancel_event.is_set():
                     done.set()
                     return
@@ -693,8 +696,10 @@ class OnboardingManager:
                                 speech_started = True
                                 chunks.extend(pre_roll)
                                 collected = sum(part.size for part in pre_roll)
+                                speech_chunks.append(signal.copy())
                                 speech_samples = signal.size
                                 last_speech_at = now
+                                last_speech_end = collected
                                 pre_roll.clear()
                                 pre_roll_samples = 0
                         else:
@@ -704,10 +709,12 @@ class OnboardingManager:
                                 chunks.append(accepted)
                                 collected += accepted.size
                                 if is_speech:
+                                    speech_chunks.append(accepted.copy())
                                     speech_samples += accepted.size
                                     last_speech_at = now
+                                    last_speech_end = collected
                                 elif (
-                                    speech_samples >= int(0.35 * sample_rate)
+                                    speech_samples >= int(0.5 * sample_rate)
                                     and last_speech_at
                                     and now - last_speech_at >= 0.65
                                 ):
@@ -764,6 +771,24 @@ class OnboardingManager:
                     "«ESCUCHANDO» y vuelve a intentarlo."
                 )
                 return None
+            if speech_aware:
+                speech_audio = (
+                    np.concatenate(speech_chunks).astype(np.float32, copy=False)
+                    if speech_chunks else np.zeros(0, dtype=np.float32)
+                )
+                if not self._validate_audio_quality(speech_audio, sample_rate):
+                    self._show_error(
+                        "Detecté voz, pero la señal fue demasiado débil, corta o saturada. "
+                        "Acércate al micrófono y repite la frase."
+                    )
+                    return None
+                # Mantener solo 150 ms de cola tras el último bloque hablado.
+                # La cola da contexto al STT sin diluir innecesariamente el RMS.
+                keep_samples = min(
+                    audio_array.size,
+                    last_speech_end + int(0.15 * sample_rate),
+                )
+                audio_array = audio_array[:keep_samples]
         except OnboardingCancelled:
             raise
         except Exception as exc:
@@ -792,7 +817,7 @@ class OnboardingManager:
         if not self._validate_audio_quality(
             audio_array,
             sample_rate,
-            allow_silence=allow_silence,
+            allow_silence=(allow_silence or speech_aware),
         ):
             self._show_error(
                 "La muestra llegó vacía o demasiado baja. Revisa el micrófono y vuelve a intentarlo."
