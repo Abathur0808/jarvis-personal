@@ -1116,23 +1116,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         import sounddevice as _sd
 
         device = voice.config.input_device
-        sr = voice.config.sample_rate
         try:
+            # La prueba debe abrir el dispositivo como lo hace AudioManager:
+            # a su frecuencia nativa. Forzar VoiceConfig.sample_rate (16 kHz)
+            # falla en varios drivers WASAPI/MME que solo aceptan 44.1/48 kHz.
+            info = _sd.query_devices(device, "input")
+            native_sr = float(info["default_samplerate"])
+            channels = min(2, int(info["max_input_channels"]))
+            if channels < 1 or native_sr <= 0:
+                raise RuntimeError("el dispositivo no informa canales/frecuencia de entrada válidos")
             rec = _sd.rec(
-                int(duration_s * sr), samplerate=sr, channels=1,
-                dtype="float32", device=device,
+                int(duration_s * native_sr), samplerate=native_sr,
+                channels=channels, dtype="float32", device=device,
             )
             _sd.wait()
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"fallo al capturar: {exc}") from exc
-        data = _np.asarray(rec, dtype=_np.float32).ravel()
+        data = _np.asarray(rec, dtype=_np.float32)
         peak = float(_np.abs(data).max()) if data.size else 0.0
+        # RMS sobre todos los canales evita cancelar artificialmente una
+        # señal estéreo si los canales tienen fases distintas.
         rms = float(_np.sqrt(_np.mean(data.astype(_np.float64) ** 2))) if data.size else 0.0
         return {
             "ok": True,
             "device_index": device,
+            "device_name": info.get("name"),
+            "hostapi": info.get("hostapi"),
+            "sample_rate": int(native_sr),
+            "processing_sample_rate": voice.config.sample_rate,
+            "channels": channels,
             "duration_s": duration_s,
-            "samples": int(data.size),
+            "samples": int(data.shape[0]) if data.ndim else int(data.size),
             "peak": round(peak, 4),
             "rms": round(rms, 4),
             "heard": peak > 0.01,
