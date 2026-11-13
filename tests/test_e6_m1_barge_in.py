@@ -204,8 +204,8 @@ def test_barge_in_segment_processed_as_query(tmp_path):
     vm._on_audio_block(_silence_block())
     vm._on_audio_block(_silence_block())
     assert not vm._segment_queue.empty(), "el segmento debe encolarse"
-    seg = vm._segment_queue.get_nowait()
-    vm._handle_segment(seg)
+    segment, is_barge_in = vm._segment_queue.get_nowait()
+    vm._handle_segment(segment, is_barge_in=is_barge_in)
     assert _events_of(vm, "chat_started"), "la interrupción debe procesarse"
 
 
