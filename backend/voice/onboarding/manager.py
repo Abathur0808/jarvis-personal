@@ -1121,6 +1121,66 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
             return
 
+        # Preparar el modelo biométrico ANTES de pedir las frases. SpeechBrain
+        # puede descargar/cargar ECAPA-TDNN en su primer uso; hacerlo después
+        # de la última frase dejaba al usuario mirando una captura congelada.
+        prepare_speaker = getattr(self._speaker_verifier, "prepare", None)
+        if not callable(prepare_speaker):
+            prepare_speaker = getattr(self._speaker_verifier, "_load_model", None)
+        if callable(prepare_speaker):
+            if self._active_speaker_future is not None and not self._active_speaker_future.done():
+                self._show_error(
+                    "El modelo biométrico todavía se está preparando. No iniciaré otra carga en paralelo."
+                )
+                self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+                return
+            if self._active_speaker_future is not None:
+                self._active_speaker_future = None
+            self._show_instruction(
+                "Preparando el motor biométrico ECAPA-TDNN. "
+                "La primera carga puede tardar; todavía no necesitas repetir ninguna frase."
+            )
+            self._update_progress(32, "Preparando el modelo biométrico")
+            loop = asyncio.get_running_loop()
+
+            def _prepare_speaker_model():
+                with self._speaker_execution_lock:
+                    if self._cancel_event.is_set():
+                        raise OnboardingCancelled("onboarding_cancelled")
+                    return prepare_speaker()
+
+            prepare_future = loop.run_in_executor(None, _prepare_speaker_model)
+            self._active_speaker_future = prepare_future
+            try:
+                await self._await_operation(
+                    prepare_future,
+                    timeout=180.0,
+                    label="preparación del modelo biométrico",
+                )
+                self._active_speaker_future = None
+                self._check_cancelled()
+            except OnboardingCancelled:
+                raise
+            except asyncio.TimeoutError:
+                self._show_error(
+                    "La carga del modelo biométrico superó 180 segundos. "
+                    "No comenzaré a grabar con el motor sin preparar."
+                )
+                self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+                return
+            except Exception as exc:
+                self._active_speaker_future = None
+                self._show_error(
+                    f"No se pudo preparar el modelo biométrico: {exc}. "
+                    "Revisa la descarga del modelo y vuelve a intentarlo."
+                )
+                self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+                return
+        else:
+            self._show_error("El verificador biométrico no permite preparar el modelo.")
+            self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+            return
+
         sample_transcripts: list[str] = []
         for i, phrase in enumerate(phrases):
             instruction = (
