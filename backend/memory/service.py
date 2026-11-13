@@ -181,12 +181,14 @@ class MemoryService:
         )
 
     def list_events(
-        self, user_id: str, *, memory_id: int | None = None, limit: int = 100
+        self, user_id: str, *, memory_id: int | None = None,
+        limit: int = 100, allow_shared: bool = False,
     ) -> list[dict[str, Any]]:
-        """Eventos de auditoría visibles para el usuario (propios + shared)."""
-        owners = (user_id, SHARED_OWNER)
+        """Eventos de auditoría privados; los del hogar requieren permiso explícito."""
         if memory_id is not None:
-            visible = self.get_memory(memory_id, user_id)
+            visible = self.get_memory(
+                memory_id, user_id, allow_shared=allow_shared
+            )
             if visible is None:
                 return []
             rows = self._db.query(
@@ -194,11 +196,17 @@ class MemoryService:
                    WHERE owner_id=? AND memory_id=? ORDER BY id DESC LIMIT ?""",
                 (visible.owner_id, memory_id, limit),
             )
-        else:
+        elif allow_shared:
             rows = self._db.query(
                 """SELECT * FROM memory_events WHERE owner_id IN (?,?)
                    ORDER BY id DESC LIMIT ?""",
-                (*owners, limit),
+                (user_id, SHARED_OWNER, limit),
+            )
+        else:
+            rows = self._db.query(
+                """SELECT * FROM memory_events WHERE owner_id=?
+                   ORDER BY id DESC LIMIT ?""",
+                (user_id, limit),
             )
         return [dict(r) for r in rows]
 
@@ -642,7 +650,7 @@ class MemoryService:
         *,
         status: str | None = None,
         scope: str | None = None,
-        include_shared: bool = True,
+        include_shared: bool = False,
     ) -> list[MemoryItem]:
         """Lista recuerdos visibles para el usuario.
 
@@ -669,19 +677,26 @@ class MemoryService:
         )
         return [_row_to_item(r) for r in self._db.query(sql, tuple(params))]
 
-    def get_memory(self, memory_id: int, user_id: str) -> MemoryItem | None:
-        """Obtiene un recuerdo si el usuario puede verlo."""
+    def get_memory(
+        self, memory_id: int, user_id: str, *, allow_shared: bool = False
+    ) -> MemoryItem | None:
+        """Obtiene un recuerdo privado propio o compartido con permiso explícito."""
         row = self._db.query_one("SELECT * FROM memories WHERE id=?", (memory_id,))
         if row is None:
             return None
         item = _row_to_item(row)
         if item.scope == PRIVATE_SCOPE and item.owner_id != user_id:
-            return None  # privado de otro usuario
+            return None
+        if item.scope == SHARED_SCOPE and not allow_shared:
+            return None
         return item
 
     @_atomic
-    def approve(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
-        item = self.get_memory(memory_id, user_id)
+    def approve(
+        self, memory_id: int, user_id: str, *, actor: str = "user",
+        allow_shared: bool = False,
+    ) -> MemoryItem | None:
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None or item.status not in ("pending", "conflict"):
             return None
         if item.archived_at is not None:
@@ -701,7 +716,7 @@ class MemoryService:
         self._log_event(memory_id, item.owner_id, "approved", actor, {"key": item.key})
         # Limpiar propuesta de voz si era la pendiente
         self._clear_voice_if(memory_id, user_id)
-        return self.get_memory(memory_id, user_id)
+        return self.get_memory(memory_id, user_id, allow_shared=allow_shared)
 
     def _resolve_conflict_approval(self, item: MemoryItem, *, actor: str) -> None:
         """Al aprobar un '#alt', el confirmado base pasa a superseded
@@ -737,8 +752,11 @@ class MemoryService:
         )
 
     @_atomic
-    def reject(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
-        item = self.get_memory(memory_id, user_id)
+    def reject(
+        self, memory_id: int, user_id: str, *, actor: str = "user",
+        allow_shared: bool = False,
+    ) -> MemoryItem | None:
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None or item.status not in ("pending", "conflict"):
             return None
         self._db.execute(
@@ -747,16 +765,19 @@ class MemoryService:
         )
         self._log_event(memory_id, item.owner_id, "rejected", actor, {"key": item.key})
         self._clear_voice_if(memory_id, user_id)
-        return self.get_memory(memory_id, user_id)
+        return self.get_memory(memory_id, user_id, allow_shared=allow_shared)
 
     @_atomic
-    def archive(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
+    def archive(
+        self, memory_id: int, user_id: str, *, actor: str = "user",
+        allow_shared: bool = False,
+    ) -> MemoryItem | None:
         """Archiva un recuerdo aprobado (M1: archived_at NOT NULL).
 
         No lo borra ni lo marca rejected: queda como historial recuperable
         con etiqueta temporal, excluido de la recuperación vigente.
         """
-        item = self.get_memory(memory_id, user_id)
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None or item.status != "approved" or item.archived_at is not None:
             return None
         self._db.execute(
@@ -764,11 +785,14 @@ class MemoryService:
             (memory_id,),
         )
         self._log_event(memory_id, item.owner_id, "archived", actor, {"key": item.key})
-        return self.get_memory(memory_id, user_id)
+        return self.get_memory(memory_id, user_id, allow_shared=allow_shared)
 
     @_atomic
-    def unarchive(self, memory_id: int, user_id: str, *, actor: str = "user") -> MemoryItem | None:
-        item = self.get_memory(memory_id, user_id)
+    def unarchive(
+        self, memory_id: int, user_id: str, *, actor: str = "user",
+        allow_shared: bool = False,
+    ) -> MemoryItem | None:
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None or item.archived_at is None:
             return None
         self._db.execute(
@@ -776,15 +800,15 @@ class MemoryService:
             (memory_id,),
         )
         self._log_event(memory_id, item.owner_id, "unarchived", actor, {"key": item.key})
-        return self.get_memory(memory_id, user_id)
+        return self.get_memory(memory_id, user_id, allow_shared=allow_shared)
 
     @_atomic
     def correct(
         self, memory_id: int, user_id: str, *, value: str | None = None,
-        key: str | None = None,
+        key: str | None = None, allow_shared: bool = False,
     ) -> MemoryItem | None:
-        """Corrige valor o clave de un recuerdo propio."""
-        item = self.get_memory(memory_id, user_id)
+        """Corrige valor o clave de un recuerdo propio o compartido autorizado."""
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None:
             return None
         old_value, old_key = item.value, item.key
@@ -821,16 +845,18 @@ class MemoryService:
                 "new_key": clean_key or old_key,
             },
         )
-        return self.get_memory(memory_id, user_id)
+        return self.get_memory(memory_id, user_id, allow_shared=allow_shared)
 
     @_atomic
-    def delete(self, memory_id: int, user_id: str) -> bool:
-        item = self.get_memory(memory_id, user_id)
+    def delete(
+        self, memory_id: int, user_id: str, *, allow_shared: bool = False
+    ) -> bool:
+        item = self.get_memory(memory_id, user_id, allow_shared=allow_shared)
         if item is None:
             return False
-        # Solo el dueño puede borrar privados; compartidos: cualquier
-        # usuario del hogar puede proponer borrado (se marca rejected).
-        if item.scope == PRIVATE_SCOPE and item.owner_id != user_id:
+        # El servicio exige permiso explícito para cualquier operación
+        # sobre memoria compartida; la API lo deriva del perfil activo.
+        if item.scope == SHARED_SCOPE and not allow_shared:
             return False
         if item.scope == SHARED_SCOPE:
             self._db.execute(
