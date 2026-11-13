@@ -154,3 +154,19 @@ async def test_full_onboarding_stops_after_first_failed_step():
     onboarding._run_identity_step.assert_awaited_once()
     onboarding._run_microphone_setup_step.assert_not_awaited()
     state_manager.fail_onboarding.assert_called_once()
+
+
+def test_capture_resampler_converts_am310_native_48khz_to_pipeline_16khz():
+    source_rate = 48000
+    t = np.arange(source_rate, dtype=np.float32) / source_rate
+    native_audio = (0.04 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    converted = OnboardingManager._resample_capture(
+        native_audio,
+        source_rate,
+        16000,
+    )
+
+    assert converted.dtype == np.float32
+    assert np.all(np.isfinite(converted))
+    assert abs(converted.size - 16000) < 100
