@@ -384,12 +384,38 @@
       state.users.forEach((u) => {
         const opt = document.createElement("option");
         opt.value = u.user_id || u.id;
-        opt.textContent = (u.name || u.user_id) + (u.is_minor ? " (menor)" : "");
+        opt.textContent = (u.display_name || u.name || u.user_id) + (u.is_minor ? " (menor)" : "");
         sel.appendChild(opt);
       });
-      if (!sel.value) sel.value = "default";
+
+      // La identidad activa de voz es la referencia inicial; no elegir
+      // arbitrariamente el primer perfil de la lista (orden alfabético).
+      let configuredUser = null;
+      try {
+        const voiceConfig = await api("/voice/config");
+        configuredUser = voiceConfig.user_id || null;
+      } catch { /* voz deshabilitada: se conserva selección local */ }
+      const exists = state.users.some((u) => (u.user_id || u.id) === configuredUser);
+      if (exists) sel.value = configuredUser;
+      else if (state.users.length) sel.value = state.users[0].user_id || state.users[0].id;
+      else sel.value = "default";
       state.memUser = sel.value;
-      sel.addEventListener("change", () => { state.memUser = sel.value; loadMemories(); connectAgentStream(); restoreTaskCards(); restoreChatHistory(); });
+
+      sel.addEventListener("change", async () => {
+        const previous = state.memUser;
+        state.memUser = sel.value;
+        // Chat, memoria y voz deben operar sobre el mismo perfil activo.
+        try {
+          await post("/voice/config", { user_id: state.memUser });
+        } catch {
+          // Si la voz no está disponible, el perfil sigue siendo válido
+          // para chat y memoria; el backend no tiene runtime de voz que sincronizar.
+        }
+        loadMemories();
+        connectAgentStream();
+        restoreTaskCards();
+        restoreChatHistory();
+      });
       restoreTaskCards(); // reconstruir tarjetas del perfil activo
     } catch { /* sin usuarios */ }
   }
