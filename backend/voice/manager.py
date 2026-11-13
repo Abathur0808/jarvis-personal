@@ -2263,11 +2263,27 @@ class VoiceManager:
             # MARK 7.16: pasar initial_prompt opcional a STT. Permite
             # diferenciar entre STANDBY (wake word, prompt con JARVIS) y
             # LISTENING (comando, prompt mínimo o None para evitar alucinación).
-            text = self._stt.transcribe(
-                segment,
-                sample_rate=self.config.sample_rate,
-                initial_prompt=initial_prompt,
-            )
+            # Motores STT antiguos pueden implementar solo el contrato
+            # base (audio + sample_rate). Pasar initial_prompt únicamente
+            # cuando el motor declara soportarlo; conserva compatibilidad
+            # sin perder el vocabulario con FasterWhisperSTT.
+            import inspect
+            transcribe = self._stt.transcribe
+            try:
+                params = inspect.signature(transcribe).parameters
+                supports_prompt = (
+                    "initial_prompt" in params
+                    or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in params.values()
+                    )
+                )
+            except (TypeError, ValueError):
+                supports_prompt = False
+            kwargs = {"sample_rate": self.config.sample_rate}
+            if initial_prompt is not None and supports_prompt:
+                kwargs["initial_prompt"] = initial_prompt
+            text = transcribe(segment, **kwargs)
         except STTError as exc:
             self._last_error = str(exc)
             return ""
