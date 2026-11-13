@@ -1421,6 +1421,7 @@
     error: null,
     results: {},
   };
+  let onboardingStatusRequestInFlight = false;
 
   function showOnboardingView() {
     // MARK 8 usa .holo-nav-item y .holo-view. No mezclar selectores
@@ -1454,7 +1455,7 @@
       steps.classList.add("hidden");
       content.classList.add("hidden");
       complete.classList.add("hidden");
-    } else if (onboardingState.status === "in_progress") {
+    } else if (["in_progress", "failed", "paused"].includes(onboardingState.status)) {
       welcome.classList.add("hidden");
       progress.classList.remove("hidden");
       steps.classList.remove("hidden");
@@ -1544,8 +1545,9 @@
         retryBtn.classList.add("hidden");
         cancelBtn.classList.remove("hidden");
       } else {
-        nextBtn.classList.remove("hidden");
-        retryBtn.classList.toggle("hidden", !onboardingState.error);
+        const failedOrPaused = ["failed", "paused"].includes(onboardingState.status);
+        nextBtn.classList.toggle("hidden", failedOrPaused);
+        retryBtn.classList.toggle("hidden", !(onboardingState.error || failedOrPaused));
         cancelBtn.classList.remove("hidden");
       }
     } else if (onboardingState.status === "completed") {
@@ -1625,19 +1627,24 @@
   }
 
   async function checkOnboardingStatus({ openIfPending = false } = {}) {
+    if (onboardingStatusRequestInFlight) return;
+    onboardingStatusRequestInFlight = true;
     try {
       const status = await api("/onboarding/status");
-      onboardingState.status = status.status;
+      onboardingState.status = status.status || "not_started";
       const stepNames = [
         "welcome", "identity", "microphone_setup", "biometric_training",
         "environmental_calibration", "wake_word_setup", "resistance_tests",
         "diagnostics", "completion"
       ];
       const stepIndex = stepNames.indexOf(status.current_step);
-      onboardingState.currentStep = stepIndex >= 0 ? stepIndex : 0;
+      if (stepIndex >= 0) onboardingState.currentStep = stepIndex;
       onboardingState.progress = status.progress_percent || 0;
       onboardingState.instruction = status.instruction || onboardingState.instruction;
-      onboardingState.isRunning = status.status === "in_progress";
+      onboardingState.isRunning = status.is_running ?? status.status === "in_progress";
+      if (status.error) onboardingState.error = status.error;
+      else if (status.is_running) onboardingState.error = null;
+      else if (status.status === "completed") onboardingState.error = null;
 
       // Solo abrir automáticamente al iniciar. El polling no debe
       // secuestrar la navegación si el usuario cambia al CANAL o NÚCLEO.
@@ -1645,6 +1652,8 @@
       updateOnboardingUI();
     } catch (e) {
       console.error("Error checking onboarding status:", e);
+    } finally {
+      onboardingStatusRequestInFlight = false;
     }
   }
 
@@ -1652,7 +1661,7 @@
     let statusPoller = null;
     try {
       onboardingState.isRunning = true;
-      statusPoller = setInterval(() => { checkOnboardingStatus(); }, 400);
+      statusPoller = setInterval(() => { checkOnboardingStatus(); }, 700);
       onboardingState.status = "in_progress";
       updateOnboardingUI();
 
@@ -1663,11 +1672,11 @@
         overall_score: payload.diagnostics?.overall_score ?? 0
       };
       if (result.success) {
-        onboardingState.status = "completed";
+        onboardingState.status = payload.status || "completed";
         onboardingState.progress = 100;
         onboardingState.currentStep = onboardingState.totalSteps - 1;
       } else {
-        onboardingState.status = "in_progress";
+        onboardingState.status = payload.status || "failed";
         const stepNames = [
           "welcome", "identity", "microphone_setup", "biometric_training",
           "environmental_calibration", "wake_word_setup", "resistance_tests",
@@ -1709,6 +1718,7 @@
       const stepIndex = stepNames.indexOf(payload.current_step || stepName);
       if (stepIndex >= 0) onboardingState.currentStep = stepIndex;
       const existingResult = onboardingState.results[stepName] || {};
+      onboardingState.status = payload.status || (result.success ? "in_progress" : "failed");
       if (result.success) {
         onboardingState.results[stepName] = { ...existingResult, success: true, message: result.message };
         onboardingState.error = null;
@@ -1774,9 +1784,17 @@
     ];
     runOnboardingStep(stepNames[onboardingState.currentStep]);
   });
-  $("btn-onboarding-cancel")?.addEventListener("click", () => {
-    if (confirm("¿Cancelar el onboarding? Podrás continuar más tarde.")) {
+  $("btn-onboarding-cancel")?.addEventListener("click", async () => {
+    if (!confirm("¿Cancelar la configuración de voz? Se detendrá la captura activa.")) return;
+    try {
+      await post("/onboarding/cancel");
+    } catch (e) {
+      console.error("No se pudo cancelar el onboarding en el backend:", e);
+      onboardingState.error = "No se pudo confirmar la cancelación: " + e.message;
+    } finally {
       onboardingState.isRunning = false;
+      onboardingState.status = "paused";
+      updateOnboardingUI();
       hideOnboardingView();
     }
   });
