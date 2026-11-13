@@ -438,35 +438,23 @@ class ConversationManager:
                 )
             except Exception:  # noqa: BLE001 - FTS puede fallar con queries raros
                 pass
-        # kv_store legado: SOLO entradas relevantes para la consulta
-        # (antes se inyectaban hasta 20 entradas en cada turno).
-        try:
-            kv = self._memory.list_memories(user_id, shared=False)
-            kv_hits = [
-                f"{k}: {v}" for k, v in kv.items()
-                if explicit_memory_query or _kv_relevant(k, v, query_tokens)
-            ]
-            memories.extend(kv_hits[:8])
-            if allow_shared:
-                kv_shared = self._memory.list_memories(user_id, shared=True)
-                kv_shared_hits = [
-                    f"{k}: {v}" for k, v in kv_shared.items()
-                    if explicit_memory_query or _kv_relevant(k, v, query_tokens)
-                ]
-                memories.extend(kv_shared_hits[:8])
-        except Exception:  # noqa: BLE001
-            pass
-        # Preferencias: mismo filtro de relevancia.
-        try:
-            prefs = self._memory.recall(user_id, "preferences")
-            if isinstance(prefs, dict):
-                pref_hits = [
-                    f"{k}: {v}" for k, v in prefs.items()
-                    if explicit_memory_query or _kv_relevant(k, v, query_tokens)
-                ]
-                memories.extend(pref_hits[:5])
-        except Exception:  # noqa: BLE001
-            pass
+        # kv_store y preferencias son un formato legado sin estado de
+        # aprobación ni procedencia verificable. Por seguridad NO se
+        # inyectan por coincidencia léxica en conversaciones normales:
+        # solo se muestran cuando el usuario pide explícitamente revisar
+        # qué información tiene guardada JARVIS.
+        if explicit_memory_query:
+            try:
+                kv = self._memory.list_memories(user_id, shared=False)
+                memories.extend(f"[MEMORIA LEGADA PRIVADA] {k}: {v}" for k, v in list(kv.items())[:8])
+                if allow_shared:
+                    kv_shared = self._memory.list_memories(user_id, shared=True)
+                    memories.extend(f"[MEMORIA LEGADA COMPARTIDA] {k}: {v}" for k, v in list(kv_shared.items())[:8])
+                prefs = self._memory.recall(user_id, "preferences")
+                if isinstance(prefs, dict):
+                    memories.extend(f"[PREFERENCIA LEGADA] {k}: {v}" for k, v in list(prefs.items())[:5])
+            except Exception:  # noqa: BLE001
+                pass
         # Recuerdos estructurados: aprobados (hechos) + pendientes
         # (etiquetados, nunca presentados como confirmados).
         if self._memory_service is not None:
