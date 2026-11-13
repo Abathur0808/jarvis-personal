@@ -219,6 +219,28 @@ class OnboardingManager:
         self._show_instruction("Preparando el micrófono para la configuración...")
         voice = self._voice_manager
         state = getattr(voice, "state", None) if voice is not None else None
+        # No interrumpir una consulta/TTS que ya esté en curso. Darle una
+        # ventana acotada para cerrar antes de tomar el control exclusivo del mic.
+        busy_states = {
+            VoiceState.PROCESSING,
+            VoiceState.THINKING,
+            VoiceState.SPEAKING,
+        }
+        current_voice_state = getattr(state, "state", None)
+        if current_voice_state in busy_states:
+            self._show_instruction(
+                "Esperando a que termine la interacción de voz actual..."
+            )
+            deadline = time.monotonic() + 20.0
+            while current_voice_state in busy_states and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+                self._check_cancelled()
+                current_voice_state = getattr(state, "state", None)
+            if current_voice_state in busy_states:
+                raise TimeoutError(
+                    "El motor de voz no terminó la interacción activa en 20 segundos."
+                )
+
         state_is_listening = bool(
             state is not None
             and callable(getattr(state, "is_listening", None))
@@ -231,6 +253,18 @@ class OnboardingManager:
 
         if not self._voice_was_active or voice is None:
             return
+
+        # Descartar segmentos viejos para que no se procesen después del onboarding.
+        segment_queue = getattr(voice, "_segment_queue", None)
+        if segment_queue is not None:
+            while True:
+                try:
+                    segment_queue.get_nowait()
+                except queue.Empty:
+                    break
+        vad = getattr(voice, "_vad", None)
+        if vad is not None and callable(getattr(vad, "reset", None)):
+            vad.reset()
 
         loop = asyncio.get_running_loop()
         stop_future = loop.run_in_executor(None, voice.stop)
