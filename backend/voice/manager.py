@@ -1990,6 +1990,25 @@ class VoiceManager:
                 # LISTENING; TV/podcasts no deben recibir un ack de JARVIS.
                 self._cycle_begin()
                 self._cycle_event("wake_query_empty_rejected", text=transcript[:120])
+                if (
+                    self._require_speaker_verification
+                    and len(segment) < int(self.config.sample_rate * 0.8)
+                ):
+                    # La wake word aislada suele durar menos que la muestra
+                    # mínima fiable de ECAPA. No inventar una verificación ni
+                    # dar un ack audible: abrir LISTENING en silencio y exigir
+                    # biometría sobre la consulta completa que venga después.
+                    self._cycle_event(
+                        "wake_word_only_deferred",
+                        reason="insufficient_audio_for_biometric",
+                        duration_ms=round(
+                            len(segment) / self.config.sample_rate * 1000, 1
+                        ),
+                    )
+                    self._cycle_end(ok=False, error="insufficient biometric sample")
+                    self._listening_since = None
+                    self.state.set(VoiceState.LISTENING)
+                    return
                 if not self._verify_active_speaker(segment):
                     self._cycle_event(
                         "wake_word_only_rejected",
