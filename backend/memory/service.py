@@ -506,7 +506,7 @@ class MemoryService:
 
     def retrieve_context_records(
         self, user_id: str, query: str, *, limit: int = 5,
-        allow_shared: bool = True,
+        allow_shared: bool = False,
     ) -> list[dict[str, Any]]:
         """Recupera recuerdos aprobados conservando su clasificación y vigencia.
 
@@ -548,7 +548,8 @@ class MemoryService:
         return [f"{r['key']}: {r['value']}" for r in records]
 
     def retrieve_pending_for_context(
-        self, user_id: str, query: str, *, limit: int = 3
+        self, user_id: str, query: str, *, limit: int = 3,
+        allow_shared: bool = False,
     ) -> list[str]:
         """Recuerdos PENDIENTES pertinentes para `query` (E6-M1.2).
 
@@ -559,18 +560,19 @@ class MemoryService:
         fts_query = sanitize_fts_query(query)
         if not fts_query:
             return []
+        shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
+        params: tuple[Any, ...] = (fts_query, user_id, SHARED_OWNER, limit) if allow_shared else (fts_query, user_id, limit)
         try:
             rows = self._db.query(
-                """SELECT m.key, m.value, m.category FROM memories m
-                   JOIN memories_fts f ON f.rowid = m.id
-                   WHERE memories_fts MATCH ?
-                     AND m.status = 'pending'
-                     AND m.archived_at IS NULL
-                     AND ((m.scope='private' AND m.owner_id=?)
-                          OR (m.scope='shared' AND m.owner_id=?))
-                   ORDER BY m.updated_at DESC
-                   LIMIT ?""",
-                (fts_query, user_id, SHARED_OWNER, limit),
+                f"""SELECT m.key, m.value, m.category FROM memories m
+                    JOIN memories_fts f ON f.rowid = m.id
+                    WHERE memories_fts MATCH ?
+                      AND m.status = 'pending'
+                      AND m.archived_at IS NULL
+                      AND (m.scope='private' AND m.owner_id=?{shared_clause})
+                    ORDER BY m.updated_at DESC
+                    LIMIT ?""",
+                params,
             )
         except sqlite3.OperationalError:
             return []
