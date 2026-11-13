@@ -92,6 +92,25 @@ def test_retrieve_shared_visible_to_all(service):
     assert any("Casa2024" in r for r in results)
 
 
+
+def test_structured_shared_memory_requires_explicit_visibility_for_all_operations(service):
+    item = service.store_manual(
+        "alice", "house_rule", "cerrar la puerta", scope="shared"
+    )
+
+    assert service.list_memories("bob") == []
+    assert service.get_memory(item.id, "bob") is None
+    assert service.list_events("bob", memory_id=item.id) == []
+    assert service.archive(item.id, "bob") is None
+    assert service.delete(item.id, "bob") is False
+
+    visible = service.get_memory(item.id, "bob", allow_shared=True)
+    assert visible is not None
+    assert service.list_memories("bob", include_shared=True)
+    assert service.list_events("bob", memory_id=item.id, allow_shared=True)
+    assert service.archive(item.id, "bob", allow_shared=True) is not None
+
+
 def test_private_not_visible_to_others(service):
     service.store_manual("alice", "dato_familiar", "valor-x")
     assert service.retrieve_for_context("bob", "dato_familiar") == []
