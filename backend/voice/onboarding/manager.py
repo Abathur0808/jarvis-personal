@@ -768,7 +768,7 @@ class OnboardingManager:
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
+            registration = loop.run_in_executor(
                 None,
                 lambda: self._speaker_verifier.register_speaker(
                     speaker_id=speaker_id,
@@ -779,6 +779,8 @@ class OnboardingManager:
                     quality_threshold=0.005,
                 ),
             )
+            await asyncio.wait_for(asyncio.shield(registration), timeout=90.0)
+            self._check_cancelled()
             
             # Crear perfil
             if self._speaker_profile_manager:
@@ -1127,7 +1129,9 @@ class OnboardingManager:
             # podría filtrarse al micrófono y producir un falso positivo.
             await self._speak("Cuando estés listo, di la frase que aparece en pantalla.")
             await asyncio.sleep(0.6)  # Dejar extinguir la cola acústica del TTS.
+            self._show_instruction(f"🎙️ ESCUCHANDO: di «{phrase}» ahora.")
             audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            self._show_instruction(f"Procesando detección {i + 1}/{len(wake_word_phrases)}...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             detected = bool(transcript and detector.check(transcript))
             successful_detections += int(detected)
@@ -1150,7 +1154,9 @@ class OnboardingManager:
         )
         await self._speak("Ahora di una frase normal sin decir mi nombre.")
         await asyncio.sleep(0.6)
+        self._show_instruction("🎙️ ESCUCHANDO: di una frase normal sin mencionar JARVIS.")
         negative_audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+        self._show_instruction("Procesando control de falsos positivos...")
         negative_transcript = (
             await self._transcribe_audio(negative_audio, sample_rate=16000)
             if negative_audio is not None else ""
@@ -1234,10 +1240,12 @@ class OnboardingManager:
         
         async def _verify_primary(audio: np.ndarray) -> dict[str, Any]:
             loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
+            verification = loop.run_in_executor(
                 None,
                 lambda: self._speaker_verifier.verify_speaker(audio, sample_rate=16000),
             )
+            result = await asyncio.wait_for(asyncio.shield(verification), timeout=45.0)
+            self._check_cancelled()
             matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
             verified = bool(result.is_verified)
             if matched_id is not None:
@@ -1771,6 +1779,7 @@ class OnboardingManager:
             
             state = self._state_manager.state
             if step in state.failed_steps or step not in state.completed_steps:
+                self._state_manager.fail_onboarding()
                 return OnboardingResult(
                     success=False,
                     message=f"El paso {step.value} no superó la validación",
