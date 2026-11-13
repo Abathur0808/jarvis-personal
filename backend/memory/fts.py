@@ -57,6 +57,23 @@ _RECALL_STOPWORDS = {
 }
 
 
+_RECALL_SYNONYMS = {
+    # Unifica preguntas de gustos con el tipo/campo usado por el extractor.
+    "favorito": ("favorite", "preference"),
+    "favorita": ("favorite", "preference"),
+    "favoritos": ("favorite", "preference"),
+    "favoritas": ("favorite", "preference"),
+    "preferencia": ("preference", "favorite"),
+    "preferido": ("preference", "favorite"),
+    "preferida": ("preference", "favorite"),
+    "prefiero": ("preference", "favorite"),
+    "prefiere": ("preference", "favorite"),
+    "gustar": ("like", "preference"),
+    "gusta": ("like", "preference"),
+    "gustan": ("like", "preference"),
+}
+
+
 def sanitize_recall_query(text: str) -> str:
     """Consulta FTS de memoria con tokens sustantivos, sin stopwords conversacionales."""
     if not text:
@@ -69,5 +86,9 @@ def sanitize_recall_query(text: str) -> str:
         and token not in _FTS_KEYWORDS
         and token not in _RECALL_STOPWORDS
     ]
+    expanded: list[str] = []
+    for token in tokens:
+        expanded.append(token)
+        expanded.extend(_RECALL_SYNONYMS.get(token, ()))
     # Evita consultas desproporcionadas generadas por transcripciones largas.
-    return " OR ".join(dict.fromkeys(tokens[:16]))
+    return " OR ".join(dict.fromkeys(expanded[:16]))
