@@ -6,6 +6,7 @@ import asyncio
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -72,6 +73,7 @@ class OnboardingManager:
         speaker_profile_manager: SpeakerProfileManager | None = None,
         vad: SileroVAD | None = None,
         state_manager: OnboardingStateManager | None = None,
+        profile_store: Any | None = None,
         voice_manager: Any | None = None,  # VoiceManager para TTS
         stt_engine: Any | None = None,  # STT para captura de voz
     ) -> None:
@@ -80,6 +82,7 @@ class OnboardingManager:
         self._speaker_profile_manager = speaker_profile_manager
         self._vad = vad
         self._state_manager = state_manager or OnboardingStateManager()
+        self._profile_store = profile_store
         self._voice_manager = voice_manager
         self._stt_engine = stt_engine
         self._conversation_manager = None  # Se asignará externamente si está disponible
@@ -966,9 +969,40 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        user_id = f"user_{int(time.time())}"
-        
+        # El ID personal se crea una sola vez y se conserva al reintentar
+        # el onboarding. Nunca depende del nombre ni del segundo del reloj.
+        previous_user_id = self._state_manager.state.user_id
+        user_id = previous_user_id or f"user_{uuid.uuid4().hex}"
         self._state_manager.set_user_info(user_name, user_id)
+
+        # La identidad personal se persiste aquí, no se difiere hasta la
+        # primera conversación. Si el perfil ya existe, se conserva su
+        # nivel de permisos y condición de menor.
+        if self._profile_store is not None:
+            existing_profile = self._profile_store.get(user_id)
+            if existing_profile is None:
+                self._profile_store.create(user_id, user_name)
+            else:
+                self._profile_store.create(
+                    user_id,
+                    user_name,
+                    is_minor=existing_profile.is_minor,
+                    permissions=existing_profile.permissions,
+                )
+
+        # El runtime adopta inmediatamente el perfil recién identificado
+        # y persiste el user_id para que no vuelva a "default" al reiniciar.
+        if self._voice_manager is not None:
+            updater = getattr(self._voice_manager, "update_config", None)
+            if callable(updater):
+                updater(user_id=user_id)
+            else:
+                config = getattr(self._voice_manager, "config", None)
+                if config is not None:
+                    config.user_id = user_id
+                    persist = getattr(self._voice_manager, "_persist_config", None)
+                    if callable(persist):
+                        persist()
         
         greeting_message = (
             f"Mucho gusto, {user_name}. Es un placer trabajar contigo. "
