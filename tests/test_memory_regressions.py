@@ -119,3 +119,28 @@ def test_structured_context_preserves_provenance_and_scope(tmp_path):
     assert all(item["key"] != "home_note" for item in private)
     shared = service.retrieve_context_records("alice", "home note", allow_shared=True)
     assert any(item["key"] == "home_note" for item in shared)
+
+
+def test_profile_delete_cascades_private_data_atomically(tmp_path):
+    from backend.memory.database import Database
+    from backend.memory.repository import MemoryRepository
+    from backend.memory.service import MemoryService
+    from backend.users.profiles import ProfileStore
+
+    db = Database(tmp_path / "profile-delete.db")
+    profiles = ProfileStore(db)
+    repo = MemoryRepository(db)
+    service = MemoryService(db)
+    profiles.create("alice", "Alice")
+    repo.add_message("alice", "user", "mi conversación privada")
+    repo.remember("alice", "favorite_color", "azul")
+    service.store_manual("alice", "city", "Calama")
+    service.store_manual("alice", "household_note", "dato compartido", scope="shared")
+
+    assert profiles.delete("alice") is True
+    assert profiles.get("alice") is None
+    assert repo.get_history("alice") == []
+    assert repo.list_memories("alice") == {}
+    assert service.list_memories("alice", include_shared=False) == []
+    assert any(item.key == "household_note" for item in service.list_memories("bob"))
+    db.close()
