@@ -1707,6 +1707,7 @@
       }
       updateOnboardingUI();
     } catch (e) {
+      onboardingState.status = "failed";
       onboardingState.error = e.message;
       updateOnboardingUI();
     } finally {
@@ -1750,6 +1751,7 @@
         onboardingState.error = result.error || result.message || "El paso necesita revisión";
       }
     } catch (e) {
+      onboardingState.status = "failed";
       onboardingState.error = e.message;
     } finally {
       if (statusPoller) clearInterval(statusPoller);
