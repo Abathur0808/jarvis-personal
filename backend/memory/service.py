@@ -429,13 +429,17 @@ class MemoryService:
         )
         if alt is not None and alt["status"] not in ("pending", "conflict"):
             suffix = 2
-            while self._db.query_one(
-                "SELECT id FROM memories WHERE owner_id=? AND scope=? AND key=?",
-                (owner_id, scope, f"{cand.key}#alt{suffix}"),
-            ) is not None:
+            while True:
+                candidate_key = f"{cand.key}#alt{suffix}"
+                candidate_alt = self._db.query_one(
+                    "SELECT * FROM memories WHERE owner_id=? AND scope=? AND key=?",
+                    (owner_id, scope, candidate_key),
+                )
+                if candidate_alt is None or candidate_alt["status"] in ("pending", "conflict"):
+                    alt_key = candidate_key
+                    alt = candidate_alt
+                    break
                 suffix += 1
-            alt_key = f"{cand.key}#alt{suffix}"
-            alt = None
         if alt is not None and alt["status"] in ("pending", "conflict"):
             prev_value = alt["value"]
             self._db.execute(
