@@ -1190,7 +1190,9 @@ class OnboardingManager:
             await self._speak(success_message)
             
             self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
-        
+
+        except OnboardingCancelled:
+            raise
         except Exception as exc:
             self._show_error(f"Error durante el entrenamiento biométrico: {exc}")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
@@ -1232,6 +1234,8 @@ class OnboardingManager:
                 timeout=12.0,
                 label="detección de dispositivos de entrada",
             )
+        except OnboardingCancelled:
+            raise
         except Exception as exc:
             self._show_error(f"No se pudieron enumerar los micrófonos: {exc}")
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
