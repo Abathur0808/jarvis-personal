@@ -152,12 +152,16 @@ def test_persisted_full_duplex_setting_rebuilds_engine_before_capture(
     assert manager._fd_engine is None
 
     config_path.write_text(
-        json.dumps({"full_duplex_engine": True}),
+        json.dumps({
+            "full_duplex_engine": True,
+            "progress_delay_ms": 8000,
+        }),
         encoding="utf-8",
     )
     manager.load_persisted_config()
 
     assert manager.config.full_duplex_engine is True
+    assert manager.config.progress_delay_ms == 1200.0
     assert isinstance(manager._fd_engine, _FakeFullDuplexEngine)
     assert audio.reference_listener == manager._fd_engine.push_far
     assert manager._aec is None
