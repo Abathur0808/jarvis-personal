@@ -845,6 +845,8 @@ def _maybe_save_profile(payload: dict[str, Any], args: argparse.Namespace) -> No
         aec3_alignment_delay_ms=align_delay,
         stream_delay_ms=stream_delay,
         separation_reliable=sep_reliable,
+        timestamp_alignment_valid=bool(lb.get("separation_reliable", False)),
+        callback_continuity_valid=bool(lb.get("separation_reliable", False)),
         schema_version=2,
     )
     store = CalibrationStore()
