@@ -541,10 +541,16 @@ class MemoryService:
         return [dict(r) for r in rows]
 
     def retrieve_for_context(
-        self, user_id: str, query: str, *, limit: int = 5
+        self, user_id: str, query: str, *, limit: int = 5,
+        allow_shared: bool = False,
     ) -> list[str]:
-        """Compatibilidad: recuerdos aprobados en formato legible."""
-        records = self.retrieve_context_records(user_id, query, limit=limit, allow_shared=False)
+        """Compatibilidad: recuerdos aprobados en formato legible.
+
+        La memoria compartida requiere opt-in explícito del llamador.
+        """
+        records = self.retrieve_context_records(
+            user_id, query, limit=limit, allow_shared=allow_shared
+        )
         return [f"{r['key']}: {r['value']}" for r in records]
 
     def retrieve_pending_for_context(
