@@ -16,22 +16,16 @@ class TestOnboardingCompletion:
     """Pruebas para la finalización del onboarding."""
     
     @pytest.mark.asyncio
-    async def test_completion_restores_voice_state(self):
-        """Verifica que el onboarding restaura el estado de voz a STANDBY."""
-        # Mock del voice manager
+    async def test_completion_defers_voice_restore_until_status_is_completed(self):
+        """La restauración se difiere al orquestador para activar biometría obligatoria."""
         mock_voice_manager = MagicMock()
         mock_voice_manager.state = MagicMock()
         mock_voice_manager.state.state = VoiceState.SPEAKING
-        mock_voice_manager.state.STANDBY = VoiceState.STANDBY
-        mock_voice_manager.state.LISTENING = VoiceState.LISTENING
-        mock_voice_manager.state.DISABLED = VoiceState.DISABLED
         mock_voice_manager.state.set = MagicMock()
         mock_voice_manager.config = MagicMock()
         mock_voice_manager.config.wake_mode = "whisper"
         mock_voice_manager.config.user_id = "test_user"
-        mock_voice_manager._wake = MagicMock()
-        
-        # Mock del state manager
+
         mock_state_manager = MagicMock()
         mock_state_manager.state = MagicMock()
         mock_state_manager.state.diagnostics = {"overall_score": 0.8}
@@ -39,29 +33,19 @@ class TestOnboardingCompletion:
         mock_state_manager.state.user_id = "test_user"
         mock_state_manager.state.user_name = "Test User"
         mock_state_manager.mark_step_completed = MagicMock()
-        
-        # Crear onboarding manager
+
         onboarding = OnboardingManager(
             voice_manager=mock_voice_manager,
             state_manager=mock_state_manager,
         )
-        
-        # Mock del método _speak para evitar TTS real
         onboarding._speak = AsyncMock()
         onboarding._show_instruction = MagicMock()
         onboarding._update_progress = MagicMock()
-        
-        # Ejecutar el paso de finalización
+
         await onboarding._run_completion_step()
-        
-        # Verificar que se llamó a _restore_voice_state
-        # (el método se llama internamente, así que verificamos el resultado)
-        assert mock_voice_manager.state.set.called
-        
-        # Verificar que el estado se estableció a STANDBY
-        calls = mock_voice_manager.state.set.call_args_list
-        standby_calls = [call for call in calls if call[0][0] == VoiceState.STANDBY]
-        assert len(standby_calls) > 0, "Voice state should be set to STANDBY"
+
+        # No debe reactivar la escucha mientras el estado siga IN_PROGRESS.
+        mock_voice_manager.state.set.assert_not_called()
     
     @pytest.mark.asyncio
     async def test_completion_clears_conversation_history(self):
