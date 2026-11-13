@@ -88,7 +88,7 @@ def test_retrieve_shared_visible_to_all(service):
     service.store_manual(
         "alice", "wifi", "Casa2024", scope="shared"
     )
-    results = service.retrieve_for_context("bob", "wifi")
+    results = service.retrieve_for_context("bob", "wifi", allow_shared=True)
     assert any("Casa2024" in r for r in results)
 
 
@@ -97,6 +97,33 @@ def test_private_not_visible_to_others(service):
     assert service.retrieve_for_context("bob", "dato_familiar") == []
     # bob ni siquiera puede ver el item en su lista
     assert all(i.key != "dato_familiar" for i in service.list_memories("bob"))
+
+def test_shared_memory_is_not_retrieved_without_explicit_permission(service):
+    service.store_manual("alice", "wifi", "dato compartido", scope="shared")
+    assert service.retrieve_for_context("bob", "wifi") == []
+    assert service.retrieve_for_context("bob", "wifi", allow_shared=True) == ["wifi: dato compartido"]
+
+
+def test_rejected_conflict_alternative_does_not_block_future_proposal(service):
+    service.process_user_message("alice", "recuerda que vivo en Santiago")
+    first = service.process_user_message("alice", "recuerda que vivo en Valparaíso")[0]
+    assert first.status == "conflict"
+    service.reject(first.id, "alice")
+    second = service.process_user_message("alice", "recuerda que vivo en Antofagasta")[0]
+    assert second.status == "conflict"
+    assert second.key == "city#alt2"
+    approved = service.approve(second.id, "alice")
+    assert approved is not None and approved.status == "approved"
+    assert service.recall_key("alice", "city") == "Antofagasta"
+
+
+def test_correct_rejects_duplicate_key_without_mutating_memory(service):
+    first = service.store_manual("alice", "city", "Santiago")
+    service.store_manual("alice", "region", "Antofagasta")
+    with pytest.raises(ValueError, match="ya existe"):
+        service.correct(first.id, "alice", key="region")
+    assert service.get_memory(first.id, "alice").key == "city"
+
 
 
 # ---------------- Gestión ----------------
