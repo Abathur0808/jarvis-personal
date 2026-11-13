@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from backend.voice.onboarding.manager import OnboardingManager
+from backend.voice.onboarding.manager import OnboardingManager, _evaluate_resistance_results
 from backend.voice import audio as audio_module
 from backend.voice.onboarding.state import (
     OnboardingStateManager,
@@ -352,3 +352,52 @@ def test_audio_manager_capture_listener_survives_primary_callback_error(monkeypa
     assert len(received) == 1
     assert received[0].shape == (512,)
     assert float(np.mean(received[0])) == pytest.approx(0.05)
+
+
+def test_resistance_scoring_accepts_expected_positive_and_negative_results():
+    results = {
+        "user_only": {"captured": True, "is_verified": True},
+        "user_with_noise": {"captured": True, "is_verified": True},
+        "different_voice": {"captured": True, "is_verified": False},
+        "jarvis_speaking": {"captured": True, "is_verified": False},
+    }
+
+    passed, passed_count, success_rate = _evaluate_resistance_results(results)
+
+    assert passed is True
+    assert passed_count == 4
+    assert success_rate == 1.0
+
+
+def test_resistance_scoring_fails_closed_when_capture_is_missing():
+    results = {
+        "user_only": {"captured": True, "is_verified": True},
+        "user_with_noise": {"captured": True, "is_verified": True},
+        "different_voice": {"captured": True, "is_verified": False},
+        "jarvis_speaking": {
+            "captured": False,
+            "is_verified": False,
+            "error": "mic timeout",
+        },
+    }
+
+    passed, passed_count, success_rate = _evaluate_resistance_results(results)
+
+    assert passed is False
+    assert passed_count == 3
+    assert success_rate == 0.75
+
+
+def test_resistance_scoring_rejects_external_voice_false_acceptance():
+    results = {
+        "user_only": {"captured": True, "is_verified": True},
+        "user_with_noise": {"captured": True, "is_verified": True},
+        "different_voice": {"captured": True, "is_verified": True},
+        "jarvis_speaking": {"captured": True, "is_verified": False},
+    }
+
+    passed, passed_count, success_rate = _evaluate_resistance_results(results)
+
+    assert passed is False
+    assert passed_count == 3
+    assert success_rate == 0.75
