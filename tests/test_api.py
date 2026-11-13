@@ -65,12 +65,39 @@ def test_api_does_not_overwrite_existing_profile(client):
 
 
 def test_shared_memory(client):
-    client.post(
+    # El test provisiona admins directamente: el endpoint público no permite
+    # que un usuario se autoasigne privilegios.
+    client.app.state.profiles.create("alice", "Alice", permissions="admin")
+    client.app.state.profiles.create("bob", "Bob", permissions="admin")
+    created = client.post(
         "/memory/alice/remember",
         json={"key": "wifi", "value": "Casa2024", "shared": True},
     )
+    assert created.status_code == 200
     resp = client.get("/memory/bob?shared=true")
+    assert resp.status_code == 200
     assert resp.json()["memories"]["wifi"] == "Casa2024"
+
+
+def test_shared_memory_requires_adult_admin_profile(client):
+    client.app.state.profiles.create("alice", "Alice", permissions="admin")
+    client.app.state.profiles.create("child", "Child", is_minor=True, permissions="restricted")
+    created = client.app.state.memory_service.store_manual(
+        "alice", "family_note", "nota del hogar", scope="shared"
+    )
+
+    assert client.get("/memory/child?shared=true").status_code == 403
+    assert client.post(
+        "/memory/child/remember",
+        json={"key": "unauthorized", "value": "no", "shared": True},
+    ).status_code == 403
+    assert client.get("/memory/child/items").json()["items"] == []
+    assert client.post(
+        f"/memory/child/memories/{created.id}/archive"
+    ).status_code == 404
+    assert client.delete(
+        f"/memory/child/memories/{created.id}"
+    ).status_code == 404
 
 
 def test_api_cannot_self_assign_admin(client):
