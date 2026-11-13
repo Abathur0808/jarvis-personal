@@ -332,6 +332,7 @@ class OnboardingManager:
         self,
         duration: float = 3.0,
         sample_rate: int = 16000,
+        allow_silence: bool = False,
     ) -> np.ndarray | None:
         """Captura desde el stream compartido de AudioManager, sin abrir otro micrófono.
 
@@ -463,7 +464,11 @@ class OnboardingManager:
             audio_array = self._resample_capture(audio_array, stream_rate, sample_rate)
 
         self._check_cancelled()
-        if not self._validate_audio_quality(audio_array, sample_rate):
+        if not self._validate_audio_quality(
+            audio_array,
+            sample_rate,
+            allow_silence=allow_silence,
+        ):
             self._show_error(
                 "La muestra llegó vacía o demasiado baja. Revisa el micrófono y vuelve a intentarlo."
             )
@@ -574,6 +579,8 @@ class OnboardingManager:
         self,
         audio: np.ndarray,
         sample_rate: int,
+        *,
+        allow_silence: bool = False,
     ) -> bool:
         """Valida la calidad del audio capturado.
         
@@ -600,7 +607,7 @@ class OnboardingManager:
 
         peak = float(np.max(np.abs(signal)))
         rms = float(np.sqrt(np.mean(np.square(signal), dtype=np.float64)))
-        if rms < 0.002 or peak < 0.005:
+        if not allow_silence and (rms < 0.002 or peak < 0.005):
             return False
 
         # Evitar muestras saturadas: un pequeño número de picos no invalida
@@ -1147,7 +1154,11 @@ class OnboardingManager:
             return
         
         # Capturar audio ambiental (silencio)
-        ambient_audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        ambient_audio = await self._capture_audio_sample(
+            duration=5.0,
+            sample_rate=16000,
+            allow_silence=True,
+        )
         
         if ambient_audio is None:
             self._show_error("No pude capturar el audio ambiental")
