@@ -272,6 +272,12 @@ class MemoryService:
         is_minor: bool = False,
     ) -> MemoryItem:
         """Almacena un recuerdo creado manualmente por el usuario (approved)."""
+        key = key.strip()
+        value = value.strip()
+        if scope not in (PRIVATE_SCOPE, SHARED_SCOPE):
+            raise ValueError("scope debe ser private o shared")
+        if not key or len(key) > 200 or not value or len(value) > 2000:
+            raise ValueError("clave o valor vacío/supera el límite permitido")
         cand = MemoryCandidate(
             key=key,
             value=value,
