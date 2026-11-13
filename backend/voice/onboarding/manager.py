@@ -272,7 +272,21 @@ class OnboardingManager:
 
         loop = asyncio.get_running_loop()
         stop_future = loop.run_in_executor(None, voice.stop)
-        await self._await_operation(stop_future, timeout=8.0, label="pausa del motor de voz")
+        try:
+            await self._await_operation(
+                stop_future,
+                timeout=8.0,
+                label="pausa del motor de voz",
+            )
+        except OnboardingCancelled:
+            # El worker de stop() no se puede matar con seguridad. Esperar a
+            # que cierre realmente y dejar marcado que habrá que reactivarlo.
+            try:
+                await asyncio.wait_for(asyncio.shield(stop_future), timeout=8.0)
+                self._voice_paused_for_onboarding = True
+            except Exception as exc:  # noqa: BLE001
+                self._show_error(f"La pausa del motor de voz quedó incompleta: {exc}")
+            raise
         self._voice_paused_for_onboarding = True
 
         # Reabrir el mismo AudioManager con un callback neutro y conservarlo
@@ -289,9 +303,14 @@ class OnboardingManager:
                     label="inicio del micrófono para onboarding",
                 )
                 self._onboarding_capture_stream_started = True
-            except Exception:
-                # Mantener el flag: el finally del flujo debe reabrir el motor
-                # normal aunque haya fallado el stream temporal del onboarding.
+            except OnboardingCancelled:
+                # Si start() ya entró en PortAudio, terminar de resolverlo
+                # antes de que finally intente limpiar/restaurar el runtime.
+                try:
+                    await asyncio.wait_for(asyncio.shield(start_future), timeout=8.0)
+                    self._onboarding_capture_stream_started = True
+                except Exception as exc:  # noqa: BLE001
+                    self._show_error(f"No se pudo completar el inicio del micrófono: {exc}")
                 raise
 
     async def _restart_onboarding_capture_stream(self) -> None:
