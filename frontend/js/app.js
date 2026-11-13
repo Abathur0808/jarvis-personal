@@ -1619,7 +1619,10 @@
           }).join(" · ");
         const expected = ["user_only", "user_with_noise", "different_voice", "jarvis_speaking"];
         const complete = expected.every((name) => Object.prototype.hasOwnProperty.call(value, name));
-        const pass = complete &&
+        const allCaptured = complete && expected.every(
+          (name) => value[name].captured === true
+        );
+        const pass = allCaptured &&
           value.user_only.is_verified && value.user_with_noise.is_verified &&
           !value.different_voice.is_verified && !value.jarvis_speaking.is_verified;
         status = pass ? "PASS" : "FAIL";
