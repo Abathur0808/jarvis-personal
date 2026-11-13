@@ -1303,3 +1303,45 @@ body {
     max-height: 38vh;
   }
 }
+
+/* Indicadores reales del stream de micrófono durante el onboarding. */
+.holo-audio-indicator { flex-wrap: wrap; }
+.holo-capture-meters {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 5px;
+  width: min(100%, 300px);
+  max-width: 300px;
+}
+.holo-capture-track {
+  width: 100%;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgba(0, 229, 255, .12);
+  box-shadow: inset 0 0 0 1px rgba(0, 229, 255, .14);
+}
+.holo-capture-progress, .holo-capture-level {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  transition: width .08s linear;
+}
+.holo-capture-progress {
+  background: linear-gradient(90deg, var(--holo-blue), var(--holo-cyan));
+  box-shadow: 0 0 8px var(--holo-cyan);
+}
+.holo-capture-level {
+  background: linear-gradient(90deg, #19a77b, var(--state-listening));
+  box-shadow: 0 0 8px var(--state-listening);
+}
+.holo-capture-hints {
+  display: flex;
+  justify-content: space-between;
+  color: var(--holo-ice);
+  opacity: .68;
+  font: 8px var(--font-mono);
+  letter-spacing: 1px;
+}
+
