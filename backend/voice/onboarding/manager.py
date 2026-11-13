@@ -528,6 +528,7 @@ class OnboardingManager:
         duration: float = 3.0,
         sample_rate: int = 16000,
         allow_silence: bool = False,
+        speech_aware: bool = False,
     ) -> np.ndarray | None:
         """Captura desde el stream compartido de AudioManager, sin abrir otro micrófono.
 
@@ -555,6 +556,12 @@ class OnboardingManager:
         chunks: list[np.ndarray] = []
         collected = 0
         target_samples = max(1, int(round(duration * sample_rate)))
+        capture_elapsed = 0
+        speech_started = False
+        speech_samples = 0
+        last_speech_at = 0.0
+        pre_roll: list[np.ndarray] = []
+        pre_roll_samples = 0
         loop = asyncio.get_running_loop()
 
         try:
@@ -651,7 +658,8 @@ class OnboardingManager:
                     raise
 
             def _on_capture_block(block: np.ndarray, _timestamp: float, _status: Any) -> None:
-                nonlocal collected
+                nonlocal collected, capture_elapsed, speech_started
+                nonlocal speech_samples, last_speech_at, pre_roll_samples
                 if done.is_set() or self._cancel_event.is_set():
                     done.set()
                     return
@@ -659,6 +667,53 @@ class OnboardingManager:
                 if signal.size == 0:
                     return
                 with collect_lock:
+                    if speech_aware:
+                        capture_elapsed += signal.size
+                        now = time.monotonic()
+                        block_rms = float(
+                            np.sqrt(np.mean(np.square(signal), dtype=np.float64))
+                        )
+                        is_speech = block_rms >= 0.0025
+
+                        if not speech_started:
+                            # Mantener pre-roll para no cortar la consonante
+                            # inicial cuando recién se supera el umbral.
+                            pre_roll.append(signal.copy())
+                            pre_roll_samples += signal.size
+                            max_pre_roll = int(0.35 * sample_rate)
+                            while pre_roll and pre_roll_samples > max_pre_roll:
+                                removed = pre_roll.pop(0)
+                                pre_roll_samples -= removed.size
+                            if is_speech:
+                                speech_started = True
+                                chunks.extend(pre_roll)
+                                collected = sum(part.size for part in pre_roll)
+                                speech_samples = signal.size
+                                last_speech_at = now
+                                pre_roll.clear()
+                                pre_roll_samples = 0
+                        else:
+                            remaining = target_samples - collected
+                            if remaining > 0:
+                                accepted = signal[:remaining].copy()
+                                chunks.append(accepted)
+                                collected += accepted.size
+                                if is_speech:
+                                    speech_samples += accepted.size
+                                    last_speech_at = now
+                                elif (
+                                    speech_samples >= int(0.35 * sample_rate)
+                                    and last_speech_at
+                                    and now - last_speech_at >= 0.65
+                                ):
+                                    done.set()
+
+                        self._capture_progress = min(1.0, capture_elapsed / target_samples)
+                        self._capture_level = min(1.0, block_rms * 20.0)
+                        if capture_elapsed >= target_samples:
+                            done.set()
+                        return
+
                     remaining = target_samples - collected
                     if remaining <= 0:
                         done.set()
@@ -698,6 +753,12 @@ class OnboardingManager:
                     np.concatenate(chunks).astype(np.float32, copy=False)
                     if chunks else np.zeros(0, dtype=np.float32)
                 )
+            if speech_aware and not speech_started:
+                self._show_error(
+                    "No detecté voz durante la captura. Habla después de que aparezca "
+                    "«ESCUCHANDO» y vuelve a intentarlo."
+                )
+                return None
         except OnboardingCancelled:
             raise
         except Exception as exc:
@@ -971,7 +1032,7 @@ class OnboardingManager:
         accepted = False
         for attempt in range(2):
             self._show_instruction("🎙️ ESCUCHANDO: di «sí» o «adelante» para continuar.")
-            audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
+            audio = await self._capture_audio_sample(duration=6.0, sample_rate=16000, speech_aware=True)
             self._show_instruction("Procesando tu confirmación...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             normalized = " ".join(
@@ -1012,7 +1073,7 @@ class OnboardingManager:
         transcribed_text = ""
         for attempt in range(2):
             self._show_instruction("🎙️ ESCUCHANDO: di tu nombre ahora.")
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+            audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
             self._show_instruction("Procesando tu voz...")
             if audio is not None:
                 transcribed_text = await self._transcribe_audio(audio, sample_rate=16000)
@@ -1238,8 +1299,9 @@ class OnboardingManager:
                     f"🎙️ ESCUCHANDO: repite la frase {i + 1} de {len(phrases)}."
                 )
                 audio = await self._capture_audio_sample(
-                    duration=3.5,
+                    duration=8.0,
                     sample_rate=sample_rate,
+                    speech_aware=True,
                 )
                 self._show_instruction(
                     f"Procesando audio y verificando la frase {i + 1}/{len(phrases)}..."
@@ -1524,7 +1586,7 @@ class OnboardingManager:
         await self._speak(test_message)
         
         self._show_instruction("🎙️ ESCUCHANDO: habla durante 3 segundos para probar el micrófono.")
-        test_audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
+        test_audio = await self._capture_audio_sample(duration=6.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando nivel y calidad de la captura del micrófono...")
 
         if test_audio is None:
@@ -1627,7 +1689,7 @@ class OnboardingManager:
         await self._speak(voice_message)
         
         self._show_instruction("🎙️ ESCUCHANDO: habla normalmente durante 5 segundos para medir tu señal de voz.")
-        voice_audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        voice_audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando la señal de voz y calculando la relación señal/ruido...")
 
         if voice_audio is None:
@@ -1757,7 +1819,7 @@ class OnboardingManager:
             await self._speak("Cuando estés listo, di la frase que aparece en pantalla.")
             await asyncio.sleep(0.6)  # Dejar extinguir la cola acústica del TTS.
             self._show_instruction(f"🎙️ ESCUCHANDO: di «{phrase}» ahora.")
-            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
             self._show_instruction(f"Procesando detección {i + 1}/{len(wake_word_phrases)}...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             detected = bool(transcript and detector.check(transcript))
@@ -1782,7 +1844,7 @@ class OnboardingManager:
         await self._speak("Ahora di una frase normal sin decir mi nombre.")
         await asyncio.sleep(0.6)
         self._show_instruction("🎙️ ESCUCHANDO: di una frase normal sin mencionar JARVIS.")
-        negative_audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+        negative_audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando control de falsos positivos...")
         negative_transcript = (
             await self._transcribe_audio(negative_audio, sample_rate=16000)
