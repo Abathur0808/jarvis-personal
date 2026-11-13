@@ -272,22 +272,23 @@ class OnboardingManager:
 
         loop = asyncio.get_running_loop()
         stop_future = loop.run_in_executor(None, voice.stop)
+        # Desde aquí el runtime puede quedar pausado incluso si PortAudio
+        # supera el timeout. El finally intentará restaurarlo igualmente.
+        self._voice_paused_for_onboarding = True
         try:
             await self._await_operation(
                 stop_future,
                 timeout=8.0,
                 label="pausa del motor de voz",
             )
-        except OnboardingCancelled:
-            # El worker de stop() no se puede matar con seguridad. Esperar a
-            # que cierre realmente y dejar marcado que habrá que reactivarlo.
+        except (OnboardingCancelled, asyncio.TimeoutError):
+            # El worker del executor no se puede matar: drenar antes de que
+            # finally intente abrir un nuevo stream/worker.
             try:
                 await asyncio.wait_for(asyncio.shield(stop_future), timeout=8.0)
-                self._voice_paused_for_onboarding = True
             except Exception as exc:  # noqa: BLE001
                 self._show_error(f"La pausa del motor de voz quedó incompleta: {exc}")
             raise
-        self._voice_paused_for_onboarding = True
 
         # Reabrir el mismo AudioManager con un callback neutro y conservarlo
         # durante todos los pasos. Cada muestra se recoge mediante listener,
@@ -303,7 +304,7 @@ class OnboardingManager:
                     label="inicio del micrófono para onboarding",
                 )
                 self._onboarding_capture_stream_started = True
-            except OnboardingCancelled:
+            except (OnboardingCancelled, asyncio.TimeoutError):
                 # Si start() ya entró en PortAudio, terminar de resolverlo
                 # antes de que finally intente limpiar/restaurar el runtime.
                 try:
@@ -487,7 +488,7 @@ class OnboardingManager:
                         label="inicio del stream de captura",
                     )
                     started_here = True
-                except OnboardingCancelled:
+                except (OnboardingCancelled, asyncio.TimeoutError):
                     try:
                         await asyncio.wait_for(asyncio.shield(start_future), timeout=8.0)
                         started_here = True
