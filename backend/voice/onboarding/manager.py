@@ -191,20 +191,32 @@ class OnboardingManager:
                 if getattr(self._audio_manager, "input_device", None) != device:
                     self._audio_manager.set_devices(input_device=device)
 
-            # sounddevice.rec / wait son bloqueantes: ejecutarlos fuera del event loop
-            # para que el backend siga atendiendo estado, cancelación y UI.
-            num_samples = int(sample_rate * duration)
+            # El AM310 trabaja nativamente a 48 kHz. Capturar a su frecuencia
+            # física evita pedirle a PortAudio un modo 16 kHz que el dispositivo
+            # puede no exponer; después remuestreamos al formato del pipeline.
+            device_info = sd.query_devices(device)
+            native_rate = int(float(device_info.get("default_samplerate") or sample_rate))
+            channels = max(1, min(2, int(device_info.get("max_input_channels") or 1)))
+            num_samples = int(native_rate * duration)
 
             def _record() -> np.ndarray:
                 audio_data = sd.rec(
                     num_samples,
-                    samplerate=sample_rate,
-                    channels=1,
+                    samplerate=native_rate,
+                    channels=channels,
                     dtype="float32",
                     device=device,
                 )
                 sd.wait()
-                return np.asarray(audio_data, dtype=np.float32).reshape(-1)
+                captured = np.asarray(audio_data, dtype=np.float32)
+                if captured.ndim > 1:
+                    # Elegir el canal con mejor energía evita cancelar canales
+                    # desfasados al promediar una entrada estéreo.
+                    channel_rms = np.sqrt(np.mean(np.square(captured), axis=0))
+                    captured = captured[:, int(np.argmax(channel_rms))]
+                else:
+                    captured = captured.reshape(-1)
+                return self._resample_capture(captured, native_rate, sample_rate)
 
             loop = asyncio.get_running_loop()
             audio_array = await loop.run_in_executor(None, _record)
@@ -301,6 +313,23 @@ class OnboardingManager:
             None,
         )
         return selected or input_devices[0]
+
+    @staticmethod
+    def _resample_capture(
+        audio: np.ndarray,
+        source_rate: int,
+        target_rate: int,
+    ) -> np.ndarray:
+        """Remuestrea una captura nativa al formato mono de procesamiento."""
+        signal = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if source_rate == target_rate:
+            return signal
+        from backend.voice.resampler import Resampler
+
+        resampler = Resampler(src_sr=source_rate, dst_sr=target_rate)
+        chunks = [resampler.process(signal), resampler.flush()]
+        non_empty = [chunk for chunk in chunks if chunk.size]
+        return np.concatenate(non_empty) if non_empty else np.zeros(0, dtype=np.float32)
 
     def _validate_audio_quality(
         self,
