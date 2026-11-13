@@ -88,6 +88,11 @@ class AudioManager:
         # _device_lock (nunca al revés) para evitar deadlocks.
         self._device_lock = threading.Lock()
         self._callback: Callable[[np.ndarray, float, Any], None] | None = None
+        # Suscriptores temporales de captura (onboarding/diagnóstico). Reciben
+        # los mismos bloques mono a sample_rate del stream compartido; evitan
+        # abrir un segundo InputStream sobre el mismo micrófono USB.
+        self._capture_listeners: set[Callable[[np.ndarray, float, Any], None]] = set()
+        self._capture_listener_lock = threading.Lock()
         # E6-M1 barge-in: referencia de reproducción para AEC.
         # Búfer circular con el audio EXACTO que sale por el altavoz,
         # escrito desde el callback de salida (alineación real, no
@@ -274,6 +279,40 @@ class AudioManager:
                 self.capture_sample_rate = None
                 raise AudioError(f"no se pudo abrir el micrófono: {exc}") from exc
 
+    @property
+    def is_capturing(self) -> bool:
+        """Indica si el stream principal de entrada está abierto y activo."""
+        stream = self._stream
+        try:
+            return bool(stream is not None and stream.active)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def add_capture_listener(
+        self, listener: Callable[[np.ndarray, float, Any], None]
+    ) -> None:
+        """Añade un observador sin reemplazar el callback principal de voz."""
+        with self._capture_listener_lock:
+            self._capture_listeners.add(listener)
+
+    def remove_capture_listener(
+        self, listener: Callable[[np.ndarray, float, Any], None]
+    ) -> None:
+        """Retira un observador temporal de captura."""
+        with self._capture_listener_lock:
+            self._capture_listeners.discard(listener)
+
+    def _notify_capture_listeners(
+        self, block: np.ndarray, timestamp: float, status: Any
+    ) -> None:
+        with self._capture_listener_lock:
+            listeners = tuple(self._capture_listeners)
+        for listener in listeners:
+            try:
+                listener(block, timestamp, status)
+            except Exception:  # noqa: BLE001 - un observador no debe romper el audio
+                continue
+
     def restart_capture(self) -> None:
         """Reinicia el stream de entrada con el dispositivo actual
         (cambio de micrófono en caliente). No hace nada si no hay captura."""
@@ -344,10 +383,14 @@ class AudioManager:
                     blocks = self._capture_resampler.process(block_native)
                     # Entregar cada bloque al consumidor.
                     for block in blocks:
-                        cb(block, time.monotonic(), status)
+                        timestamp = time.monotonic()
+                        cb(block, timestamp, status)
+                        self._notify_capture_listeners(block, timestamp, status)
                 else:
                     # Sin remuestreo: entregar bloque directo.
-                    cb(block_native, time.monotonic(), status)
+                    timestamp = time.monotonic()
+                    cb(block_native, timestamp, status)
+                    self._notify_capture_listeners(block_native, timestamp, status)
             except Exception:  # noqa: BLE001 - un callback no mata el stream
                 pass
 
