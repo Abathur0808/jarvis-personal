@@ -12,6 +12,7 @@ from backend.brain.segmenter import semantic_fragments, semantic_fragments_sync
 from backend.voice.full_duplex import InterruptionConfig, InterruptionController
 from backend.voice.manager import VoiceConfig, VoiceManager, _concat_audio_parts
 from backend.voice.phrase_cache import PhraseCache
+from backend.voice.stt.vocabulary import build_command_prompt
 
 
 def test_default_full_duplex_interrupts_low_gain_human_voice():
@@ -224,3 +225,24 @@ def test_barge_in_callback_can_cancel_full_duplex_without_deadlock(monkeypatch):
     assert interruptions, "el controlador no confirmó la voz humana"
     assert engine._speaking is False
     assert not engine.generations.is_current(generation)
+
+
+def test_command_vocabulary_prompt_is_scoped_and_deduplicated():
+    prompt = build_command_prompt(
+        "Transcripción en español.",
+        extra_terms=("JARVIS", "Mi Proyecto"),
+    )
+    assert prompt.startswith("Transcripción en español.")
+    assert "Fish Audio" in prompt
+    assert "WebRTC" in prompt
+    assert "Mi Proyecto" in prompt
+    assert prompt.count("JARVIS") == 1
+
+
+def test_command_vocabulary_does_not_replace_wake_word_prompt():
+    from backend.voice.stt.whisper import FasterWhisperSTT
+
+    stt = FasterWhisperSTT(model_size="small")
+    assert stt.initial_prompt == (
+        "Transcripción en español. El asistente se llama JARVIS."
+    )
