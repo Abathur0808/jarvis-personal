@@ -16,6 +16,7 @@ from backend.voice.onboarding.state import (
 )
 from backend.voice.state import VoiceState, VoiceStateManager
 from backend.voice.speaker.verification import SpeakerVerifier
+from backend.voice.speaker.profiles import SpeakerProfileManager
 
 
 class FakeInputDevice:
@@ -490,6 +491,90 @@ def test_speaker_verifier_prepare_loads_model_without_extracting_embedding(monke
     verifier.prepare()
 
     assert loaded == [True]
+
+
+
+
+def test_speaker_registration_default_accepts_normalized_microphone_audio(tmp_path, monkeypatch):
+    verifier = SpeakerVerifier.__new__(SpeakerVerifier)
+    verifier._embeddings = {}
+    verifier._model_cache_dir = tmp_path
+    verifier._lock = threading.RLock()
+    monkeypatch.setattr(
+        verifier,
+        "extract_embedding",
+        lambda _audio, sample_rate=16000: np.array([1.0, 0.0], dtype=np.float32),
+    )
+
+    sample = np.full(16000, 0.02, dtype=np.float32)
+    registered = verifier.register_speaker("speaker_test", [sample])
+
+    assert registered.sample_count == 1
+    stored = __import__("json").loads(
+        (tmp_path / "embeddings.json").read_text(encoding="utf-8")
+    )
+    assert stored["speaker_test"]["sample_count"] == 1
+
+
+def test_speaker_registration_rejects_clipped_or_invalid_audio(tmp_path, monkeypatch):
+    verifier = SpeakerVerifier.__new__(SpeakerVerifier)
+    verifier._embeddings = {}
+    verifier._model_cache_dir = tmp_path
+    verifier._lock = threading.RLock()
+    monkeypatch.setattr(
+        verifier,
+        "extract_embedding",
+        lambda *_args, **_kwargs: np.array([1.0, 0.0], dtype=np.float32),
+    )
+
+    with pytest.raises(ValueError, match="No valid audio samples"):
+        verifier.register_speaker(
+            "speaker_test",
+            [np.ones(16000, dtype=np.float32)],
+        )
+    with pytest.raises(ValueError, match="sample_rate"):
+        verifier.register_speaker(
+            "speaker_test",
+            [np.full(16000, 0.02, dtype=np.float32)],
+            sample_rate=0,
+        )
+
+
+def test_corrupt_biometric_embedding_file_is_not_silently_treated_as_empty(tmp_path):
+    path = tmp_path / "embeddings.json"
+    original = "{invalid biometric json"
+    path.write_text(original, encoding="utf-8")
+    verifier = SpeakerVerifier.__new__(SpeakerVerifier)
+    verifier._model_cache_dir = tmp_path
+    verifier._embeddings = {}
+
+    with pytest.raises(RuntimeError, match="archivo original se conserva"):
+        verifier._load_embeddings()
+
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_speaker_profile_file_uses_atomic_json_and_round_trips(tmp_path):
+    manager = SpeakerProfileManager(tmp_path)
+    manager.create_profile("speaker_1", "Diego", is_primary=True)
+
+    restored = SpeakerProfileManager(tmp_path)
+    profile = restored.get_profile("speaker_1")
+
+    assert profile is not None
+    assert profile.name == "Diego"
+    assert profile.is_primary is True
+
+
+def test_corrupt_speaker_profile_file_is_not_silently_treated_as_empty(tmp_path):
+    path = tmp_path / "profiles.json"
+    original = "{invalid profile json"
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="archivo original se conserva"):
+        SpeakerProfileManager(tmp_path)
+
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_biometric_retry_model_warmup_happens_before_phrase_capture():
