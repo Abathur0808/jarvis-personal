@@ -1053,6 +1053,7 @@ class OnboardingManager:
             return
         
         # Registrar hablante
+        self._show_instruction("Procesando las muestras y registrando tu perfil biométrico...")
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
             loop = asyncio.get_running_loop()
@@ -1226,8 +1227,10 @@ class OnboardingManager:
         self._show_instruction(test_message)
         await self._speak(test_message)
         
+        self._show_instruction("🎙️ ESCUCHANDO: habla durante 3 segundos para probar el micrófono.")
         test_audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
-        
+        self._show_instruction("Procesando nivel y calidad de la captura del micrófono...")
+
         if test_audio is None:
             self._show_error("No pude probar el micrófono. Por favor, verifica que esté conectado.")
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
@@ -1292,12 +1295,14 @@ class OnboardingManager:
             return
         
         # Capturar audio ambiental (silencio)
+        self._show_instruction("🎙️ ESCUCHANDO: permanece en silencio durante 5 segundos para medir el ruido ambiental.")
         ambient_audio = await self._capture_audio_sample(
             duration=5.0,
             sample_rate=16000,
             allow_silence=True,
         )
-        
+        self._show_instruction("Procesando la medición de ruido ambiental...")
+
         if ambient_audio is None:
             self._show_error("No pude capturar el audio ambiental")
             self._state_manager.mark_step_failed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
@@ -1325,8 +1330,10 @@ class OnboardingManager:
         self._show_instruction(voice_message)
         await self._speak(voice_message)
         
+        self._show_instruction("🎙️ ESCUCHANDO: habla normalmente durante 5 segundos para medir tu señal de voz.")
         voice_audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        
+        self._show_instruction("Procesando la señal de voz y calculando la relación señal/ruido...")
+
         if voice_audio is None:
             self._show_error("No pude capturar tu voz para la calibración")
             self._state_manager.mark_step_failed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
@@ -1788,7 +1795,16 @@ class OnboardingManager:
             resistance = test_results["resistance_tests"]
             if resistance:
                 # Calcular confianza promedio de las pruebas exitosas
-                confidences = [r.get("confidence", 0) for r in resistance.values() if r.get("is_verified", False)]
+                # La confianza primaria se calcula solo con las dos pruebas
+                # donde se espera reconocer al usuario; una voz externa o el
+                # eco no deben inflar la puntuación biométrica.
+                confidences = [
+                    resistance[name].get("confidence", 0)
+                    for name in ("user_only", "user_with_noise")
+                    if name in resistance
+                    and resistance[name].get("captured", False)
+                    and resistance[name].get("is_verified", False)
+                ]
                 if confidences:
                     speaker_confidence = sum(confidences) / len(confidences)
                     if speaker_confidence > 0.7:
