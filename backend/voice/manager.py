@@ -220,6 +220,20 @@ async def _run_ws_recovery(
     return recovered
 
 
+def _concat_audio_parts(parts: list[np.ndarray]) -> np.ndarray:
+    """Concatena todos los chunks retirados de la cola FIFO sin perder audio.
+
+    Los consumidores TTS usan colas de tamaño 1 para controlar backpressure.
+    Una vez que se extraen varios chunks, no deben reinsertarse uno a uno
+    porque la cola no puede alojarlos todos.
+    """
+    if not parts:
+        return np.zeros(0, dtype=np.float32)
+    if len(parts) == 1:
+        return parts[0]
+    return np.concatenate(parts)
+
+
 class VoiceManager:
     def __init__(
         self,
@@ -3042,7 +3056,7 @@ class VoiceManager:
                 # maxsize=1: intentar reinsertar varios fragmentos cortos
                 # descartaba silenciosamente todos salvo el primero.
                 if len(parts) > 1:
-                    audio = np.concatenate(parts)
+                    audio = _concat_audio_parts(parts)
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event(
@@ -3406,7 +3420,7 @@ class VoiceManager:
                 # los chunks cortos se concatenan; nunca se reinsertan varios
                 # elementos en una cola que no puede almacenarlos.
                 if len(parts) > 1:
-                    audio = np.concatenate(parts)
+                    audio = _concat_audio_parts(parts)
                 
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
