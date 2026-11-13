@@ -165,7 +165,19 @@ class TestDiagnostics:
                 "rms": 0.02,
             },
             "wake_word_setup": {
+                "status": "PASS",
                 "detection_rate": 0.8,
+                "successful_detections": 4,
+                "total_attempts": 4,
+                "false_positive": false,
+                "tests_passed": true,
+                "attempts": [
+                    {"expected": true, "detected": true},
+                    {"expected": true, "detected": true},
+                    {"expected": true, "detected": true},
+                    {"expected": true, "detected": true},
+                    {"expected": false, "detected": false},
+                ],
             },
             "environmental_calibration": {
                 "ambient_noise": {"level": "low"},
