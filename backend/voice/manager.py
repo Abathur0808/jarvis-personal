@@ -1065,11 +1065,7 @@ class VoiceManager:
             wait_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
         try:
-            # La frase de progreso debe ceder inmediatamente al audio real.
-            # AudioManager consulta esta guardia también durante playback.
-            self._audio.play(
-                audio, sample_rate=sr, cancel_check=should_abort
-            )
+            self._audio.play(audio, sample_rate=sr)
         except Exception as exc:  # noqa: BLE001
             self._cycle_event("progress_failed", error=str(exc)[:120])
 
@@ -1115,7 +1111,11 @@ class VoiceManager:
             wait_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
         try:
-            self._audio.play(audio, sample_rate=sr)
+            # La frase de progreso debe ceder inmediatamente al audio real.
+            # AudioManager consulta esta guardia también durante playback.
+            self._audio.play(
+                audio, sample_rate=sr, cancel_check=should_abort
+            )
         except Exception as exc:  # noqa: BLE001
             self._cycle_event("progress_failed", error=str(exc)[:120])
 
