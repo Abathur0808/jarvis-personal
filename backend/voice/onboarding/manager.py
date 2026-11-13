@@ -732,7 +732,13 @@ class OnboardingManager:
         # Si el dispositivo resuelto difiere del activo, sincronizar también
         # VoiceManager para que config, captura y onboarding no diverjan.
         current_index = getattr(self._audio_manager, "input_device", None)
-        if current_index != device_index:
+        voice_config = getattr(self._voice_manager, "config", None)
+        configured_stable_id = getattr(voice_config, "input_device_id", None)
+        needs_sync = (
+            current_index != device_index
+            or (stable_id is not None and configured_stable_id != stable_id)
+        )
+        if needs_sync:
             updater = getattr(self._voice_manager, "update_config", None)
             if callable(updater) and stable_id:
                 updater(
