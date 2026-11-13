@@ -454,7 +454,9 @@ class OnboardingManager:
             self._show_instruction("🎙️ ESCUCHANDO: di «sí» o «adelante» para continuar.")
             audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
-            normalized = " ".join(transcript.lower().replace("¡", "").replace("!", "").replace(".", "").split())
+            normalized = " ".join(
+                "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in transcript.lower()).split()
+            )
             accepted = any(
                 token in normalized.split()
                 for token in ("si", "sí", "adelante", "listo", "vamos", "comencemos")
