@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,8 +74,8 @@ class OnboardingManager:
         self._capture_device_index: int | None = None
         self._current_instruction = ""
         self._current_error: str | None = None
-        self._cancel_event = __import__("threading").Event()
-        self._active_capture_wakeup: __import__("threading").Event | None = None
+        self._cancel_event = threading.Event()
+        self._active_capture_wakeup: threading.Event | None = None
     
     def _check_cancelled(self) -> None:
         if self._cancel_event.is_set():
@@ -174,9 +175,34 @@ class OnboardingManager:
             self._instruction_callback(instruction)
     
     def _show_error(self, error: str) -> None:
-        """Muestra un error al usuario."""
+        """Conserva el último error para que el polling lo muestre en pantalla."""
+        self._current_error = str(error)
         if self._error_callback:
             self._error_callback(error)
+
+    def cancel_onboarding(self) -> bool:
+        """Solicita cancelación real y libera una captura que esté esperando."""
+        if not self._is_running:
+            return False
+        self._cancel_event.set()
+        wakeup = self._active_capture_wakeup
+        if wakeup is not None:
+            wakeup.set()
+        # Interrumpir únicamente el TTS de JARVIS que esté activo; no cerrar
+        # el stream de micrófono persistente del VoiceManager.
+        try:
+            if self._voice_manager is not None:
+                cancel_speech = getattr(self._voice_manager, "_speak_cancel", None)
+                if cancel_speech is not None:
+                    cancel_speech.set()
+                audio = getattr(self._voice_manager, "_audio", None)
+                if audio is not None and callable(getattr(audio, "stop_playback", None)):
+                    audio.stop_playback()
+        except Exception as exc:  # noqa: BLE001
+            self._show_error(f"No se pudo detener completamente el audio: {exc}")
+        self._show_instruction("Configuración cancelada. Puedes continuar o reintentar cuando estés listo.")
+        self._state_manager.pause_onboarding()
+        return True
     
     async def _capture_audio_sample(
         self,
@@ -204,8 +230,8 @@ class OnboardingManager:
 
         started_here = False
         listener = None
-        done = __import__("threading").Event()
-        collect_lock = __import__("threading").Lock()
+        done = threading.Event()
+        collect_lock = threading.Lock()
         chunks: list[np.ndarray] = []
         collected = 0
         target_samples = max(1, int(round(duration * sample_rate)))
@@ -459,6 +485,8 @@ class OnboardingManager:
             )
         
         self._is_running = True
+        self._cancel_event.clear()
+        self._current_error = None
         self._state_manager.start_onboarding()
         
         try:
@@ -476,7 +504,9 @@ class OnboardingManager:
                 (OnboardingStep.COMPLETION, self._run_completion_step),
             ]
             for step, runner in steps:
+                self._check_cancelled()
                 await runner()
+                self._check_cancelled()
                 state = self._state_manager.state
                 if step in state.failed_steps or step not in state.completed_steps:
                     self._state_manager.fail_onboarding()
@@ -495,6 +525,14 @@ class OnboardingManager:
                 data={"state": self._state_manager.state.to_dict()},
             )
         
+        except OnboardingCancelled:
+            self._state_manager.pause_onboarding()
+            return OnboardingResult(
+                success=False,
+                message="Configuración cancelada",
+                error="cancelled",
+                data={"state": self._state_manager.state.to_dict()},
+            )
         except Exception as exc:
             self._state_manager.fail_onboarding()
             self._show_error(f"Onboarding failed: {exc}")
@@ -502,6 +540,7 @@ class OnboardingManager:
                 success=False,
                 message="Onboarding failed",
                 error=str(exc),
+                data={"state": self._state_manager.state.to_dict()},
             )
         
         finally:
@@ -1700,6 +1739,9 @@ class OnboardingManager:
             )
         
         self._is_running = True
+        self._cancel_event.clear()
+        self._current_error = None
+        self._state_manager.begin_step(step)
         
         try:
             if step == OnboardingStep.WELCOME:
@@ -1741,11 +1783,23 @@ class OnboardingManager:
                 data={"state": state.to_dict()},
             )
         
+        except OnboardingCancelled:
+            self._state_manager.pause_onboarding()
+            return OnboardingResult(
+                success=False,
+                message=f"Step {step.value} cancelled",
+                error="cancelled",
+                data={"state": self._state_manager.state.to_dict()},
+            )
         except Exception as exc:
+            self._state_manager.mark_step_failed(step)
+            self._state_manager.fail_onboarding()
+            self._show_error(f"El paso {step.value} falló: {exc}")
             return OnboardingResult(
                 success=False,
                 message=f"Step {step.value} failed",
                 error=str(exc),
+                data={"state": self._state_manager.state.to_dict()},
             )
         
         finally:
@@ -1763,6 +1817,8 @@ class OnboardingManager:
             "failed_steps": [s.value for s in state.failed_steps],
             "user_name": state.user_name,
             "instruction": self._current_instruction,
+            "error": self._current_error,
+            "is_running": self._is_running,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
         }
