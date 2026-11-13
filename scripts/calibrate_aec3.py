@@ -374,8 +374,8 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
     # Bloques escalados a la SR nativa (mantener ~32 ms / ~64 ms).
     block_in = max(64, int(512 * in_sr / SR))
     block_out = max(128, int(1024 * out_sr / SR))
-    telem_in = TemporalTelemetry()
-    telem_out = TemporalTelemetry()
+    telem_in_repeats: list[dict[str, Any]] = []
+    telem_out_repeats: list[dict[str, Any]] = []
     # MARK 7.10.3-B: usar parámetros de producción (32 samples, 1ms residual)
     # en lugar de valores más laxos (16 samples, 5ms). La calibración debe
     # validar la misma sincronización que se usará en producción.
@@ -386,38 +386,42 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
 
     for rep in range(args.repeats):
         captured = {"chunks": []}
-        played_ref = {"chunks": []}
         state = {"pos": 0}
+        first_input_adc_time: float | None = None
+        first_output_dac_time: float | None = None
+        telem_in = TemporalTelemetry()
+        telem_out = TemporalTelemetry()
 
         def _in_cb(indata, frames, time_info, status):  # noqa: ANN001
-            telem_in.record_callback(
-                time.monotonic(), frames=frames, time_info=time_info,
-                status=status)
-            # MARK 7.9: time_info es CFFI _CDataBase con atributos
-            # camelCase, NO un dict. Usar extract_pa_timestamps.
+            nonlocal first_input_adc_time
+            now = time.monotonic()
+            telem_in.record_callback(now, frames=frames, time_info=time_info, status=status)
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
-                clock.observe(ct, time.monotonic())
+                clock.observe(ct, now)
+            adc = pa.get("input_buffer_adc")
+            if first_input_adc_time is None and adc is not None and adc > 0:
+                first_input_adc_time = float(adc)
             captured["chunks"].append(indata[:, 0].copy())
 
         def _out_cb(outdata, frames, time_info, status):  # noqa: ANN001
-            telem_out.record_callback(
-                time.monotonic(), frames=frames, time_info=time_info,
-                status=status)
-            # MARK 7.9: time_info es CFFI _CDataBase con atributos
-            # camelCase, NO un dict. Usar extract_pa_timestamps.
+            nonlocal first_output_dac_time
+            now = time.monotonic()
+            telem_out.record_callback(now, frames=frames, time_info=time_info, status=status)
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
-                clock.observe(ct, time.monotonic())
+                clock.observe(ct, now)
+            dac = pa.get("output_buffer_dac")
+            if first_output_dac_time is None and dac is not None and dac > 0:
+                first_output_dac_time = float(dac)
             start = state["pos"]
             chunk = signal_out[start:start + frames]
             if chunk.size < frames:
                 chunk = np.pad(chunk, (0, frames - chunk.size))
             outdata[:, 0] = chunk
             state["pos"] = start + frames
-            played_ref["chunks"].append(chunk.copy())
 
         in_stream = sd.InputStream(
             samplerate=in_sr, blocksize=block_in, device=in_dev, channels=1,
@@ -451,31 +455,56 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
 
+        in_snap = telem_in.snapshot(expected_period_s=block_in / in_sr)
+        out_snap = telem_out.snapshot(expected_period_s=block_out / out_sr)
+        telem_in_repeats.append(in_snap)
+        telem_out_repeats.append(out_snap)
         cap_native = (
             np.concatenate(captured["chunks"])
             if captured["chunks"] else np.zeros(0, dtype=np.float32)
         )
-        # MARK 7.7: remuestrear captura nativa -> SR de procesamiento.
         cap = resample_anti_alias(cap_native, in_sr, SR)
-        # Referencia ya remuestreada a SR (signal_ref).
-        ref = signal_ref
-        # estimate_delay_multi a SR de procesamiento.
-        res = estimate_delay_multi(ref, [cap], SR, max_lag_s=args.max_lag)
+        res = estimate_delay_multi(signal_ref, [cap], SR, max_lag_s=args.max_lag)
+        raw_delay_ms = res.get("delay_ms")
+        timing_aligned = (
+            first_input_adc_time is not None
+            and first_output_dac_time is not None
+            and raw_delay_ms is not None
+        )
+        origin_offset_ms = (
+            (first_input_adc_time - first_output_dac_time) * 1000.0
+            if timing_aligned else None
+        )
+        corrected_delay_ms = (
+            _correct_delay_for_stream_origins(raw_delay_ms, first_input_adc_time, first_output_dac_time)
+            if timing_aligned else None
+        )
+        repeat_ambiguous = bool(res.get("ambiguous")) or not timing_aligned
+        in_continuous = _telemetry_is_continuous(in_snap, block_in / in_sr)
+        out_continuous = _telemetry_is_continuous(out_snap, block_out / out_sr)
         per_repeat.append({
             "repeat": rep,
-            "delay_samples": res.get("delay_samples"),
-            "delay_ms": res.get("delay_ms"),
+            "delay_samples_raw": res.get("delay_samples"),
+            "delay_ms_raw": raw_delay_ms,
+            "delay_ms": corrected_delay_ms,
             "confidence": res.get("confidence"),
-            "ambiguous": res.get("ambiguous"),
-            "n_ambiguous": res.get("n_ambiguous", 0),
+            "ambiguous": repeat_ambiguous,
+            "xcorr_ambiguous": bool(res.get("ambiguous")),
+            "timing_aligned": timing_aligned,
+            "input_first_adc_time_pa": first_input_adc_time,
+            "output_first_dac_time_pa": first_output_dac_time,
+            "stream_origin_offset_ms": origin_offset_ms,
+            "delay_ms_corrected": corrected_delay_ms,
+            "input_continuous": in_continuous,
+            "output_continuous": out_continuous,
             "cap_samples_native": int(cap_native.size),
             "cap_samples_proc": int(cap.size),
             "in_sr": in_sr,
             "out_sr": out_sr,
         })
-        print(f"  rep {rep}: delay={res.get('delay_ms', 0):.2f} ms "
-              f"conf={res.get('confidence', 0):.2f} "
-              f"amb={res.get('ambiguous')}")
+        shown = f"{corrected_delay_ms:.2f} ms" if corrected_delay_ms is not None else "sin timestamps ADC/DAC"
+        print(f"  rep {rep}: delay={shown} raw={raw_delay_ms} ms "
+              f"conf={res.get('confidence', 0):.2f} amb={repeat_ambiguous}")
         if _output_changed["flag"]:
             print("  !! El dispositivo de salida predeterminado de Windows "
                   "cambió durante la medición. Abortando de forma segura.")
