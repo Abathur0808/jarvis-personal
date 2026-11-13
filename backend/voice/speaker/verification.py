@@ -104,6 +104,15 @@ class SpeakerVerifier:
             return torch.device("cpu")
         return torch.device(device)
     
+    def prepare(self) -> None:
+        """Carga y prepara ECAPA-TDNN antes de iniciar una captura biométrica.
+
+        La descarga/carga inicial puede tardar; debe ejecutarse en un worker
+        y mostrarse como una etapa explícita del onboarding, no después de
+        capturar la última frase.
+        """
+        self._load_model()
+
     def _load_model(self) -> None:
         """Carga el modelo ECAPA-TDNN de SpeechBrain."""
         if self._model is not None:
