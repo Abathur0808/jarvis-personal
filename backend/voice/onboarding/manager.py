@@ -1269,6 +1269,22 @@ class OnboardingManager:
             
             self._state_manager.set_primary_speaker(speaker_id)
             self._state_manager.add_registered_speaker(speaker_id)
+            # Vincular el identificador biométrico al perfil personal de
+            # SQLite; el JSON de onboarding queda como estado de flujo, no
+            # como única fuente de la relación usuario ↔ hablante.
+            if self._profile_store is not None:
+                update_voice_prefs = getattr(
+                    self._profile_store, "update_voice_prefs", None
+                )
+                if callable(update_voice_prefs):
+                    update_voice_prefs(
+                        self._state_manager.state.user_id,
+                        {
+                            "primary_speaker_id": speaker_id,
+                            "speaker_enrolled": True,
+                            "speaker_enrolled_at": time.time(),
+                        },
+                    )
             
             success_message = (
                 f"¡Excelente trabajo! He aprendido a reconocer tu voz con "
