@@ -937,6 +937,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/voice/status")
     async def voice_status() -> dict[str, Any]:
+        _init_onboarding_components()
         voice = app.state.voice
         if voice is None:
             return {"available": False, "state": "disabled"}
