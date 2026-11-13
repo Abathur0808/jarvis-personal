@@ -512,6 +512,7 @@ async def test_speech_aware_capture_rejects_silence_without_waiting_for_full_phr
 
 def test_speaker_verifier_prepare_loads_model_without_extracting_embedding(monkeypatch):
     verifier = SpeakerVerifier.__new__(SpeakerVerifier)
+    verifier._lock = threading.RLock()
     loaded = []
     monkeypatch.setattr(verifier, "_load_model", lambda: loaded.append(True))
 
