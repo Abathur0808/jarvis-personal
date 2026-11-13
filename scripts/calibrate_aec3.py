@@ -379,7 +379,10 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
     # MARK 7.10.3-B: usar parámetros de producción (32 samples, 1ms residual)
     # en lugar de valores más laxos (16 samples, 5ms). La calibración debe
     # validar la misma sincronización que se usará en producción.
-    clock = ClockMapper(min_samples=32, max_residual_s=0.001)
+    # Cada HostAPI puede tener su propio reloj PortAudio: mapear entrada y
+    # salida por separado hacia time.monotonic antes de comparar timestamps.
+    clock_in = ClockMapper(min_samples=32, max_residual_s=0.001)
+    clock_out = ClockMapper(min_samples=32, max_residual_s=0.001)
 
     per_repeat: list[dict[str, Any]] = []
     t_start_all = time.monotonic()
@@ -399,7 +402,7 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
-                clock.observe(ct, now)
+                clock_in.observe(ct, now)
             adc = pa.get("input_buffer_adc")
             if first_input_adc_time is None and adc is not None and adc > 0:
                 first_input_adc_time = float(adc)
@@ -412,7 +415,7 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             pa = extract_pa_timestamps(time_info)
             ct = pa.get("current_time")
             if ct is not None:
-                clock.observe(ct, now)
+                clock_out.observe(ct, now)
             dac = pa.get("output_buffer_dac")
             if first_output_dac_time is None and dac is not None and dac > 0:
                 first_output_dac_time = float(dac)
@@ -466,17 +469,26 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         cap = resample_anti_alias(cap_native, in_sr, SR)
         res = estimate_delay_multi(signal_ref, [cap], SR, max_lag_s=args.max_lag)
         raw_delay_ms = res.get("delay_ms")
+        input_adc_monotonic = (
+            clock_in.pa_to_monotonic(first_input_adc_time)
+            if first_input_adc_time is not None else None
+        )
+        output_dac_monotonic = (
+            clock_out.pa_to_monotonic(first_output_dac_time)
+            if first_output_dac_time is not None else None
+        )
         timing_aligned = (
-            first_input_adc_time is not None
-            and first_output_dac_time is not None
+            input_adc_monotonic is not None
+            and output_dac_monotonic is not None
             and raw_delay_ms is not None
         )
         origin_offset_ms = (
-            (first_input_adc_time - first_output_dac_time) * 1000.0
+            (input_adc_monotonic - output_dac_monotonic) * 1000.0
             if timing_aligned else None
         )
         corrected_delay_ms = (
-            _correct_delay_for_stream_origins(raw_delay_ms, first_input_adc_time, first_output_dac_time)
+            _correct_delay_for_stream_origins(
+                raw_delay_ms, input_adc_monotonic, output_dac_monotonic)
             if timing_aligned else None
         )
         repeat_ambiguous = bool(res.get("ambiguous")) or not timing_aligned
@@ -493,6 +505,10 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
             "timing_aligned": timing_aligned,
             "input_first_adc_time_pa": first_input_adc_time,
             "output_first_dac_time_pa": first_output_dac_time,
+            "input_first_adc_time_monotonic": input_adc_monotonic,
+            "output_first_dac_time_monotonic": output_dac_monotonic,
+            "input_clock_mapper": clock_in.stats(),
+            "output_clock_mapper": clock_out.stats(),
             "stream_origin_offset_ms": origin_offset_ms,
             "delay_ms_corrected": corrected_delay_ms,
             "input_continuous": in_continuous,
@@ -527,7 +543,7 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
         "continuity_ok": all(_telemetry_is_continuous(x, block_out / out_sr) for x in telem_out_repeats),
     }
     latency_breakdown = _estimate_latency_breakdown(
-        clock, per_repeat, agg, telem_in_snap, telem_out_snap)
+        clock_in, clock_out, per_repeat, agg, telem_in_snap, telem_out_snap)
 
     # MARK 7.5: identidad de la combinación mic+salida para el perfil.
     from backend.voice.calibration_store import combination_id
@@ -573,9 +589,9 @@ def _run_measurement(args: argparse.Namespace) -> dict[str, Any]:
     return payload
 
 
-def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
-                                agg: dict, telem_in: dict,
-                                telem_out: dict) -> dict[str, Any]:
+def _estimate_latency_breakdown(clock_in: ClockMapper, clock_out: ClockMapper,
+                                per_repeat: list[dict], agg: dict,
+                                telem_in: dict, telem_out: dict) -> dict[str, Any]:
     """Separa latencias: total observado, alineación AEC3 y stream delay.
 
     MARK 7.9.3: tres conceptos distintos:
@@ -595,9 +611,10 @@ def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
     muestras, residual bajo y continuidad temporal verificada. Esto valida
     la sincronización de relojes, NO la medición de stream_delay_ms.
     """
-    stats = clock.stats()
+    stats_in = clock_in.stats()
+    stats_out = clock_out.stats()
     breakdown: dict[str, Any] = {
-        "clock_mapper": stats,
+        "clock_mapper": {"input": stats_in, "output": stats_out},
         "separation_reliable": False,
         "reason": "",
     }
@@ -619,35 +636,26 @@ def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
     # valor interno por defecto.
     breakdown["stream_delay_ms"] = None
 
-    if not stats.get("ready"):
+    if not stats_in.get("ready") or not stats_out.get("ready"):
         breakdown["reason"] = (
-            "ClockMapper no listo (muestras/residual insuficientes); "
-            "no se puede separar salida/acústica/entrada de forma fiable. "
-            "stream_delay_ms queda desconocido (None)."
+            "ClockMapper de entrada o salida no listo; no se pueden alinear "
+            "los timestamps ADC/DAC. stream_delay_ms queda desconocido (None)."
         )
         return breakdown
 
-    # ClockMapper está listo: verificar criterios adicionales para
-    # separation_reliable.
-    samples = stats.get("samples", 0)
-    min_samples = stats.get("min_samples", 32)
-    residual_rms = stats.get("residual_rms_s")
-    residual_max = stats.get("residual_max_s")
-    max_residual = stats.get("max_residual_s", 0.005)
-
-    # Criterios verificables para separation_reliable:
-    # 1. Muestras suficientes (>= min_samples)
-    # 2. Residual RMS bajo el umbral
-    # 3. Residual máximo no excesivo (no hay outliers temporales)
-    # 4. Deriva pequeña (relojes estables)
-    reliable = (
+    samples = min(stats_in.get("samples", 0), stats_out.get("samples", 0))
+    min_samples = max(stats_in.get("min_samples", 32), stats_out.get("min_samples", 32))
+    residual_rms = max(stats_in.get("residual_rms_s") or 0.0, stats_out.get("residual_rms_s") or 0.0)
+    residual_max = max(stats_in.get("residual_max_s") or 0.0, stats_out.get("residual_max_s") or 0.0)
+    max_residual = min(stats_in.get("max_residual_s", 0.001), stats_out.get("max_residual_s", 0.001))
+    clocks_reliable = (
         samples >= min_samples
-        and residual_rms is not None
         and residual_rms <= max_residual
-        and residual_max is not None
-        and residual_max <= max_residual * 3  # margen para outliers
-        and stats.get("drift_ppm") is not None
-        and abs(stats.get("drift_ppm", 0)) < 1000  # < 1000 ppm
+        and residual_max <= max_residual * 3
+        and stats_in.get("drift_ppm") is not None
+        and stats_out.get("drift_ppm") is not None
+        and abs(stats_in.get("drift_ppm", 0)) < 1000
+        and abs(stats_out.get("drift_ppm", 0)) < 1000
     )
 
     timing_ok = all(
@@ -656,7 +664,7 @@ def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
         for r in per_repeat
     ) and bool(per_repeat)
     telemetry_ok = bool(telem_in.get("continuity_ok")) and bool(telem_out.get("continuity_ok"))
-    reliable = reliable and timing_ok and telemetry_ok
+    reliable = clocks_reliable and timing_ok and telemetry_ok
     if reliable:
         breakdown["separation_reliable"] = True
         breakdown["reason"] = (
@@ -669,7 +677,8 @@ def _estimate_latency_breakdown(clock: ClockMapper, per_repeat: list[dict],
             "repeticiones no ambiguas y callbacks continuos. "
             f"timing_ok={timing_ok}, telemetry_ok={telemetry_ok}, "
             f"samples={samples}/{min_samples}, residual_rms={residual_rms}, "
-            f"residual_max={residual_max}, drift_ppm={stats.get('drift_ppm')}. "
+            f"residual_max={residual_max}, input_drift_ppm={stats_in.get('drift_ppm')}, "
+            f"output_drift_ppm={stats_out.get('drift_ppm')}. "
             "stream_delay_ms queda desconocido (None)."
         )
 
