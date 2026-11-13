@@ -1624,22 +1624,54 @@ class OnboardingManager:
             self._speak("Prueba de eco acústico. JARVIS está hablando ahora.")
         )
         try:
-            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
-            if audio is None:
+            # Esperar reproducción real, no un retardo fijo que puede vencer
+            # antes del primer chunk de Fish Audio.
+            is_playing = getattr(self._audio_manager, "is_playing", None)
+            playback_started = False
+            playback_deadline = time.monotonic() + 5.0
+            while time.monotonic() < playback_deadline:
+                self._check_cancelled()
+                if callable(is_playing) and is_playing():
+                    playback_started = True
+                    break
+                if speak_task.done():
+                    break
+                await asyncio.sleep(0.05)
+
+            if not playback_started:
+                await speak_task
                 resistance_results["jarvis_speaking"] = {
                     "is_verified": False,
                     "confidence": 0.0,
                     "speaker_id": None,
                     "captured": False,
-                    "error": self._current_error or "No se pudo capturar audio",
+                    "error": "No se confirmó reproducción activa para probar el eco",
                 }
             else:
-                resistance_results["jarvis_speaking"] = await _verify_primary(
-                    audio,
-                    "jarvis_speaking",
+                self._show_instruction(
+                    "🎙️ ESCUCHANDO: capturando el audio de JARVIS mientras se reproduce."
                 )
+                audio = await self._capture_audio_sample(
+                    duration=3.5,
+                    sample_rate=16000,
+                    allow_silence=True,
+                )
+                if audio is None:
+                    resistance_results["jarvis_speaking"] = {
+                        "is_verified": False,
+                        "confidence": 0.0,
+                        "speaker_id": None,
+                        "captured": False,
+                        "error": self._current_error or "No se pudo capturar audio",
+                    }
+                else:
+                    resistance_results["jarvis_speaking"] = await _verify_primary(
+                        audio,
+                        "jarvis_speaking",
+                    )
         finally:
-            await speak_task
+            if not speak_task.done():
+                await speak_task
 
         # Analizar resultados
         verified_count = sum(
