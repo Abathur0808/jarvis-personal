@@ -180,3 +180,39 @@ async def test_onboarding_pauses_normal_voice_worker_and_restores_it(tmp_path):
     assert voice.state.state is VoiceState.STANDBY
     assert audio.is_capturing is True
     assert manager._voice_paused_for_onboarding is False
+
+def test_full_retry_clears_old_identity_and_test_results_but_keeps_devices(tmp_path):
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    state.set_user_info("Diego", "user_old")
+    state.set_devices(input_device="4", output_device="7")
+    state.set_primary_speaker("speaker_old")
+    state.add_registered_speaker("speaker_old")
+    state.set_test_result("microphone_test", {"rms": 0.05})
+    state.set_diagnostics({"overall_score": 0.9})
+    state.mark_step_completed(OnboardingStep.IDENTITY)
+    state.fail_onboarding()
+
+    state.start_onboarding()
+
+    assert state.state.user_name is None
+    assert state.state.user_id is None
+    assert state.state.primary_speaker_id is None
+    assert state.state.registered_speakers == []
+    assert state.state.test_results == {}
+    assert state.state.diagnostics == {}
+    assert state.state.completed_steps == set()
+    assert state.state.selected_input_device == "4"
+    assert state.state.selected_output_device == "7"
+
+
+def test_step_progress_updates_global_progress_and_retry_resets_step(tmp_path):
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    state.begin_step(OnboardingStep.WELCOME)
+    state.update_step_progress(50)
+    assert 0 < state.state.progress_percent < 100
+
+    state.mark_step_completed(OnboardingStep.WELCOME)
+    state.begin_step(OnboardingStep.WELCOME)
+    assert OnboardingStep.WELCOME not in state.state.completed_steps
+    state.update_step_progress(25)
+    assert state.state.progress_percent < (1 / len(OnboardingStep)) * 100
