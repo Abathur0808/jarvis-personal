@@ -408,8 +408,14 @@
         try {
           await post("/voice/config", { user_id: state.memUser });
         } catch {
-          // Si la voz no está disponible, el perfil sigue siendo válido
-          // para chat y memoria; el backend no tiene runtime de voz que sincronizar.
+          // Distinguir voz deshabilitada (no hay runtime que sincronizar)
+          // de un error real al guardar la identidad activa.
+          try {
+            await api("/voice/config");
+            state.memUser = previous;
+            sel.value = previous;
+            return;
+          } catch { /* voz deshabilitada: mantener perfil de chat/memoria */ }
         }
         loadMemories();
         connectAgentStream();
