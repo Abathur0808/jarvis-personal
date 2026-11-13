@@ -103,6 +103,7 @@ class OnboardingManager:
         # locks impiden que un timeout/reintento solape inferencias en GPU.
         self._stt_execution_lock = threading.Lock()
         self._speaker_execution_lock = threading.Lock()
+        self._active_tts_future: asyncio.Future | None = None
         self._active_stt_future: asyncio.Future | None = None
         self._active_speaker_future: asyncio.Future | None = None
         self._active_capture_wakeup: threading.Event | None = None
@@ -142,10 +143,19 @@ class OnboardingManager:
         if not self._voice_manager or not hasattr(self._voice_manager, "speak_text"):
             return
 
+        if self._active_tts_future is not None:
+            if not self._active_tts_future.done():
+                self._show_error(
+                    "La reproducción anterior sigue activa; no iniciaré otro audio en paralelo."
+                )
+                raise TimeoutError("onboarding_tts_still_running")
+            self._active_tts_future = None
+
         voice_state = getattr(self._voice_manager, "state", None)
         previous_state = getattr(voice_state, "state", None)
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(None, self._voice_manager.speak_text, text)
+        self._active_tts_future = future
         try:
             await self._await_operation(future, timeout=35.0, label="TTS")
             self._current_error = None
@@ -175,12 +185,10 @@ class OnboardingManager:
             # speak_text() cambia el estado global a SPEAKING y luego a idle.
             # Durante el onboarding el worker conversacional está pausado;
             # conservar el estado previo evita mostrar una escucha ficticia.
-            if (
-                previous_state is not None
-                and voice_state is not None
-                and future.done()
-            ):
-                voice_state.set(previous_state)
+            if future.done():
+                self._active_tts_future = None
+                if previous_state is not None and voice_state is not None:
+                    voice_state.set(previous_state)
         self._check_cancelled()
 
     async def _transcribe_audio(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
