@@ -425,6 +425,20 @@ class OnboardingManager:
             finally:
                 self._onboarding_capture_stream_started = False
 
+        voice = self._voice_manager
+        if voice is not None:
+            configure_verification = getattr(
+                voice, "configure_speaker_verification", None
+            )
+            if callable(configure_verification):
+                configure_verification(
+                    self._speaker_verifier,
+                    self._speaker_profile_manager,
+                    required=(
+                        self._state_manager.state.status == OnboardingStatus.COMPLETED
+                    ),
+                )
+
         if not self._voice_paused_for_onboarding:
             # Si JARVIS estaba desactivado antes de empezar, el TTS de las
             # instrucciones no debe dejarlo accidentalmente en STANDBY.
@@ -435,7 +449,6 @@ class OnboardingManager:
             self._voice_initial_state = None
             return
 
-        voice = self._voice_manager
         try:
             if voice is not None and self._voice_was_active:
                 user_id = self._state_manager.state.user_id
@@ -1209,11 +1222,20 @@ class OnboardingManager:
             
             # Crear perfil
             if self._speaker_profile_manager:
-                self._speaker_profile_manager.create_profile(
-                    speaker_id=speaker_id,
-                    name=self._state_manager.state.user_name or "Usuario",
-                    is_primary=True,
-                )
+                existing_profile = self._speaker_profile_manager.get_profile(speaker_id)
+                if existing_profile is None:
+                    self._speaker_profile_manager.create_profile(
+                        speaker_id=speaker_id,
+                        name=self._state_manager.state.user_name or "Usuario",
+                        is_primary=True,
+                    )
+                else:
+                    self._speaker_profile_manager.update_profile(
+                        speaker_id,
+                        name=self._state_manager.state.user_name or "Usuario",
+                        is_primary=True,
+                        is_authorized=True,
+                    )
             
             self._state_manager.set_primary_speaker(speaker_id)
             self._state_manager.add_registered_speaker(speaker_id)
