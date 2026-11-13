@@ -370,3 +370,37 @@ class TestBatching:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+class TestOnboardingFirstResponseCapture:
+    @pytest.mark.asyncio
+    async def test_welcome_requires_real_spoken_confirmation(self, tmp_path):
+        state = OnboardingStateManager(state_file=tmp_path / "onboarding.json")
+        onboarding = OnboardingManager(state_manager=state)
+        onboarding._speak = AsyncMock()
+        onboarding._capture_audio_sample = AsyncMock(return_value=object())
+        onboarding._transcribe_audio = AsyncMock(return_value="Sí, adelante")
+
+        await onboarding._run_welcome_step()
+
+        assert OnboardingStep.WELCOME in state.state.completed_steps
+        onboarding._capture_audio_sample.assert_awaited_once()
+        assert onboarding.get_status()["instruction"] == "Procesando tu confirmación..."
+
+    @pytest.mark.asyncio
+    async def test_identity_uses_first_name_capture_without_extra_wait(self, tmp_path):
+        state = OnboardingStateManager(state_file=tmp_path / "onboarding.json")
+        onboarding = OnboardingManager(state_manager=state)
+        onboarding._speak = AsyncMock()
+        onboarding._capture_audio_sample = AsyncMock(return_value=object())
+        onboarding._transcribe_audio = AsyncMock(return_value="Me llamo Diego")
+        onboarding._wait_for_user_response = AsyncMock(
+            side_effect=AssertionError("identity must not wait for a second response event")
+        )
+
+        await onboarding._run_identity_step()
+
+        assert state.state.user_name == "Diego"
+        assert OnboardingStep.IDENTITY in state.state.completed_steps
+        onboarding._capture_audio_sample.assert_awaited_once()
+        onboarding._wait_for_user_response.assert_not_awaited()
+
