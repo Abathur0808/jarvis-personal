@@ -1586,6 +1586,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if app.state.voice is not None:
                         app.state.voice.update_config(user_id=onboarding_user_id)
 
+                # Migrar el vínculo biométrico de instalaciones previas:
+                # validar que el perfil externo exista y esté autorizado antes
+                # de copiar su ID al perfil personal de SQLite.
+                if onboarding_user_id:
+                    profile = app.state.profiles.get(onboarding_user_id)
+                    speaker_id = onboarding_state.primary_speaker_id or f"speaker_{onboarding_user_id}"
+                    speaker_profile = app.state.speaker_profile_manager.get_profile(speaker_id)
+                    if (
+                        profile is not None
+                        and speaker_profile is not None
+                        and speaker_profile.is_primary
+                        and speaker_profile.is_authorized
+                        and profile.voice_prefs.get("primary_speaker_id") != speaker_id
+                    ):
+                        app.state.profiles.update_voice_prefs(
+                            onboarding_user_id,
+                            {
+                                "primary_speaker_id": speaker_id,
+                                "speaker_enrolled": True,
+                            },
+                        )
+
                 # Al iniciar con onboarding ya completado, restaurar también
                 # la barrera biométrica del runtime de voz.
                 if app.state.voice is not None:
