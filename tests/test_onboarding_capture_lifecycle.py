@@ -454,3 +454,19 @@ async def test_cancel_during_capture_removes_listener_and_closes_temporary_strea
     assert manager._capture_active is False
     assert not audio.listeners
     assert audio.is_capturing is False
+
+
+def test_biometric_and_microphone_steps_propagate_explicit_cancellation():
+    manager = (
+        Path(__file__).resolve().parents[1]
+        / "backend/voice/onboarding/manager.py"
+    ).read_text(encoding="utf-8")
+
+    biometric_start = manager.index("async def _run_biometric_training_step")
+    microphone_start = manager.index("async def _run_microphone_setup_step", biometric_start)
+    biometric = manager[biometric_start:microphone_start]
+    microphone_end = manager.index("async def _run_environmental_calibration_step", microphone_start)
+    microphone = manager[microphone_start:microphone_end]
+
+    assert "except OnboardingCancelled:" in biometric
+    assert "except OnboardingCancelled:" in microphone
