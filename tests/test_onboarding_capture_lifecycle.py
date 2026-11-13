@@ -200,6 +200,32 @@ async def test_onboarding_pauses_normal_voice_worker_and_restores_it(tmp_path):
     assert audio.is_capturing is True
     assert manager._voice_paused_for_onboarding is False
 
+
+
+def test_onboarding_state_round_trips_identity_through_atomic_persistence(tmp_path):
+    state_file = tmp_path / "onboarding_state.json"
+    manager = OnboardingStateManager(state_file=state_file)
+    manager.state.user_name = "Diego"
+    manager.state.user_id = "user_123"
+    manager._save_state()
+
+    restored = OnboardingStateManager(state_file=state_file)
+
+    assert restored.state.user_name == "Diego"
+    assert restored.state.user_id == "user_123"
+
+
+def test_corrupt_onboarding_state_is_not_silently_reset(tmp_path):
+    state_file = tmp_path / "onboarding_state.json"
+    original = "{invalid onboarding state"
+    state_file.write_text(original, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="archivo original se conserva"):
+        OnboardingStateManager(state_file=state_file)
+
+    assert state_file.read_text(encoding="utf-8") == original
+
+
 def test_full_retry_preserves_identity_but_clears_partial_biometrics_and_results(tmp_path):
     state = OnboardingStateManager(state_file=tmp_path / "state.json")
     state.set_user_info("Diego", "user_old")
