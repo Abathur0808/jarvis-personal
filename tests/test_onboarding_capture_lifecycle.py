@@ -547,3 +547,34 @@ async def test_recovered_onboarding_stream_stays_open_until_runtime_restore(tmp_
     assert audio.stopped == 0
     assert audio.is_capturing is True
     assert manager._onboarding_capture_stream_started is True
+
+
+@pytest.mark.asyncio
+async def test_completion_restores_speaker_verification_as_required(tmp_path):
+    class VerificationVoice:
+        def __init__(self):
+            self.config = SimpleNamespace(user_id="alice", wake_mode="whisper")
+            self.state = VoiceStateManager(VoiceState.DISABLED)
+            self.required = None
+
+        def configure_speaker_verification(self, verifier, profiles, *, required):
+            self.required = required
+
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    voice = VerificationVoice()
+    manager = OnboardingManager(
+        voice_manager=voice,
+        state_manager=state,
+        speaker_verifier=object(),
+        speaker_profile_manager=object(),
+    )
+
+    async def complete_step():
+        state.mark_step_completed(OnboardingStep.COMPLETION)
+
+    manager._run_completion_step = complete_step
+    result = await manager.run_single_step(OnboardingStep.COMPLETION)
+
+    assert result.success is True
+    assert state.state.status is OnboardingStatus.COMPLETED
+    assert voice.required is True
