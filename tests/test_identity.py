@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from backend.agent.executor import AgentManager, AgentLimits
-from backend.brain.context import DEFAULT_SYSTEM_PROMPT, build_messages
+from backend.brain.context import ASSISTANT_NAME, DEFAULT_SYSTEM_PROMPT, build_messages
 from backend.brain.tools import ToolRegistry
 
 
@@ -15,18 +15,22 @@ def _run(coro):
 
 # ---------- Prompt central ----------
 
-def test_prompt_defines_jarvis_identity():
-    assert "Tu nombre es JARVIS" in DEFAULT_SYSTEM_PROMPT
+def test_prompt_defines_yarbis_identity():
+    assert ASSISTANT_NAME == "Yarbis"
+    assert "Yarbis" in DEFAULT_SYSTEM_PROMPT
+    assert "nunca lo pronuncies «Jarvis» con jota" in DEFAULT_SYSTEM_PROMPT
+    assert "Tu nombre es Yarbis" in DEFAULT_SYSTEM_PROMPT
     assert "nunca el tuyo" in DEFAULT_SYSTEM_PROMPT
-    assert "Me llamo JARVIS" in DEFAULT_SYSTEM_PROMPT
+    assert "Me llamo Yarbis" in DEFAULT_SYSTEM_PROMPT
 
 
 def test_prompt_person_rule():
     # Segunda persona para el usuario, primera para JARVIS
     assert "Te llamas <nombre>" in DEFAULT_SYSTEM_PROMPT
     assert "nunca 'Me llamas <nombre>'" in DEFAULT_SYSTEM_PROMPT
-    assert "'Me llamo JARVIS'" in DEFAULT_SYSTEM_PROMPT
+    assert "'Me llamo Yarbis'" in DEFAULT_SYSTEM_PROMPT
     assert "primera y segunda persona" in DEFAULT_SYSTEM_PROMPT
+    assert "el nombre del proyecto es JARVIS" in DEFAULT_SYSTEM_PROMPT
     # Diego no está hardcodeado: la regla es dinámica
     assert "Diego" not in DEFAULT_SYSTEM_PROMPT
 
@@ -54,7 +58,7 @@ def test_build_messages_dynamic_user_name():
         [{"role": "user", "content": "hola"}], user_name="Diego"
     )
     assert "el usuario es Diego" in system
-    assert "Tú eres JARVIS" in system
+    assert "Tú eres Yarbis" in system
     assert "Nunca atribuyas el nombre del usuario al asistente" in system
 
 
@@ -98,7 +102,7 @@ def test_agent_chat_reply_uses_central_prompt():
 
     _run(main())
     assert captured["system"].startswith(DEFAULT_SYSTEM_PROMPT[:80])
-    assert "Tu nombre es JARVIS" in captured["system"]
+    assert "Tu nombre es Yarbis" in captured["system"]
 
 
 # ---------- Aislamiento (regresión) ----------
@@ -111,3 +115,9 @@ def test_other_user_cannot_see_diego_memories(tmp_path):
     svc.store_manual("default", "name", "Diego")
     items = svc.retrieve_for_context("otro", "nombre Diego", limit=5)
     assert not any("Diego" in i for i in items)
+
+
+def test_yarbis_wake_name_is_treated_as_activation_only():
+    from backend.memory.conversation import _is_degenerate_input
+
+    assert _is_degenerate_input("Yarbis.")
