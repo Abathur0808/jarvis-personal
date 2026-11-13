@@ -90,7 +90,7 @@ class MemoryRepository:
     ) -> list[dict[str, str]]:
         # Se piden filas extra para compensar las exclusiones del contexto.
         fetch = limit + len(EXCLUDED_MESSAGE_IDS) + 20
-        if thread_id:
+        if thread_id is not None:
             rows = self._db.query(
                 """SELECT id, role, text, provider FROM messages
                    WHERE user_id=? AND thread_id=?
@@ -98,9 +98,12 @@ class MemoryRepository:
                 (user_id, thread_id, fetch),
             )
         else:
+            # Sin thread_id significa chat sin hilo explícito; no mezclar
+            # sesiones de voz ni otros hilos del mismo perfil.
             rows = self._db.query(
                 """SELECT id, role, text, provider FROM messages
-                   WHERE user_id=? ORDER BY id DESC LIMIT ?""",
+                   WHERE user_id=? AND thread_id IS NULL
+                   ORDER BY id DESC LIMIT ?""",
                 (user_id, fetch),
             )
         # Exclusión centralizada: los mensajes de prueba no llegan al
