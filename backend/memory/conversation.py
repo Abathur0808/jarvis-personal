@@ -201,11 +201,8 @@ class ConversationManager:
             messages, system=system
         )
 
-        # 4. Persistir la respuesta
-        # E6-M1: si hay candidatos pending/conflict, proponer UNO por voz.
-        proposal = self._maybe_voice_proposal(user_id, stored_items)
-        if proposal:
-            reply = reply.rstrip() + " " + proposal
+        # 4. Persistir la respuesta. Las propuestas de memoria nunca se
+        # añaden espontáneamente a una respuesta conversacional.
         self._memory.add_message(
             user_id,
             "assistant",
@@ -357,14 +354,8 @@ class ConversationManager:
         stats["llm_total_ms"] = round((time.perf_counter() - t_llm) * 1000, 1)
         yield _mark("llm_done")
 
-        # E6-M1: propuesta de voz (un recuerdo pending/conflict) -> se
-        # emite como fragmento adicional para que el TTS la pronuncie.
-        proposal = self._maybe_voice_proposal(user_id, stored_items)
-        if proposal:
-            reply = reply.rstrip() + " " + proposal
-            yield {"type": "fragment", "text": " " + proposal}
-
-        # 4. Persistir la respuesta completa
+        # 4. Persistir la respuesta completa. Las propuestas de memoria
+        # quedan en la interfaz de gestión; no interrumpen la conversación.
         self._memory.add_message(
             user_id,
             "assistant",
@@ -441,9 +432,8 @@ class ConversationManager:
         """Recuerdos relevantes, aislados por categoría:
 
         - Recuerdos estructurados APROBADOS (hechos confirmados).
-        - Recuerdos PENDIENTES (etiquetados, nunca como hechos).
-        - Fragmentos históricos de conversaciones (etiquetados como
-          contexto no verificado, no como recuerdos).
+        - Los recuerdos pendientes quedan fuera del contexto conversacional.
+        - El historial antiguo solo se consulta ante una petición explícita.
         - kv_store legado + preferencias (datos del usuario).
 
         Optimización conversacional: kv_store y preferencias ya NO se
@@ -454,16 +444,17 @@ class ConversationManager:
         memories: list[str] = []
         explicit_memory_query = _is_memory_query(query)
         query_tokens = _content_tokens(query)
-        # Fragmentos históricos FTS: contexto conversacional NO verificado.
-        # Limitados a 3 y etiquetados; el historial reciente ya está en
-        # `history`, así que solo aportan mensajes antiguos pertinentes.
-        try:
-            fragments = self._memory.search_messages(user_id, query, limit=3)
-            memories.extend(
-                f"{self._HISTORY_LABEL} {f}" for f in fragments
-            )
-        except Exception:  # noqa: BLE001 - FTS puede fallar con queries raros
-            pass
+        # El historial antiguo no se mezcla automáticamente con una charla
+        # normal. Solo se consulta FTS cuando el usuario pide recordar o
+        # revisar explícitamente conversaciones anteriores.
+        if explicit_memory_query:
+            try:
+                fragments = self._memory.search_messages(user_id, query, limit=10)
+                memories.extend(
+                    f"{self._HISTORY_LABEL} {f}" for f in fragments
+                )
+            except Exception:  # noqa: BLE001 - FTS puede fallar con queries raros
+                pass
         # kv_store legado: SOLO entradas relevantes para la consulta
         # (antes se inyectaban hasta 20 entradas en cada turno).
         try:
@@ -512,15 +503,9 @@ class ConversationManager:
                     )
                 except Exception:  # noqa: BLE001
                     pass
-            try:
-                pending = self._memory_service.retrieve_pending_for_context(
-                    user_id, query, limit=3
-                )
-                memories.extend(
-                    f"{self._PENDING_LABEL} {p}" for p in pending
-                )
-            except Exception:  # noqa: BLE001
-                pass
+            # Los recuerdos pending/conflict nunca forman parte del contexto
+            # del modelo. Solo se muestran en la UI de gestión y requieren
+            # una acción explícita del usuario para aprobarlos.
         # Dedup + tope: la memoria nunca debe desplazar al contexto
         # reciente ni inflar el prompt.
         memories = list(dict.fromkeys(memories))
