@@ -93,10 +93,40 @@ class ProfileStore:
         ]
 
     def delete(self, user_id: str) -> bool:
+        """Elimina un perfil y sus datos privados en una sola operación.
+
+        La memoria compartida del hogar no se elimina al borrar un perfil.
+        Los eventos de auditoría privados se eliminan junto con sus datos
+        para evitar que un perfil recreado herede el historial anterior.
+        """
         try:
-            cur = self._db.execute(
-                "DELETE FROM profiles WHERE user_id=?", (user_id,)
-            )
-            return cur.rowcount > 0
+            with self._db.transaction():
+                if self.get(user_id) is None:
+                    return False
+                self._db.execute("DELETE FROM messages WHERE user_id=?", (user_id,))
+                self._db.execute(
+                    "DELETE FROM kv_store WHERE namespace=?",
+                    (f"user:{user_id}",),
+                )
+                self._db.execute(
+                    "DELETE FROM memories WHERE owner_id=? AND scope='private'",
+                    (user_id,),
+                )
+                self._db.execute(
+                    "DELETE FROM memory_events WHERE owner_id=?",
+                    (user_id,),
+                )
+                self._db.execute(
+                    "DELETE FROM commitments WHERE owner_id=?",
+                    (user_id,),
+                )
+                self._db.execute(
+                    "DELETE FROM agent_tasks WHERE user_id=?",
+                    (user_id,),
+                )
+                cur = self._db.execute(
+                    "DELETE FROM profiles WHERE user_id=?", (user_id,)
+                )
+                return cur.rowcount > 0
         except sqlite3.Error:
             return False
