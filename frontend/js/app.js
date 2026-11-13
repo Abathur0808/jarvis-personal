@@ -387,6 +387,12 @@
         opt.textContent = (u.display_name || u.name || u.user_id) + (u.is_minor ? " (menor)" : "");
         sel.appendChild(opt);
       });
+      if (!state.users.length) {
+        const opt = document.createElement("option");
+        opt.value = "default";
+        opt.textContent = "Perfil principal";
+        sel.appendChild(opt);
+      }
 
       // La identidad activa de voz es la referencia inicial; no elegir
       // arbitrariamente el primer perfil de la lista (orden alfabético).
