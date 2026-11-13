@@ -75,8 +75,9 @@ class GeminiProvider:
             try:
                 self._client = genai.Client(
                     api_key=api_key,
+                    # El SDK gestiona la versión estable de Gemini Developer API.
+                    # HttpOptions.timeout se expresa en milisegundos.
                     http_options=types.HttpOptions(
-                        api_version="v1",
                         timeout=int(self._timeout * 1000),
                     ),
                 )
