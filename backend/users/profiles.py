@@ -79,6 +79,20 @@ class ProfileStore:
             return profile
         return self.create(user_id, display_name or user_id)
 
+    def update_voice_prefs(self, user_id: str, updates: dict) -> UserProfile | None:
+        """Actualiza preferencias/vínculos de voz sin reemplazar el perfil."""
+        with self._db.transaction():
+            profile = self.get(user_id)
+            if profile is None:
+                return None
+            prefs = dict(profile.voice_prefs)
+            prefs.update(updates)
+            self._db.execute(
+                "UPDATE profiles SET voice_prefs=? WHERE user_id=?",
+                (json.dumps(prefs, ensure_ascii=False), user_id),
+            )
+        return self.get(user_id)
+
     def list(self) -> list[UserProfile]:
         rows = self._db.query("SELECT * FROM profiles ORDER BY user_id")
         return [
