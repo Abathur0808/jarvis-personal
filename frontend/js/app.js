@@ -1471,7 +1471,7 @@
       }
 
       // Actualizar pasos
-      const stepNames = ["Bienvenida", "Identidad", "Voz", "Micrófono", "Calibración", "Wake Word", "Resistencia", "Diagnóstico", "Finalización"];
+      const stepNames = ["Bienvenida", "Identidad", "Micrófono", "Voz", "Calibración", "Wake Word", "Resistencia", "Diagnóstico", "Finalización"];
       document.querySelectorAll(".step-dot").forEach((dot, i) => {
         dot.classList.remove("active", "completed", "failed");
         if (i < onboardingState.currentStep) {
@@ -1702,7 +1702,7 @@
   $("btn-onboarding-retry")?.addEventListener("click", () => {
     // Reintentar el paso actual
     const stepNames = [
-      "welcome", "identity", "biometric_training", "microphone_setup",
+      "welcome", "identity", "microphone_setup", "biometric_training",
       "environmental_calibration", "wake_word_setup", "resistance_tests",
       "diagnostics", "completion"
     ];
