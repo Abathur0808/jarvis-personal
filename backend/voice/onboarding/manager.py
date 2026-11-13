@@ -1145,10 +1145,22 @@ class OnboardingManager:
                         sample_rate=sample_rate,
                     )
                     normalized_words = [
-                        word for word in transcript.lower().replace(".", " ").replace(",", " ").split()
-                        if any(character.isalnum() for character in word)
+                        "".join(ch for ch in word.lower() if ch.isalnum())
+                        for word in transcript.split()
                     ]
-                    if len(normalized_words) >= 2:
+                    normalized_words = [word for word in normalized_words if word]
+                    expected_words = [
+                        "".join(ch for ch in word.lower() if ch.isalnum())
+                        for word in phrase.split()
+                    ]
+                    expected_words = [word for word in expected_words if word]
+                    matched_words = set(normalized_words) & set(expected_words)
+                    phrase_match = (
+                        len(normalized_words) >= 2
+                        and len(matched_words) >= 2
+                        and len(matched_words) / max(1, len(set(expected_words))) >= 0.6
+                    )
+                    if phrase_match:
                         accepted_audio = audio
                         accepted_transcript = transcript
                         self._current_error = None
