@@ -146,7 +146,10 @@ def test_profile_delete_cascades_private_data_atomically(tmp_path):
     assert repo.get_history("alice") == []
     assert repo.list_memories("alice") == {}
     assert service.list_memories("alice", include_shared=False) == []
-    assert any(item.key == "household_note" for item in service.list_memories("bob"))
+    assert any(
+        item.key == "household_note"
+        for item in service.list_memories("bob", include_shared=True)
+    )
     db.close()
 
 
