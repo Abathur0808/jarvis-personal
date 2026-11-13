@@ -242,7 +242,35 @@ class AudioManager:
         como el AVerMedia AM310 (48 kHz nativo)."""
         with self._lock:
             if self._stream is not None:
-                return
+                try:
+                    if self._stream.active:
+                        return
+                except Exception:  # noqa: BLE001 - un stream inválido se trata como inactivo
+                    pass
+
+                # PortAudio puede detener un InputStream por un error de
+                # dispositivo sin borrar la referencia Python. is_capturing
+                # ya lo reporta como inactivo; no debemos reutilizar ese
+                # objeto ni fingir que la nueva captura quedó iniciada.
+                stale_stream, self._stream = self._stream, None
+                self._callback = None
+                if self._capture_resampler is not None:
+                    try:
+                        self._capture_resampler.reset()
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._capture_resampler = None
+                self.capture_sample_rate = None
+                self._stereo_converter.reset()
+                try:
+                    stale_stream.stop()
+                except Exception:  # noqa: BLE001 - ya puede estar detenido
+                    pass
+                try:
+                    stale_stream.close()
+                except Exception:  # noqa: BLE001 - puede estar parcialmente cerrado
+                    pass
+
             self._callback = callback
             try:
                 # Detectar frecuencia nativa del dispositivo de entrada.
