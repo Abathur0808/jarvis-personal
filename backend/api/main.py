@@ -1566,7 +1566,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app.state.onboarding_manager._conversation_manager = conv_manager
                 
             except Exception as exc:
-                # Si falla la inicialización, registrar error pero no bloquear
+                # No permitir que un fallo al cargar la política biométrica
+                # deje el runtime aceptando voz sin verificación.
+                if app.state.voice is not None:
+                    app.state.voice.configure_speaker_verification(
+                        None, None, required=True
+                    )
                 print(f"Warning: Failed to initialize onboarding components: {exc}")
         
         @app.get("/onboarding/status")
