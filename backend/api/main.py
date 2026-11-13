@@ -255,8 +255,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             return text
 
-        async def _agent_context(user_id: str) -> str:
-            """Memoria aprobada (privada propia + compartida) + conversación reciente."""
+        async def _agent_context(user_id: str, query: str = "") -> str:
+            """Contexto del agente: identidad + recuerdos aprobados pertinentes.
+
+            No vuelca la memoria completa ni el historial global en cada tarea.
+            La memoria compartida requiere permiso explícito del perfil activo.
+            """
             parts: list[str] = []
             user_name = _resolve_user_name(user_id)
             if user_name:
@@ -266,20 +270,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "al asistente."
                 )
             try:
-                items = app.state.memory_service.list_memories(
-                    user_id, status="approved", include_shared=True
+                profile = app.state.profiles.get(user_id)
+                allow_shared = bool(
+                    profile and not profile.is_minor
+                    and profile.permissions == "admin"
                 )
-                for it in items[:10]:
-                    parts.append(f"- [{it.scope}] {it.key}: {str(it.value)[:120]}")
-            except Exception:  # noqa: BLE001
+                if query:
+                    records = app.state.memory_service.retrieve_context_records(
+                        user_id, query, limit=5, allow_shared=allow_shared
+                    )
+                    for item in records:
+                        parts.append(
+                            f"- [RECUERDO APROBADO | {item.get('category') or 'sin_clasificar'}"
+                            f" | {item.get('kind') or 'fact'}"
+                            f" | {item.get('epistemic') or 'desconocida'}"
+                            f" | {item.get('scope') or 'private'}] "
+                            f"{item['key']}: {str(item['value'])[:160]}"
+                        )
+            except Exception:  # noqa: BLE001 - el agente puede operar sin memoria
                 pass
-            try:
-                hist = app.state.memory.get_history(user_id, limit=6)
-                for h in hist:
-                    parts.append(f"{h['role']}: {h['content'][:120]}")
-            except Exception:  # noqa: BLE001
-                pass
-            return "\n".join(parts)
+            return "\\n".join(parts)
 
         _LEVELS = {"restricted": 0, "standard": 1, "admin": 2}
 
