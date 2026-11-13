@@ -337,3 +337,12 @@ def test_wake_word_only_in_conversation_mode_is_acknowledged():
     assert "wake_word_only_acknowledged" in events
     assert "chat_started" not in events
 
+
+
+def test_voice_thread_id_resets_after_stop():
+    """Una nueva sesión de escucha no hereda el hilo de voz anterior."""
+    mgr, _audio, _tts = _manager()
+    first = mgr._get_voice_thread_id()
+    mgr.stop()
+    second = mgr._get_voice_thread_id()
+    assert first != second
