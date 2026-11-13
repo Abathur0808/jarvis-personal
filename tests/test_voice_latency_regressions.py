@@ -246,3 +246,56 @@ def test_command_vocabulary_does_not_replace_wake_word_prompt():
     assert stt.initial_prompt == (
         "Transcripción en español. El asistente se llama JARVIS."
     )
+
+
+def test_audio_play_polls_cancel_check_while_stream_is_active(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    import backend.voice.audio as audio_module
+
+    created = []
+
+    class _FakeOutputStream:
+        def __init__(self, **kwargs):
+            self.active = False
+            self.stopped = False
+            self.closed = False
+            created.append(self)
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.stopped = True
+            self.active = False
+
+        def close(self):
+            self.closed = True
+            self.active = False
+
+    monkeypatch.setattr(
+        audio_module, "sd", SimpleNamespace(OutputStream=_FakeOutputStream)
+    )
+    audio = audio_module.AudioManager.__new__(audio_module.AudioManager)
+    audio.sample_rate = 16000
+    audio.output_device = None
+    audio._play_lock = threading.Lock()
+    audio._device_lock = threading.Lock()
+    audio._play_abort = threading.Event()
+    audio._play_stream = None
+    audio._device_samplerate = lambda device: 16000
+
+    cancel_calls = []
+
+    def cancel_check():
+        cancel_calls.append(True)
+        return True
+
+    audio.play(
+        np.ones(16000, dtype=np.float32),
+        sample_rate=16000,
+        cancel_check=cancel_check,
+    )
+
+    assert cancel_calls, "cancel_check debe consultarse durante playback"
+    assert created and created[0].stopped and created[0].closed
