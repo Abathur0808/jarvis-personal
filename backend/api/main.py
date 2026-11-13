@@ -1067,6 +1067,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def voice_set_config(req: VoiceConfigRequest) -> dict[str, Any]:
         voice = _voice()
         updates = {k: v for k, v in req.model_dump().items() if v is not None}
+        if "user_id" in updates and app.state.profiles.get(updates["user_id"]) is None:
+            raise HTTPException(status_code=404, detail="perfil activo no encontrado")
         if "tts_provider" in updates and updates["tts_provider"] not in (
             "fish", "edge", "piper",
         ):
