@@ -294,6 +294,21 @@ class OnboardingManager:
                 # normal aunque haya fallado el stream temporal del onboarding.
                 raise
 
+    async def _restart_onboarding_capture_stream(self) -> None:
+        """Aplica un cambio de micrófono al stream neutro mantenido por onboarding."""
+        if not self._onboarding_capture_stream_started or self._audio_manager is None:
+            return
+        restart = getattr(self._audio_manager, "restart_capture", None)
+        if not callable(restart):
+            raise RuntimeError("AudioManager no puede reiniciar el stream tras cambiar de micrófono")
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(None, restart)
+        await self._await_operation(
+            future,
+            timeout=8.0,
+            label="reinicio del stream con el nuevo micrófono",
+        )
+
     async def _restore_voice_runtime(self) -> None:
         """Cierra el stream exclusivo y reactiva VoiceManager si estaba activo."""
         if self._onboarding_capture_stream_started and self._audio_manager is not None:
@@ -1104,6 +1119,11 @@ class OnboardingManager:
                 )
             else:
                 self._audio_manager.set_devices(input_device=device_index)
+
+            # VoiceManager está deliberadamente pausado durante el onboarding;
+            # update_config() por sí solo no reinicia un stream en estado DISABLED.
+            # Reabrir aquí el stream neutro con el dispositivo recién elegido.
+            await self._restart_onboarding_capture_stream()
         
         self._state_manager.set_devices(
             input_device=str(device_index),
