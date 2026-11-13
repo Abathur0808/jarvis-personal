@@ -1712,8 +1712,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             """Inicia el proceso de onboarding."""
             _init_onboarding_components()
             if app.state.onboarding_manager is None:
-                raise HTTPException(status_code=503, detail="onboarding_not_available")
-            
+                raise HTTPException(
+                    status_code=503,
+                    detail=app.state.onboarding_init_error or "onboarding_not_available",
+                )
+
             result = await app.state.onboarding_manager.start_onboarding()
             return {
                 "success": result.success,
