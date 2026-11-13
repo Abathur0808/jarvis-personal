@@ -974,8 +974,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
         _init_onboarding_components()
-        _require_completed_voice_onboarding()
         voice = _voice()
+        _require_completed_voice_onboarding()
         try:
             voice.start()
         except Exception as exc:  # noqa: BLE001
@@ -991,8 +991,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/voice/push-to-talk")
     async def voice_push_to_talk() -> dict[str, Any]:
         _init_onboarding_components()
-        _require_completed_voice_onboarding()
         voice = _voice()
+        _require_completed_voice_onboarding()
         voice.push_to_talk()
         return {"ok": True, "state": voice.state.state.value}
 
