@@ -531,3 +531,19 @@ def test_audio_manager_reopens_inactive_stale_input_stream(monkeypatch):
     assert manager._stream is fake_sd.streams[1]
     assert manager.is_capturing is True
     manager.close()
+
+
+@pytest.mark.asyncio
+async def test_recovered_onboarding_stream_stays_open_until_runtime_restore(tmp_path):
+    audio = FakeAudioManager(active=False)
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    manager = OnboardingManager(audio_manager=audio, state_manager=state)
+    manager._onboarding_capture_stream_started = True
+
+    captured = await manager._capture_audio_sample(duration=0.5, sample_rate=16000)
+
+    assert captured is not None
+    assert audio.started == 1
+    assert audio.stopped == 0
+    assert audio.is_capturing is True
+    assert manager._onboarding_capture_stream_started is True
