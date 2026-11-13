@@ -42,6 +42,7 @@ from backend.voice.full_duplex import (
 )
 from backend.voice.state import VoiceState, VoiceStateManager
 from backend.voice.stt.base import STTEngine, STTError
+from backend.voice.stt.vocabulary import build_command_prompt
 from backend.voice.tts.base import TTSEngine, TTSError
 from backend.voice.tts.segmenter import split_for_tts
 from backend.voice.vad.detector import VadConfig, VoiceActivityDetector
@@ -1997,11 +1998,15 @@ class VoiceManager:
             # SPEAKING), usar un prompt aún más específico que enfatiza
             # que es una interrupción del usuario, no eco de JARVIS.
             if is_barge_in:
-                initial_prompt = (
+                base_prompt = (
                     "Transcripción en español. El usuario interrumpe a JARVIS."
                 )
             else:
-                initial_prompt = "Transcripción en español."
+                base_prompt = "Transcripción en español."
+            # Banco de vocabulario solo en comandos/interrupciones:
+            # STANDBY conserva el prompt mínimo para no sesgar la wake word
+            # con nombres de proyectos que podrían aparecer en TV/podcasts.
+            initial_prompt = build_command_prompt(base_prompt)
             transcript = self._transcribe(
                 segment,
                 initial_prompt=initial_prompt,
