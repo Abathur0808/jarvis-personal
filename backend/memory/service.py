@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from functools import wraps
 import time
 from dataclasses import dataclass
@@ -35,6 +36,32 @@ SHARED_SCOPE = "shared"
 PRIVATE_SCOPE = "private"
 
 VALID_STATUSES = ("pending", "approved", "rejected", "conflict", "superseded")
+
+def _has_recall_coverage(row: Any, query_terms: list[str]) -> bool:
+    """Evita aceptar un recuerdo por una sola coincidencia accidental.
+
+    Para consultas con varios términos exige que al menos dos aparezcan en
+    la clave, el valor o la categoría. Las consultas de un único término
+    siguen funcionando, pero las preguntas de preferencias se enriquecen
+    con sinónimos antes de aplicar esta cobertura.
+    """
+    terms = list(dict.fromkeys(term for term in query_terms if term))
+    if not terms:
+        return False
+    text = " ".join(
+        str(row[name] or "")
+        for name in ("key", "value", "category")
+        if name in row.keys()
+    ).replace("_", " ").lower()
+    normalized = unicodedata.normalize("NFKD", text)
+    normalized = "".join(
+        char for char in normalized if not unicodedata.combining(char)
+    )
+    tokens = set(re.findall(r"[a-z0-9]+", normalized))
+    matched = sum(term in tokens for term in terms)
+    required = 1 if len(terms) == 1 else 2
+    return matched >= required
+
 
 
 def _atomic(method):
@@ -531,6 +558,7 @@ class MemoryService:
         fts_query = sanitize_recall_query(query)
         if not fts_query or limit <= 0:
             return []
+        query_terms = fts_query.split(" OR ")
         shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
         params: tuple[Any, ...] = (fts_query, user_id, SHARED_OWNER, limit) if allow_shared else (fts_query, user_id, limit)
         try:
@@ -554,7 +582,7 @@ class MemoryService:
             )
         except sqlite3.OperationalError:
             return []
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows if _has_recall_coverage(r, query_terms)]
 
     def retrieve_for_context(
         self, user_id: str, query: str, *, limit: int = 5,
@@ -582,6 +610,7 @@ class MemoryService:
         fts_query = sanitize_recall_query(query)
         if not fts_query:
             return []
+        query_terms = fts_query.split(" OR ")
         shared_clause = " OR (m.scope='shared' AND m.owner_id=?)" if allow_shared else ""
         params: tuple[Any, ...] = (fts_query, user_id, SHARED_OWNER, limit) if allow_shared else (fts_query, user_id, limit)
         try:
@@ -598,7 +627,10 @@ class MemoryService:
             )
         except sqlite3.OperationalError:
             return []
-        return [f"{r['key']}: {r['value']}" for r in rows]
+        return [
+            f"{r['key']}: {r['value']}" for r in rows
+            if _has_recall_coverage(r, query_terms)
+        ]
 
     # ------------------------------------------------------------------
     # Gestión
