@@ -115,18 +115,19 @@
     // refrescar el CHAT: la respuesta hablada se persiste en el historial
     // pero la UI no la mostraba ("JARVIS no responde en el chat").
     const sNow = v && v.state;
-    if (_prevVoiceState && ["speaking", "processing", "thinking"].includes(_prevVoiceState)
+    const previousVoiceState = _prevVoiceState;
+    if (previousVoiceState && ["speaking", "processing", "thinking"].includes(previousVoiceState)
         && sNow === "listening") {
       restoreChatHistory();
     }
-    _prevVoiceState = sNow;
-    
-    // Notificar respuesta del usuario durante onboarding
-    if (onboardingState.status === "in_progress" && onboardingState.isRunning) {
-      if (sNow === "listening" && _prevVoiceState !== "listening") {
-        notifyUserResponse();
-      }
+
+    // Conservar el estado anterior antes de actualizarlo. El orden previo
+    // anulaba la condición y el onboarding agotaba el timeout aunque hablaras.
+    if (onboardingState.status === "in_progress" && onboardingState.isRunning
+        && sNow === "listening" && previousVoiceState !== "listening") {
+      notifyUserResponse();
     }
+    _prevVoiceState = sNow;
     if (!v || v.available === false) {
       window.JarvisSphere.setState("disabled");
       $("core-state").textContent = "VOZ NO DISPONIBLE";
@@ -1573,7 +1574,13 @@
     try {
       const status = await api("/onboarding/status");
       onboardingState.status = status.status;
-      onboardingState.currentStep = status.current_step || 0;
+      const stepNames = [
+        "welcome", "identity", "microphone_setup", "biometric_training",
+        "environmental_calibration", "wake_word_setup", "resistance_tests",
+        "diagnostics", "completion"
+      ];
+      const stepIndex = stepNames.indexOf(status.current_step);
+      onboardingState.currentStep = stepIndex >= 0 ? stepIndex : 0;
       onboardingState.progress = status.progress_percent || 0;
       onboardingState.isRunning = status.status === "in_progress";
 
@@ -1594,14 +1601,27 @@
       updateOnboardingUI();
 
       const result = await post("/onboarding/start");
+      const payload = result.data?.state || result.data || {};
+      onboardingState.results = {
+        ...(payload.test_results || {}),
+        overall_score: payload.diagnostics?.overall_score ?? 0
+      };
       if (result.success) {
         onboardingState.status = "completed";
-        onboardingState.results = result.data || {};
-        updateOnboardingUI();
+        onboardingState.progress = 100;
+        onboardingState.currentStep = onboardingState.totalSteps - 1;
       } else {
-        onboardingState.error = result.error || "Error al iniciar onboarding";
-        updateOnboardingUI();
+        onboardingState.status = "in_progress";
+        const stepNames = [
+          "welcome", "identity", "microphone_setup", "biometric_training",
+          "environmental_calibration", "wake_word_setup", "resistance_tests",
+          "diagnostics", "completion"
+        ];
+        const failedIndex = stepNames.indexOf(payload.current_step);
+        if (failedIndex >= 0) onboardingState.currentStep = failedIndex;
+        onboardingState.error = result.error || result.message || "El paso necesita revisión";
       }
+      updateOnboardingUI();
     } catch (e) {
       onboardingState.error = e.message;
       updateOnboardingUI();
@@ -1616,11 +1636,24 @@
       updateOnboardingUI();
 
       const result = await post(`/onboarding/step/${stepName}`);
+      const payload = result.data?.state || result.data || {};
+      onboardingState.results = {
+        ...(payload.test_results || onboardingState.results),
+        overall_score: payload.diagnostics?.overall_score ?? onboardingState.results.overall_score ?? 0
+      };
+      const stepNames = [
+        "welcome", "identity", "microphone_setup", "biometric_training",
+        "environmental_calibration", "wake_word_setup", "resistance_tests",
+        "diagnostics", "completion"
+      ];
+      const stepIndex = stepNames.indexOf(payload.current_step || stepName);
+      if (stepIndex >= 0) onboardingState.currentStep = stepIndex;
       if (result.success) {
         onboardingState.results[stepName] = { success: true, message: result.message };
+        onboardingState.error = null;
       } else {
         onboardingState.results[stepName] = { success: false, message: result.error || "Error" };
-        onboardingState.error = result.error || "Error en el paso";
+        onboardingState.error = result.error || result.message || "El paso necesita revisión";
       }
     } catch (e) {
       onboardingState.error = e.message;
@@ -1659,7 +1692,7 @@
     const nextStep = onboardingState.currentStep + 1;
     if (nextStep < onboardingState.totalSteps) {
       const stepNames = [
-        "welcome", "identity", "biometric_training", "microphone_setup",
+        "welcome", "identity", "microphone_setup", "biometric_training",
         "environmental_calibration", "wake_word_setup", "resistance_tests",
         "diagnostics", "completion"
       ];
