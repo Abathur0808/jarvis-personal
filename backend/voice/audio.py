@@ -459,10 +459,10 @@ class AudioManager:
 
         MARK 7.6:
         - ``cancel_check``: guardia opcional invocada bajo ``_device_lock``
-          justo antes de crear el stream. Si devuelve True, no se reproduce
-          nada (la generación fue invalidada por un cambio de salida o
-          barge-in). Cierra la carrera entre la decisión de reproducir y el
-          cambio de dispositivo.
+          antes de crear el stream y consultada durante la reproducción.
+          Si devuelve True, no se inicia audio o el stream actual se detiene
+          en el siguiente ciclo de control (~20 ms). Permite que una frase
+          de progreso ceda rápidamente el dispositivo al audio de respuesta.
         - El dispositivo de salida y su samplerate se capturan de forma
           consistente bajo ``_device_lock``, de modo que un ``set_devices``
           concurrente no puede producir una combinación dispositivo/
@@ -540,6 +540,14 @@ class AudioManager:
                         and not self._play_abort.is_set()
                         and state["pos"] < data.size
                     ):
+                        if cancel_check is not None:
+                            try:
+                                if cancel_check():
+                                    break
+                            except Exception:  # noqa: BLE001
+                                # Un fallo del callback de cancelación no
+                                # debe romper la reproducción en curso.
+                                pass
                         time.sleep(0.02)
                 finally:
                     try:
