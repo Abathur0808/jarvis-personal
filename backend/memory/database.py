@@ -248,7 +248,7 @@ class Database:
             self._local.transaction_depth = depth + 1
             try:
                 yield self
-            except Exception:
+            except BaseException:
                 if depth == 0:
                     self._conn.rollback()
                 else:
