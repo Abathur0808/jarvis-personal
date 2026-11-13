@@ -88,14 +88,9 @@
       
     </div>
     
-    <!-- Panel de estado -->
-    <div class="holo-state-panel" id="state-context">
-      <div class="holo-state-label">EN ESPERA</div>
-      <div class="holo-state-description">JARVIS está en espera</div>
-    </div>
-    
+
     <!-- Controles inferiores -->
-    <footer class="holo-controls">
+    <footer class="holo-controls" aria-label="Controles de voz de JARVIS">
       <button id="btn-listen" class="holo-btn">▶ ESCUCHA</button>
       <button id="btn-ptt" class="holo-btn">◉ PUSH-TO-TALK</button>
       <button id="btn-conv" class="holo-btn">⇄ CONVERSACIÓN</button>
@@ -273,7 +268,7 @@
           <button id="btn-onboarding-start" class="holo-btn holo-btn-primary">COMENZAR CONFIGURACIÓN</button>
         </div>
         <div id="onboarding-progress" class="holo-onboarding-progress hidden">
-          <div class="holo-progress-bar">
+          <div class="holo-progress-bar" role="progressbar" aria-label="Progreso de configuración de voz" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div id="progress-fill" class="holo-progress-fill"></div>
           </div>
           <div id="progress-text" class="holo-progress-text">0%</div>
@@ -334,6 +329,6 @@
 
 <script src="./legacy/hologram-state.js"></script>
 <script src="./legacy/sphere.js"></script>
-<script src="./legacy/app.js?v=20261113a"></script>
+<script src="./legacy/app.js?v=20261113b"></script>
 </body>
 </html>
