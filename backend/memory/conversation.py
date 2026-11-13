@@ -448,6 +448,7 @@ class ConversationManager:
                         f"tipo={item.get('kind') or 'fact'}",
                         f"certeza={item.get('epistemic') or 'desconocida'}",
                         f"origen={item.get('source') or 'desconocido'}",
+                        f"alcance={item.get('scope') or 'private'}",
                     ]
                     if item.get("valid_from"):
                         labels.append(f"vigente_desde={item['valid_from']}")
@@ -465,7 +466,7 @@ class ConversationManager:
                         user_id, status="approved", include_shared=allow_shared
                     )
                     memories.extend(
-                        f"[{'RECUERDO ARCHIVADO' if i.archived_at else 'RECUERDO APROBADO'} | categoria={i.category} | tipo={i.kind or 'fact'} | certeza={i.epistemic or 'desconocida'} | origen={i.source} | vigencia={i.valid_from or 'sin_inicio'}..{i.valid_to or 'abierta'}] {i.key}: {i.value}"
+                        f"[{'RECUERDO ARCHIVADO' if i.archived_at else 'RECUERDO APROBADO'} | alcance={i.scope} | categoria={i.category} | tipo={i.kind or 'fact'} | certeza={i.epistemic or 'desconocida'} | origen={i.source} | vigencia={i.valid_from or 'sin_inicio'}..{i.valid_to or 'abierta'}] {i.key}: {i.value}"
                         for i in approved[:10]
                     )
                 except Exception:  # noqa: BLE001
