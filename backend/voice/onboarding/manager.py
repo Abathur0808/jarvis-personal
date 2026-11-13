@@ -2129,7 +2129,11 @@ class OnboardingManager:
 
     async def _restore_voice_state(self) -> None:
         """Restaura el runtime tras el onboarding o un paso final invocado aislado."""
-        if self._voice_paused_for_onboarding or self._onboarding_capture_stream_started:
+        if (
+            self._voice_paused_for_onboarding
+            or self._onboarding_capture_stream_started
+            or self._voice_initial_state is not None
+        ):
             await self._restore_voice_runtime()
             return
 
