@@ -380,15 +380,12 @@ class ConversationManager:
     ) -> list[str]:
         """Recuerdos relevantes, aislados por categoría:
 
-        - Recuerdos estructurados APROBADOS (hechos confirmados).
-        - Los recuerdos pendientes quedan fuera del contexto conversacional.
-        - El historial antiguo solo se consulta ante una petición explícita.
-        - kv_store legado + preferencias (datos del usuario).
-
-        Optimización conversacional: kv_store y preferencias ya NO se
-        inyectan completos en cada turno; solo las entradas que comparten
-        tema con la consulta actual. La recuperación amplia solo ocurre
-        cuando el usuario pregunta explícitamente qué recuerda.
+        - Recuerdos estructurados aprobados, vigentes y dentro del ámbito permitido.
+        - Se conserva categoría, tipo, certeza, origen y vigencia.
+        - Los recuerdos pendientes, rechazados, conflictivos y archivados
+          quedan fuera de la recuperación contextual.
+        - El historial antiguo y el KV legado solo se consultan ante una
+          petición explícita de revisar recuerdos.
         """
         memories: list[str] = []
         explicit_memory_query = _is_memory_query(query)
