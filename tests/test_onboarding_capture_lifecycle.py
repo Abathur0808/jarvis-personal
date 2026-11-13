@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from backend.voice.onboarding.manager import OnboardingManager, _evaluate_resistance_results
+from backend.voice.onboarding.manager import OnboardingCancelled, OnboardingManager, _evaluate_resistance_results
 from backend.voice import audio as audio_module
 from backend.voice.onboarding.state import (
     OnboardingStateManager,
@@ -426,3 +426,31 @@ async def test_onboarding_tts_preserves_disabled_voice_state(tmp_path):
     await manager._speak("Prueba de estado TTS")
 
     assert voice.state.state is VoiceState.DISABLED
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_capture_removes_listener_and_closes_temporary_stream(tmp_path):
+    audio = FakeAudioManager(active=False, emit_audio=False)
+    state = OnboardingStateManager(state_file=tmp_path / "state.json")
+    state.begin_step(OnboardingStep.BIOMETRIC_TRAINING)
+    manager = OnboardingManager(audio_manager=audio, state_manager=state)
+    manager._is_running = True
+
+    capture_task = asyncio.create_task(
+        manager._capture_audio_sample(duration=2.0, sample_rate=16000)
+    )
+    for _ in range(50):
+        if manager._capture_active:
+            break
+        await asyncio.sleep(0.01)
+
+    assert manager._capture_active is True
+    assert len(audio.listeners) == 1
+    assert manager.cancel_onboarding() is True
+
+    with pytest.raises(OnboardingCancelled):
+        await capture_task
+
+    assert manager._capture_active is False
+    assert not audio.listeners
+    assert audio.is_capturing is False
