@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from backend.voice.onboarding.state import (
     OnboardingStatus,
     OnboardingStep,
 )
+from backend.voice.state import VoiceState, VoiceStateManager
 
 
 class FakeInputDevice:
@@ -61,6 +63,26 @@ class FakeAudioManager:
     def remove_capture_listener(self, listener):
         self.listeners.discard(listener)
 
+
+class FakeVoiceRuntime:
+    def __init__(self, audio):
+        self._audio = audio
+        self.state = VoiceStateManager(VoiceState.STANDBY)
+        self.config = SimpleNamespace(user_id="default", wake_mode="whisper")
+        self.stopped = 0
+        self.started = 0
+        self._speak_cancel = threading.Event()
+
+    def stop(self):
+        self.stopped += 1
+        self._speak_cancel.set()
+        self._audio.stop_capture()
+        self.state.set(VoiceState.DISABLED)
+
+    def start(self):
+        self.started += 1
+        self._audio.start_capture(lambda *_args: None)
+        self.state.set(VoiceState.STANDBY if self.config.wake_mode == "whisper" else VoiceState.LISTENING)
 
 @pytest.mark.asyncio
 async def test_capture_uses_shared_audio_stream_and_removes_listener(tmp_path):
@@ -131,3 +153,30 @@ def test_cancel_releases_an_active_capture_wait(tmp_path):
     assert manager._cancel_event.is_set()
     assert wakeup.is_set()
     assert manager.state.status is OnboardingStatus.PAUSED
+
+
+@pytest.mark.asyncio
+async def test_onboarding_pauses_normal_voice_worker_and_restores_it(tmp_path):
+    audio = FakeAudioManager(active=True)
+    voice = FakeVoiceRuntime(audio)
+    manager = OnboardingManager(
+        audio_manager=audio,
+        voice_manager=voice,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    await manager._suspend_voice_runtime()
+    assert voice.stopped == 1
+    assert voice.state.state is VoiceState.DISABLED
+    assert audio.is_capturing is True
+
+    sample = await manager._capture_audio_sample(duration=0.5, sample_rate=16000)
+    assert sample is not None
+    assert audio.started == 1
+    assert audio.stopped == 1
+
+    await manager._restore_voice_runtime()
+    assert voice.started == 1
+    assert voice.state.state is VoiceState.STANDBY
+    assert audio.is_capturing is True
+    assert manager._voice_paused_for_onboarding is False
