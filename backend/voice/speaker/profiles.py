@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import threading
 import time
+from functools import wraps
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +49,14 @@ class SpeakerProfile:
         )
 
 
+def _locked(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class SpeakerProfileManager:
     """Gestiona perfiles de hablantes con persistencia en disco."""
     
@@ -52,27 +64,59 @@ class SpeakerProfileManager:
         self._profiles_dir = profiles_dir or Path("data/speaker_profiles")
         self._profiles_dir.mkdir(parents=True, exist_ok=True)
         self._profiles: dict[str, SpeakerProfile] = {}
+        self._lock = threading.RLock()
         self._load_profiles()
     
     def _load_profiles(self) -> None:
-        """Carga perfiles desde disco."""
+        """Carga perfiles y falla explícitamente ante corrupción; no borra identidad."""
         profiles_file = self._profiles_dir / "profiles.json"
-        if profiles_file.exists():
-            try:
-                with open(profiles_file, "r") as f:
-                    data = json.load(f)
-                for speaker_id, profile_data in data.items():
-                    self._profiles[speaker_id] = SpeakerProfile.from_dict(profile_data)
-            except Exception:
-                pass  # Si falla, empezar con perfiles vacíos
-    
+        if not profiles_file.exists():
+            return
+        try:
+            with open(profiles_file, "r", encoding="utf-8") as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict):
+                raise ValueError("la raíz debe ser un objeto JSON")
+            loaded: dict[str, SpeakerProfile] = {}
+            for speaker_id, profile_data in data.items():
+                if not isinstance(profile_data, dict):
+                    raise ValueError(f"perfil inválido para {speaker_id}")
+                profile = SpeakerProfile.from_dict(profile_data)
+                if profile.speaker_id != speaker_id:
+                    raise ValueError(f"ID inconsistente para {speaker_id}")
+                loaded[speaker_id] = profile
+            self._profiles = loaded
+        except Exception as exc:
+            raise RuntimeError(
+                f"No se pudieron cargar los perfiles de hablante desde {profiles_file}; "
+                "el archivo original se conserva y no se asumirá una identidad vacía."
+            ) from exc
+
+    @_locked
     def _save_profiles(self) -> None:
-        """Guarda perfiles a disco."""
+        """Guarda perfiles mediante reemplazo atómico y snapshot protegido."""
         profiles_file = self._profiles_dir / "profiles.json"
         data = {sid: profile.to_dict() for sid, profile in self._profiles.items()}
-        with open(profiles_file, "w") as f:
-            json.dump(data, f, indent=2)
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=profiles_file.parent,
+                prefix=f".{profiles_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temp_path = Path(stream.name)
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, profiles_file)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
     
+    @_locked
     def create_profile(
         self,
         speaker_id: str,
@@ -109,10 +153,12 @@ class SpeakerProfileManager:
         
         return profile
     
+    @_locked
     def get_profile(self, speaker_id: str) -> SpeakerProfile | None:
         """Obtiene un perfil por ID."""
         return self._profiles.get(speaker_id)
     
+    @_locked
     def update_profile(
         self,
         speaker_id: str,
@@ -149,6 +195,7 @@ class SpeakerProfileManager:
         
         return profile
     
+    @_locked
     def delete_profile(self, speaker_id: str) -> bool:
         """Elimina un perfil."""
         if speaker_id in self._profiles:
@@ -157,10 +204,12 @@ class SpeakerProfileManager:
             return True
         return False
     
+    @_locked
     def list_profiles(self) -> list[SpeakerProfile]:
         """Lista todos los perfiles."""
         return list(self._profiles.values())
     
+    @_locked
     def get_primary_profile(self) -> SpeakerProfile | None:
         """Obtiene el perfil primario."""
         for profile in self._profiles.values():
@@ -168,6 +217,7 @@ class SpeakerProfileManager:
                 return profile
         return None
     
+    @_locked
     def clear_all(self) -> None:
         """Elimina todos los perfiles."""
         self._profiles.clear()
