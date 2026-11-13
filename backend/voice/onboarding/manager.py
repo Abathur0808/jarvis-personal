@@ -23,6 +23,10 @@ from backend.voice.vad.silero import SileroVAD
 from backend.voice.audio import AudioManager
 
 
+class OnboardingCancelled(Exception):
+    """Cancelación explícita solicitada desde la interfaz."""
+
+
 @dataclass
 class OnboardingResult:
     """Resultado de una operación de onboarding."""
@@ -68,35 +72,56 @@ class OnboardingManager:
         self._waiting_for_user = False
         self._capture_device_index: int | None = None
         self._current_instruction = ""
+        self._current_error: str | None = None
+        self._cancel_event = __import__("threading").Event()
+        self._active_capture_wakeup: __import__("threading").Event | None = None
     
+    def _check_cancelled(self) -> None:
+        if self._cancel_event.is_set():
+            raise OnboardingCancelled("onboarding_cancelled")
+
     async def _speak(self, text: str) -> None:
-        """Hace que JARVIS hable usando el VoiceManager."""
-        if self._voice_manager and hasattr(self._voice_manager, 'speak_text'):
-            try:
-                # speak_text es síncrono, lo ejecutamos en un thread separado
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, self._voice_manager.speak_text, text)
-            except Exception as exc:
-                # Si falla el TTS, continuar sin voz
-                print(f"Warning: TTS failed during onboarding: {exc}")
-    
+        """Reproduce TTS con límite; evita dejar un paso esperando indefinidamente."""
+        self._check_cancelled()
+        if not self._voice_manager or not hasattr(self._voice_manager, "speak_text"):
+            return
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(None, self._voice_manager.speak_text, text)
+        try:
+            await asyncio.wait_for(asyncio.shield(future), timeout=35.0)
+        except asyncio.TimeoutError as exc:
+            self._show_error("La reproducción de voz no respondió en 35 segundos.")
+            raise TimeoutError("onboarding_tts_timeout") from exc
+        except OnboardingCancelled:
+            raise
+        except Exception as exc:
+            # Un error puntual del TTS se registra; no debe bloquear captura.
+            self._show_error(f"No se pudo reproducir la instrucción de voz: {exc}")
+        self._check_cancelled()
+
     async def _transcribe_audio(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
-        """Transcribe audio a texto usando STT."""
+        """Transcribe audio con timeout para que STT no congele el onboarding."""
+        self._check_cancelled()
         if self._stt_engine is None:
             return ""
-        
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            None,
+            lambda: self._stt_engine.transcribe(audio, sample_rate=sample_rate),
+        )
         try:
-            # STT es síncrono, lo ejecutamos en un thread separado
-            loop = asyncio.get_running_loop()
-            text = await loop.run_in_executor(
-                None,
-                lambda: self._stt_engine.transcribe(audio, sample_rate=sample_rate),
-            )
+            text = await asyncio.wait_for(asyncio.shield(future), timeout=30.0)
             if isinstance(text, dict):
                 text = text.get("text", "")
+            self._check_cancelled()
             return str(text or "").strip()
+        except asyncio.TimeoutError:
+            self._show_error("El reconocimiento de voz tardó más de 30 segundos.")
+            return ""
+        except OnboardingCancelled:
+            raise
         except Exception as exc:
-            print(f"Warning: STT failed during onboarding: {exc}")
+            self._show_error(f"Falló el reconocimiento de voz: {exc}")
             return ""
     
     async def _wait_for_user_response(self, timeout: float = 30.0) -> bool:
