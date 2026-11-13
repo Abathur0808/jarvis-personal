@@ -548,7 +548,7 @@ class MemoryService:
                       AND (m.valid_from IS NULL OR date(m.valid_from) <= date('now'))
                       AND (m.valid_to IS NULL OR date(m.valid_to) >= date('now'))
                       AND ((m.scope='private' AND m.owner_id=?){shared_clause})
-                    ORDER BY m.confidence DESC, m.updated_at DESC
+                    ORDER BY bm25(memories_fts) ASC, m.confidence DESC, m.updated_at DESC
                     LIMIT ?""",
                 params,
             )
@@ -592,7 +592,7 @@ class MemoryService:
                       AND m.status = 'pending'
                       AND m.archived_at IS NULL
                       AND (m.scope='private' AND m.owner_id=?{shared_clause})
-                    ORDER BY m.updated_at DESC
+                    ORDER BY bm25(memories_fts) ASC, m.updated_at DESC
                     LIMIT ?""",
                 params,
             )
