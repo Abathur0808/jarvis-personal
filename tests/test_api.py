@@ -44,6 +44,26 @@ def test_memory_remember_and_recall(client):
     assert "color" not in resp.json()["memories"]
 
 
+def test_api_rejects_sensitive_legacy_memory(client):
+    resp = client.post(
+        "/memory/alice/remember",
+        json={"key": "wifi_password", "value": "Casa2024"},
+    )
+    assert resp.status_code == 422
+
+
+def test_api_does_not_overwrite_existing_profile(client):
+    first = client.post(
+        "/users", json={"user_id": "same", "display_name": "Original"}
+    )
+    second = client.post(
+        "/users", json={"user_id": "same", "display_name": "Changed"}
+    )
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert client.get("/users/same").json()["display_name"] == "Original"
+
+
 def test_shared_memory(client):
     client.post(
         "/memory/alice/remember",
