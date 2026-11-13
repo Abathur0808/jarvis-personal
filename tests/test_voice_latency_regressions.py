@@ -1,0 +1,162 @@
+"""Pruebas de regresión para latencia, continuidad e interrupción de voz."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import numpy as np
+
+from backend.brain.segmenter import semantic_fragments, semantic_fragments_sync
+from backend.voice.full_duplex import InterruptionConfig, InterruptionController
+from backend.voice.manager import VoiceConfig, VoiceManager, _concat_audio_parts
+from backend.voice.phrase_cache import PhraseCache
+
+
+def test_default_full_duplex_interrupts_low_gain_human_voice():
+    """El umbral raw debe admitir la voz normal de un mic de bajo nivel."""
+    cfg = InterruptionConfig()
+    assert cfg.clean_rms_threshold <= 0.003
+
+    controller = InterruptionController(cfg)
+    start = 100.0
+    fired = False
+    for index in range(10):
+        fired = controller.process_block(
+            now=start + index * 0.032,
+            near_rms=0.012,
+            clean_rms=0.003,
+            speech_prob=0.9,
+            far_rms=0.004,
+            playing=True,
+            generation=7,
+            block_ms=32.0,
+        ) or fired
+        if fired:
+            break
+
+    assert fired, "la voz humana sostenida debe interrumpir SPEAKING"
+    assert controller.stats["interrupts"] == 1
+
+
+async def _token_source(text: str):
+    # Simula deltas pequeños del proveedor, no una frase completa de golpe.
+    for index in range(0, len(text), 5):
+        yield text[index:index + 5]
+
+
+def test_semantic_segmenter_emits_first_chunk_before_long_sentence_finishes():
+    text = " ".join(["palabra"] * 40)
+
+    async def run():
+        return [
+            part async for part in semantic_fragments(_token_source(text))
+        ]
+
+    parts = asyncio.run(run())
+    assert len(parts) > 1
+    assert len(parts[0]) <= 72
+    assert " ".join(parts) == text
+
+
+def test_sync_segmenter_uses_same_early_first_chunk_limit():
+    text = " ".join(["palabra"] * 40)
+    parts = list(semantic_fragments_sync([text]))
+    assert len(parts) > 1
+    assert len(parts[0]) <= 72
+    assert " ".join(parts) == text
+
+
+def test_tts_batch_concatenation_never_drops_short_chunks():
+    parts = [
+        np.array([0.1, 0.2], dtype=np.float32),
+        np.array([0.3], dtype=np.float32),
+        np.array([0.4, 0.5], dtype=np.float32),
+    ]
+    result = _concat_audio_parts(parts)
+    np.testing.assert_array_equal(
+        result,
+        np.array([0.1, 0.2, 0.3, 0.4, 0.5], dtype=np.float32),
+    )
+
+
+def test_phrase_cache_restores_actual_sample_rate(tmp_path):
+    phrase = "Aquí estoy, señor."
+    audio = np.linspace(-0.5, 0.5, 240, dtype=np.float32)
+
+    first = PhraseCache(cache_dir=tmp_path)
+    first.cache_phrase(phrase, audio, 24000)
+
+    reloaded = PhraseCache(cache_dir=tmp_path)
+    cached = reloaded.get_cached_audio(phrase)
+
+    assert cached is not None
+    restored_audio, sample_rate = cached
+    assert sample_rate == 24000
+    np.testing.assert_array_equal(restored_audio, audio)
+
+
+class _FakeAudio:
+    block_size = 512
+
+    def __init__(self):
+        self.reference_listener = None
+
+    def set_reference_listener(self, listener):
+        self.reference_listener = listener
+
+
+class _FakeSTT:
+    name = "fake-stt"
+
+
+class _FakeTTS:
+    sample_rate = 16000
+    name = "fake-tts"
+
+
+class _FakeFullDuplexEngine:
+    def __init__(self, config, *, on_interruption=None, on_block=None):
+        self.config = config
+        self.on_interruption = on_interruption
+        self.on_block = on_block
+
+    def push_far(self, samples, timestamp):
+        return None
+
+
+def test_persisted_full_duplex_setting_rebuilds_engine_before_capture(
+    tmp_path, monkeypatch
+):
+    import backend.voice.manager as voice_manager_module
+
+    monkeypatch.setattr(
+        voice_manager_module, "FullDuplexEngine", _FakeFullDuplexEngine
+    )
+    audio = _FakeAudio()
+
+    async def chat_fn(user_id, text):
+        return {"reply": "ok", "provider": "fake"}
+
+    config_path = tmp_path / "voice_config.json"
+    manager = VoiceManager(
+        audio=audio,
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        chat_fn=chat_fn,
+        config=VoiceConfig(full_duplex_engine=False),
+        config_path=config_path,
+    )
+    assert manager._fd_engine is None
+
+    config_path.write_text(
+        json.dumps({"full_duplex_engine": True}),
+        encoding="utf-8",
+    )
+    manager.load_persisted_config()
+
+    assert manager.config.full_duplex_engine is True
+    assert isinstance(manager._fd_engine, _FakeFullDuplexEngine)
+    assert audio.reference_listener == manager._fd_engine.push_far
+    assert manager._aec is None
