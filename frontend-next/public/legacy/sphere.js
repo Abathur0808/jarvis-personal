@@ -42,7 +42,7 @@
   // ---- Configuración de estados visuales ----
   const STATE_CONFIG = {
     idle: {
-      colors: { core: [0, 229, 255], ring: [0, 229, 255], glow: 0.15 },
+      colors: { core: [43, 133, 255], ring: [65, 153, 255], glow: 0.17 },
       speed: 0.65,
       breathe: 0.025,
       coreScale: 1.0,
@@ -52,7 +52,7 @@
       specialEffect: "breathe",
     },
     listening: {
-      colors: { core: [61, 255, 176], ring: [61, 255, 176], glow: 0.20 },
+      colors: { core: [77, 173, 255], ring: [90, 185, 255], glow: 0.22 },
       speed: 1.4,
       breathe: 0.03,
       coreScale: 1.1,
@@ -62,7 +62,7 @@
       specialEffect: "converge",
     },
     verifying: {
-      colors: { core: [255, 209, 102], ring: [255, 209, 102], glow: 0.22 },
+      colors: { core: [126, 187, 255], ring: [154, 203, 255], glow: 0.22 },
       speed: 1.8,
       breathe: 0.02,
       coreScale: 1.05,
@@ -72,7 +72,7 @@
       specialEffect: "scan",
     },
     thinking: {
-      colors: { core: [122, 92, 255], ring: [140, 110, 255], glow: 0.25 },
+      colors: { core: [76, 111, 255], ring: [104, 145, 255], glow: 0.25 },
       speed: 2.8,
       breathe: 0.015,
       coreScale: 1.15,
@@ -82,7 +82,7 @@
       specialEffect: "orbit",
     },
     executing: {
-      colors: { core: [61, 255, 176], ring: [120, 255, 200], glow: 0.22 },
+      colors: { core: [47, 143, 255], ring: [94, 177, 255], glow: 0.22 },
       speed: 2.3,
       breathe: 0.02,
       coreScale: 1.12,
@@ -92,7 +92,7 @@
       specialEffect: "progress",
     },
     speaking: {
-      colors: { core: [0, 229, 255], ring: [120, 200, 255], glow: 0.28 },
+      colors: { core: [91, 166, 255], ring: [160, 207, 255], glow: 0.30 },
       speed: 2.0,
       breathe: 0.02,
       coreScale: 1.2,
@@ -102,7 +102,7 @@
       specialEffect: "pulse",
     },
     interrupted: {
-      colors: { core: [255, 209, 102], ring: [255, 209, 102], glow: 0.18 },
+      colors: { core: [255, 176, 113], ring: [255, 194, 142], glow: 0.18 },
       speed: 3.0,
       breathe: 0.01,
       coreScale: 0.9,
@@ -122,7 +122,7 @@
       specialEffect: "distort",
     },
     reconnecting: {
-      colors: { core: [0, 229, 255], ring: [120, 200, 255], glow: 0.18 },
+      colors: { core: [46, 133, 255], ring: [107, 174, 255], glow: 0.18 },
       speed: 1.5,
       breathe: 0.02,
       coreScale: 1.08,
@@ -132,7 +132,7 @@
       specialEffect: "search",
     },
     completed: {
-      colors: { core: [61, 255, 176], ring: [61, 255, 176], glow: 0.25 },
+      colors: { core: [101, 192, 255], ring: [130, 210, 255], glow: 0.25 },
       speed: 1.2,
       breathe: 0.03,
       coreScale: 1.3,
@@ -143,7 +143,7 @@
     },
   };
 
-  let cur = { core: [0, 229, 255], ring: [0, 229, 255], glow: 0.13 };
+  let cur = { core: [43, 133, 255], ring: [65, 153, 255], glow: 0.15 };
   function lerpColor(target) {
     const k = 0.055;
     for (const ch of ["core", "ring"]) {
@@ -394,18 +394,84 @@
     drawParticles(far, 0.32, 0.8);
     drawParticles(near, 0.55, 1.1);
 
-    // ===== Núcleo =====
-    ctx.strokeStyle = css(cur.core, 0.3 + wave * 0.3);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(CX, CY, coreR * 0.85, t * 0.8, t * 0.8 + Math.PI * 1.5); ctx.stroke();
+    // ===== Núcleo orgánico: plasma azul con membrana viscosa =====
+    // La silueta se deforma con ondas superpuestas para evitar el aspecto de esfera rígida.
+    const organicR = coreR * 1.12;
+    const points = 88;
+    const outline = [];
+    for (let i = 0; i < points; i++) {
+      const a = (i / points) * Math.PI * 2;
+      const swell =
+        Math.sin(a * 3 + t * 0.82) * 0.055 +
+        Math.sin(a * 5 - t * 0.61 + 1.4) * 0.035 +
+        Math.sin(a * 2 + t * 0.43) * 0.025 +
+        Math.sin(a * 7 + t * 0.29) * 0.012;
+      const pulse = 1 + wave * (0.035 + 0.025 * Math.sin(a * 4 - t * 2.2));
+      const rr = organicR * (1 + swell) * pulse;
+      outline.push({ x: CX + Math.cos(a) * rr, y: CY + Math.sin(a) * rr });
+    }
+    ctx.save();
+    ctx.shadowColor = "rgba(36,126,255,.72)";
+    ctx.shadowBlur = 34 + wave * 24;
+    ctx.beginPath();
+    for (let i = 0; i < points; i++) {
+      const p = outline[i], n = outline[(i + 1) % points];
+      const mx = (p.x + n.x) / 2, my = (p.y + n.y) / 2;
+      if (i === 0) ctx.moveTo(mx, my);
+      else ctx.quadraticCurveTo(p.x, p.y, mx, my);
+    }
+    ctx.closePath();
+    const membrane = ctx.createRadialGradient(CX - organicR * .28, CY - organicR * .34, organicR * .05, CX, CY, organicR * 1.25);
+    membrane.addColorStop(0, "rgba(176,220,255,.98)");
+    membrane.addColorStop(.12, "rgba(76,164,255,.98)");
+    membrane.addColorStop(.42, "rgba(17,91,218,.94)");
+    membrane.addColorStop(.78, "rgba(5,34,104,.96)");
+    membrane.addColorStop(1, "rgba(2,12,43,.35)");
+    ctx.fillStyle = membrane;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = css(cur.core, .8);
+    ctx.stroke();
 
-    const coreGrad = ctx.createRadialGradient(CX, CY, 0, CX, CY, coreR * 1.8);
-    coreGrad.addColorStop(0, "#ffffff");
-    coreGrad.addColorStop(0.16, css(cur.core, 0.95));
-    coreGrad.addColorStop(0.42, css(cur.core, 0.32));
-    coreGrad.addColorStop(1, "transparent");
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath(); ctx.arc(CX, CY, coreR * 1.8, 0, Math.PI * 2); ctx.fill();
+    // Corrientes internas: filamentos que parecen moverse dentro de un fluido denso.
+    for (let k = 0; k < 5; k++) {
+      const phase = t * (0.48 + k * .075) + k * 1.7;
+      const rr = organicR * (.22 + k * .105);
+      ctx.beginPath();
+      for (let j = 0; j <= 42; j++) {
+        const a = (j / 42) * Math.PI * 2;
+        const wobble = Math.sin(a * 3 + phase) * organicR * .075;
+        const x = CX + Math.cos(a + phase * .12) * (rr + wobble);
+        const y = CY + Math.sin(a + phase * .12) * (rr * .56 + wobble);
+        if (j === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = "rgba(151,207,255," + (.10 + .08 * Math.sin(phase)) + ")";
+      ctx.lineWidth = 1.2 + wave * .8;
+      ctx.stroke();
+    }
+
+    // Vacuolas luminosas flotando bajo la membrana.
+    for (let k = 0; k < 4; k++) {
+      const a = t * (.24 + k * .035) + k * Math.PI * .5;
+      const x = CX + Math.cos(a) * organicR * (.34 + .07 * Math.sin(t + k));
+      const y = CY + Math.sin(a * 1.3) * organicR * .34;
+      const r = organicR * (.075 + .018 * Math.sin(t * 1.7 + k));
+      const g = ctx.createRadialGradient(x - r * .3, y - r * .35, 0, x, y, r);
+      g.addColorStop(0, "rgba(224,242,255,.92)");
+      g.addColorStop(.35, "rgba(91,177,255,.62)");
+      g.addColorStop(1, "rgba(27,104,255,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Reflejo húmedo y especular en la superficie.
+    ctx.beginPath();
+    ctx.ellipse(CX - organicR * .22, CY - organicR * .37, organicR * .34, organicR * .105, -.42, Math.PI, Math.PI * 2);
+    ctx.fillStyle = "rgba(214,237,255,.17)";
+    ctx.fill();
+    ctx.restore();
 
     // Destello wake
     if (wakeFlash > 0) {
