@@ -190,6 +190,8 @@ async def test_onboarding_pauses_normal_voice_worker_and_restores_it(tmp_path):
     assert audio.started == 1
     assert audio.stopped == 1
 
+    # La escucha normal solo se reactiva tras completar el onboarding.
+    manager._state_manager.complete_onboarding()
     await manager._restore_voice_runtime()
     assert voice.started == 1
     assert voice.state.state is VoiceState.STANDBY
