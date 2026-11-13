@@ -471,3 +471,63 @@ def test_biometric_and_microphone_steps_propagate_explicit_cancellation():
 
     assert "except OnboardingCancelled:" in biometric
     assert "except OnboardingCancelled:" in microphone
+
+
+def test_audio_manager_reopens_inactive_stale_input_stream(monkeypatch):
+    class FakeStream:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.active = False
+            self.stopped = 0
+            self.closed = 0
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.stopped += 1
+            self.active = False
+
+        def close(self):
+            self.closed += 1
+            self.active = False
+
+    class FakeSoundDevice:
+        default = SimpleNamespace(device=(4, 8))
+
+        def __init__(self):
+            self.streams = []
+
+        def query_devices(self, index):
+            return {
+                "default_samplerate": 16000,
+                "max_input_channels": 1,
+            }
+
+        def InputStream(self, **kwargs):
+            stream = FakeStream(**kwargs)
+            self.streams.append(stream)
+            return stream
+
+    fake_sd = FakeSoundDevice()
+    monkeypatch.setattr(audio_module, "sd", fake_sd)
+    manager = audio_module.AudioManager(input_device=4, sample_rate=16000)
+    callback = lambda *_args: None
+
+    manager.start_capture(callback)
+    first_stream = fake_sd.streams[0]
+    assert manager.is_capturing is True
+
+    # Simula un cierre inesperado de PortAudio: el objeto permanece asignado,
+    # pero la captura real ya no está activa.
+    first_stream.active = False
+    assert manager.is_capturing is False
+
+    manager.start_capture(callback)
+
+    assert len(fake_sd.streams) == 2
+    assert first_stream.stopped == 1
+    assert first_stream.closed == 1
+    assert manager._stream is fake_sd.streams[1]
+    assert manager.is_capturing is True
+    manager.close()
