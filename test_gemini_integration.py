@@ -8,7 +8,7 @@ from backend.brain.providers.ollama import ProviderError
 
 async def test_gemini_provider_mock():
     """Test del GeminiProvider con mock de la API."""
-    provider = GeminiProvider(model="gemini-2.0-flash-exp")
+    provider = GeminiProvider(model="gemini-3.8-flash")
     
     # Mock del cliente de Gemini
     mock_client = AsyncMock()
@@ -56,7 +56,7 @@ async def test_gemini_provider_mock():
 
 async def test_gemini_provider_no_key():
     """Test del GeminiProvider sin API key."""
-    provider = GeminiProvider(model="gemini-2.0-flash-exp")
+    provider = GeminiProvider(model="gemini-3.8-flash")
     
     # Simular que no hay API key
     with patch('backend.brain.providers.gemini.get_secret', return_value=None):
@@ -75,7 +75,7 @@ async def test_brain_manager_with_gemini():
     
     config = BrainConfig(
         provider="gemini",
-        gemini_model="gemini-2.0-flash-exp"
+        gemini_model="gemini-3.8-flash"
     )
     
     brain = BrainManager(config)
