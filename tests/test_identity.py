@@ -34,6 +34,8 @@ def test_prompt_person_rule():
 def test_prompt_defines_memory_rules():
     assert "memoria persistente" in DEFAULT_SYSTEM_PROMPT
     assert "Nunca afirmes que no tienes memoria" in DEFAULT_SYSTEM_PROMPT
+    assert "NO significa necesariamente" in DEFAULT_SYSTEM_PROMPT
+    assert "Nunca conviertas una hipótesis u opinión en un hecho" in DEFAULT_SYSTEM_PROMPT
 
 
 def test_build_messages_injects_memories_as_user_data():
