@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>J.A.R.V.I.S — Holographic Interface</title>
-<link rel="stylesheet" href="css/holographic.css?v=20261113c">
+<link rel="stylesheet" href="css/holographic.css?v=20261113d">
 </head>
 <body>
 
@@ -301,7 +301,16 @@
               <div class="holo-audio-bar"></div>
               <div class="holo-audio-bar"></div>
             </div>
-            <div class="holo-audio-label">ESCUCHANDO...</div>
+            <div class="holo-audio-label">PREPARANDO CAPTURA...</div>
+            <div class="holo-capture-meters">
+              <div class="holo-capture-track" title="Avance de captura">
+                <div id="onboarding-capture-progress" class="holo-capture-progress"></div>
+              </div>
+              <div class="holo-capture-track holo-capture-level-track" title="Nivel de entrada del micrófono">
+                <div id="onboarding-capture-level" class="holo-capture-level"></div>
+              </div>
+              <div class="holo-capture-hints"><span>CAPTURA</span><span>NIVEL DE MICRÓFONO</span></div>
+            </div>
           </div>
           <div id="onboarding-quality" class="holo-quality-indicator hidden">
             <div class="holo-quality-label">CALIDAD DEL AUDIO</div>
@@ -333,6 +342,6 @@
 
 <script src="js/hologram-state.js"></script>
 <script src="js/sphere.js"></script>
-<script src="js/app.js?v=20261113c"></script>
+<script src="js/app.js?v=20261113d"></script>
 </body>
 </html>
