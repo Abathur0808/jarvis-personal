@@ -261,13 +261,30 @@ class AudioManager:
                 else:
                     self._capture_resampler = None
                 
-                # Abrir stream a frecuencia nativa.
-                # channels=2 para capturar estéreo y convertir a mono después.
+                # Respetar los canales que el dispositivo expone realmente.
+                # Muchos micrófonos USB (incluido hardware mono) solo admiten
+                # un canal; pedir estéreo hace que PortAudio rechace el stream.
+                try:
+                    input_index = (
+                        self.input_device
+                        if self.input_device is not None
+                        else sd.default.device[0]
+                    )
+                    input_info = sd.query_devices(input_index)
+                    max_channels = int(input_info.get("max_input_channels", 0))
+                except Exception as exc:  # noqa: BLE001
+                    raise AudioError(f"no se pudo consultar el micrófono: {exc}") from exc
+                if max_channels < 1:
+                    raise AudioError("el dispositivo seleccionado no ofrece canales de entrada")
+                capture_channels = min(2, max_channels)
+
+                # Abrir stream a frecuencia nativa; _on_audio convierte
+                # a mono de forma segura tanto desde 1 como desde 2 canales.
                 self._stream = sd.InputStream(
                     samplerate=self.capture_sample_rate,
                     blocksize=self.block_size,
                     device=self.input_device,
-                    channels=2,  # Capturar estéreo para flexibilidad
+                    channels=capture_channels,
                     dtype="float32",
                     callback=self._on_audio,
                 )
