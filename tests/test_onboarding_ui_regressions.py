@@ -43,3 +43,4 @@ def test_biometric_capture_is_bounded_and_reports_listening_processing():
     assert "sd.stop()" in manager
     assert "🎙️ ESCUCHANDO: repite la frase" in manager
     assert "Procesando muestra" in manager
+    assert "Recibí la muestra" in manager
