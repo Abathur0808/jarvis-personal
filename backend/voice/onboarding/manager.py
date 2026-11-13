@@ -440,19 +440,20 @@ class OnboardingManager:
             # bloquear al enumerar entradas USB/host APIs.
             device = self._capture_device_index
             if device is None:
-                devices_future = loop.run_in_executor(
-                    None, self._audio_manager.list_devices
-                )
-                devices = await self._await_operation(
+                def _resolve_capture_device():
+                    devices = self._audio_manager.list_devices()
+                    input_devices = [
+                        item for item in devices
+                        if getattr(item, "max_input_channels", 0) > 0
+                    ]
+                    return self._select_configured_input_device(input_devices)
+
+                devices_future = loop.run_in_executor(None, _resolve_capture_device)
+                selected = await self._await_operation(
                     devices_future,
                     timeout=8.0,
-                    label="enumeración de micrófonos",
+                    label="enumeración y selección del micrófono",
                 )
-                input_devices = [
-                    item for item in devices
-                    if getattr(item, "max_input_channels", 0) > 0
-                ]
-                selected = self._select_configured_input_device(input_devices)
                 if selected is None:
                     raise RuntimeError("No hay un micrófono de entrada válido configurado.")
                 device = int(selected.index)
