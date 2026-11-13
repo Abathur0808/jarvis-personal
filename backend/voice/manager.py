@@ -1984,8 +1984,26 @@ class VoiceManager:
             self._cycle_event("wake_word_detected", text=transcript[:120])
             remainder = self._wake.strip_wake_word(transcript)
             if not remainder:
-                # Solo la palabra: ack + LISTENING, sin LLM.
+                # Solo la palabra: validar identidad antes de confirmar
+                # audiblemente. Este camino inicial de STANDBY debe tener
+                # la misma protección biométrica que las activaciones en
+                # LISTENING; TV/podcasts no deben recibir un ack de JARVIS.
+                self._cycle_begin()
                 self._cycle_event("wake_query_empty_rejected", text=transcript[:120])
+                if not self._verify_active_speaker(segment):
+                    self._cycle_event(
+                        "wake_word_only_rejected",
+                        text=transcript[:120],
+                        reason="speaker verification failed",
+                    )
+                    self._cycle_end(ok=False, error="speaker verification failed")
+                    self._listening_since = None
+                    self.state.set(self._conversation_idle_state())
+                    return
+                self._cycle_event(
+                    "wake_word_only_acknowledged", text=transcript[:120],
+                )
+                self._cycle_end(ok=True)
                 self._play_wake_ack()
                 self._listening_since = None
                 self.state.set(VoiceState.LISTENING)
