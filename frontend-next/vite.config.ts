@@ -1,0 +1,2 @@
+import { defineConfig } from "vite"; import react from "@vitejs/plugin-react";
+export default defineConfig({plugins:[react()],base:"./",build:{outDir:"dist",emptyOutDir:true,sourcemap:false},server:{host:"127.0.0.1",port:5174,strictPort:true,proxy:{"/health":"http://127.0.0.1:47821","/chat":"http://127.0.0.1:47821","/memory":"http://127.0.0.1:47821","/users":"http://127.0.0.1:47821","/voice":"http://127.0.0.1:47821","/brain":"http://127.0.0.1:47821","/agent":"http://127.0.0.1:47821","/tools":"http://127.0.0.1:47821","/onboarding":"http://127.0.0.1:47821"}}});
