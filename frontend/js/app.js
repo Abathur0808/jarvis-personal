@@ -1509,7 +1509,7 @@
       const audioLabel = audioIndicator.querySelector(".holo-audio-label");
       if (audioLabel) {
         const instruction = onboardingState.instruction || "";
-        audioLabel.textContent = /^🎙️\\s*ESCUCHANDO/i.test(instruction)
+        audioLabel.textContent = /^🎙️\s*ESCUCHANDO/i.test(instruction)
           ? "ESCUCHANDO..."
           : /^Procesando/i.test(instruction)
             ? "PROCESANDO..."
