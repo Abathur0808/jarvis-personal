@@ -52,7 +52,7 @@ class FakeAudioManager:
         if self.emit_audio:
             def feed():
                 block = np.full(512, 0.05, dtype=np.float32)
-                for _ in range(5):
+                for _ in range(20):
                     time.sleep(0.005)
                     if listener in self.listeners:
                         listener(block, time.monotonic(), None)
@@ -70,10 +70,10 @@ async def test_capture_uses_shared_audio_stream_and_removes_listener(tmp_path):
         state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
     )
 
-    captured = await manager._capture_audio_sample(duration=0.1, sample_rate=16000)
+    captured = await manager._capture_audio_sample(duration=0.5, sample_rate=16000)
 
     assert captured is not None
-    assert captured.size == 1600
+    assert captured.size == 8000
     assert np.sqrt(np.mean(captured ** 2)) > 0.002
     assert audio.started == 0
     assert audio.stopped == 0
