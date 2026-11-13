@@ -63,7 +63,7 @@ class GeminiProvider:
         if not self.sdk_installed:
             raise ProviderError(
                 "gemini: falta el paquete google-genai. Ejecuta "
-                "'python -m pip install -e ".[dev]"' dentro del entorno .venv."
+                "python -m pip install -e '.[dev]' dentro del entorno .venv."
             )
         if self._client is None:
             api_key = get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY")
