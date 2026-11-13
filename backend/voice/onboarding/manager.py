@@ -432,13 +432,21 @@ class OnboardingManager:
         chunks: list[np.ndarray] = []
         collected = 0
         target_samples = max(1, int(round(duration * sample_rate)))
+        loop = asyncio.get_running_loop()
 
         try:
-            # Resolver el dispositivo configurado una sola vez y mantener
-            # alineados VoiceManager y AudioManager.
+            # Resolver dispositivos fuera del event loop: PortAudio puede
+            # bloquear al enumerar entradas USB/host APIs.
             device = self._capture_device_index
             if device is None:
-                devices = self._audio_manager.list_devices()
+                devices_future = loop.run_in_executor(
+                    None, self._audio_manager.list_devices
+                )
+                devices = await self._await_operation(
+                    devices_future,
+                    timeout=8.0,
+                    label="enumeración de micrófonos",
+                )
                 input_devices = [
                     item for item in devices
                     if getattr(item, "max_input_channels", 0) > 0
@@ -456,12 +464,36 @@ class OnboardingManager:
             if not is_capturing:
                 current_device = getattr(self._audio_manager, "input_device", None)
                 if current_device != device:
-                    self._audio_manager.set_devices(input_device=device)
+                    set_device_future = loop.run_in_executor(
+                        None,
+                        lambda: self._audio_manager.set_devices(input_device=device),
+                    )
+                    await self._await_operation(
+                        set_device_future,
+                        timeout=5.0,
+                        label="selección del micrófono",
+                    )
                 # Usa el mismo InputStream administrado por AudioManager. No se
                 # llama a sounddevice.rec()/wait(): abrir un segundo flujo sobre
                 # el AM310 podía competir con el stream permanente de JARVIS.
-                start_capture(lambda *_args: None)
-                started_here = True
+                start_future = loop.run_in_executor(
+                    None,
+                    lambda: start_capture(lambda *_args: None),
+                )
+                try:
+                    await self._await_operation(
+                        start_future,
+                        timeout=8.0,
+                        label="inicio del stream de captura",
+                    )
+                    started_here = True
+                except OnboardingCancelled:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(start_future), timeout=8.0)
+                        started_here = True
+                    except Exception as exc:  # noqa: BLE001
+                        self._show_error(f"No se pudo resolver el inicio del micrófono: {exc}")
+                    raise
 
             def _on_capture_block(block: np.ndarray, _timestamp: float, _status: Any) -> None:
                 nonlocal collected
@@ -495,7 +527,6 @@ class OnboardingManager:
             add_listener(listener)
             self._check_cancelled()
 
-            loop = asyncio.get_running_loop()
             capture_timeout = max(1.0, duration + 2.0)
             completed = await loop.run_in_executor(
                 None, done.wait, capture_timeout
@@ -527,7 +558,8 @@ class OnboardingManager:
             self._capture_active = False
             if started_here:
                 try:
-                    stop_capture()
+                    stop_future = loop.run_in_executor(None, stop_capture)
+                    await asyncio.wait_for(asyncio.shield(stop_future), timeout=8.0)
                 except Exception as exc:  # noqa: BLE001
                     self._show_error(f"No se pudo cerrar la captura temporal: {exc}")
 
