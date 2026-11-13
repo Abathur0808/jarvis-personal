@@ -53,6 +53,14 @@ def test_shared_memory(client):
     assert resp.json()["memories"]["wifi"] == "Casa2024"
 
 
+def test_api_cannot_self_assign_admin(client):
+    resp = client.post(
+        "/users",
+        json={"user_id": "self_admin", "display_name": "Admin", "permissions": "admin"},
+    )
+    assert resp.status_code == 403
+
+
 def test_users_crud(client):
     resp = client.post(
         "/users",
