@@ -209,6 +209,7 @@ class MemoryRepository:
     ) -> None:
         from backend.memory.extractor import is_sensitive
 
+        key = key.strip()
         serialized = json.dumps(value, ensure_ascii=False)
         if not key or is_sensitive(key) or is_sensitive(serialized):
             raise ValueError("la clave o el valor contiene datos sensibles")
