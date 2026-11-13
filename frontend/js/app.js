@@ -1420,6 +1420,9 @@
     instruction: "",
     error: null,
     results: {},
+    captureActive: false,
+    captureProgress: 0,
+    captureLevel: 0,
   };
   let onboardingStatusRequestInFlight = false;
 
@@ -1475,7 +1478,7 @@
 
       // Actualizar pasos
       const stepNames = ["Bienvenida", "Identidad", "Micrófono", "Voz", "Calibración", "Wake Word", "Resistencia", "Diagnóstico", "Finalización"];
-      document.querySelectorAll(".step-dot").forEach((dot, i) => {
+      document.querySelectorAll(".holo-step-dot").forEach((dot, i) => {
         dot.classList.remove("active", "completed", "failed");
         if (i < onboardingState.currentStep) {
           dot.classList.add("completed");
@@ -1512,11 +1515,19 @@
       const audioLabel = audioIndicator.querySelector(".holo-audio-label");
       if (audioLabel) {
         const instruction = onboardingState.instruction || "";
-        audioLabel.textContent = /^🎙️\s*ESCUCHANDO/i.test(instruction)
-          ? "ESCUCHANDO..."
-          : /^Procesando/i.test(instruction)
-            ? "PROCESANDO..."
-            : "PREPARANDO...";
+        audioLabel.textContent = onboardingState.captureActive
+          ? "MICRÓFONO CAPTURANDO..."
+          : /^(Procesando|Reconociendo|Analizando)/i.test(instruction)
+            ? "PROCESANDO AUDIO..."
+            : "PREPARANDO CAPTURA...";
+      }
+      const captureProgress = $("onboarding-capture-progress");
+      const captureLevel = $("onboarding-capture-level");
+      if (captureProgress) {
+        captureProgress.style.width = Math.round(onboardingState.captureProgress * 100) + "%";
+      }
+      if (captureLevel) {
+        captureLevel.style.width = Math.round(onboardingState.captureLevel * 100) + "%";
       }
 
       if (onboardingState.results && Object.keys(onboardingState.results).length > 0) {
@@ -1642,6 +1653,9 @@
       onboardingState.progress = status.progress_percent || 0;
       onboardingState.instruction = status.instruction || onboardingState.instruction;
       onboardingState.isRunning = status.is_running ?? status.status === "in_progress";
+      onboardingState.captureActive = !!status.capture_active;
+      onboardingState.captureProgress = Math.max(0, Math.min(1, Number(status.capture_progress || 0)));
+      onboardingState.captureLevel = Math.max(0, Math.min(1, Number(status.capture_level || 0)));
       if (status.error) onboardingState.error = status.error;
       else if (status.is_running) onboardingState.error = null;
       else if (status.status === "completed") onboardingState.error = null;
