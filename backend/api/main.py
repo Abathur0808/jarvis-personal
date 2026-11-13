@@ -1528,13 +1528,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Recuperar la identidad persistida antes de activar la
                 # política biométrica. Migra instalaciones que completaron
                 # onboarding antes de que el perfil se persistiera en SQLite.
-                if (
-                    app.state.voice is not None
-                    and app.state.onboarding_manager.state.user_id
-                ):
-                    app.state.voice.update_config(
-                        user_id=app.state.onboarding_manager.state.user_id
-                    )
+                onboarding_state = app.state.onboarding_manager.state
+                onboarding_user_id = onboarding_state.user_id
+                onboarding_user_name = onboarding_state.user_name
+                if onboarding_user_id:
+                    existing_user = app.state.profiles.get(onboarding_user_id)
+                    if existing_user is None:
+                        app.state.profiles.create(
+                            onboarding_user_id,
+                            onboarding_user_name or onboarding_user_id,
+                        )
+                    elif (
+                        onboarding_user_name
+                        and existing_user.display_name == onboarding_user_id
+                    ):
+                        app.state.profiles.create(
+                            onboarding_user_id,
+                            onboarding_user_name,
+                            is_minor=existing_user.is_minor,
+                            permissions=existing_user.permissions,
+                        )
+                    if app.state.voice is not None:
+                        app.state.voice.update_config(user_id=onboarding_user_id)
 
                 # Al iniciar con onboarding ya completado, restaurar también
                 # la barrera biométrica del runtime de voz.
