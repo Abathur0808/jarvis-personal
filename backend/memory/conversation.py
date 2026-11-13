@@ -189,6 +189,7 @@ class ConversationManager:
                 provider_name=provider,
                 generate_fn=self._brain.generate,
                 is_minor=is_minor,
+                source_message_id=msg_id,
             )
 
         return {"reply": reply, "provider": provider}
@@ -342,6 +343,7 @@ class ConversationManager:
                 provider_name=provider,
                 generate_fn=self._brain.generate,
                 is_minor=is_minor,
+                source_message_id=msg_id,
             )
 
         yield {
