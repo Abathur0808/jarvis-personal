@@ -180,8 +180,8 @@ def get_device_sample_rate(sd, device: int, direction: str) -> int:
 
 def aggregate_results(per_repeat: list[dict[str, Any]]) -> dict[str, Any]:
     """Agrega retardos de varias repeticiones."""
-    delays = [r["delay_ms"] for r in per_repeat if "delay_ms" in r]
-    confs = [r["confidence"] for r in per_repeat if "confidence" in r]
+    delays = [r["delay_ms"] for r in per_repeat if r.get("delay_ms") is not None]
+    confs = [r["confidence"] for r in per_repeat if r.get("confidence") is not None]
     n_amb = sum(1 for r in per_repeat if r.get("ambiguous"))
     if not delays:
         return {"n": 0, "delay_ms_mean": None, "delay_ms_std": None,
@@ -196,6 +196,29 @@ def aggregate_results(per_repeat: list[dict[str, Any]]) -> dict[str, Any]:
         "confidence_mean": float(np.mean(confs)) if confs else 0.0,
         "n_ambiguous": n_amb,
     }
+
+
+def _correct_delay_for_stream_origins(raw_delay_ms: float, input_adc_time: float, output_dac_time: float) -> float:
+    """Compensa el origen temporal distinto de captura y reproducción."""
+    return float(raw_delay_ms) + (float(input_adc_time) - float(output_dac_time)) * 1000.0
+
+
+def _telemetry_is_continuous(snapshot: dict[str, Any], expected_period_s: float) -> bool:
+    """Evalúa continuidad dentro de una sola ejecución de stream."""
+    counts = snapshot.get("counts", {})
+    intervals = snapshot.get("interval_s", {})
+    if not counts.get("blocks", 0) or not intervals:
+        return False
+    flags = sum(int(counts.get(k, 0)) for k in (
+        "input_overflow", "input_underflow", "output_overflow",
+        "output_underflow", "priming", "other_flags",
+    ))
+    max_gap, p99_gap = intervals.get("max"), intervals.get("p99")
+    return bool(
+        flags == 0 and max_gap is not None and p99_gap is not None
+        and float(max_gap) <= max(expected_period_s * 8.0, 0.25)
+        and float(p99_gap) <= max(expected_period_s * 3.0, 0.08)
+    )
 
 
 def export_json(path: Path, payload: dict[str, Any]) -> Path:
