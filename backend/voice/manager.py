@@ -3555,9 +3555,14 @@ class VoiceManager:
         audio_engine_changed = False
         for key in self._PERSIST_KEYS:
             if key in data and hasattr(self.config, key):
+                value = data[key]
+                # Migrar el antiguo valor por defecto de 8 s. Mantener
+                # cualquier ajuste personalizado distinto de ese valor.
+                if key == "progress_delay_ms" and value == 8000:
+                    value = 1200.0
                 old_value = getattr(self.config, key)
-                setattr(self.config, key, data[key])
-                if key in audio_engine_keys and old_value != data[key]:
+                setattr(self.config, key, value)
+                if key in audio_engine_keys and old_value != value:
                     audio_engine_changed = True
         if audio_engine_changed:
             self._configure_audio_cancellation()
