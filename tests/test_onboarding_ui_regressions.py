@@ -90,3 +90,9 @@ def test_onboarding_ui_displays_live_capture_meters():
     assert 'id="onboarding-capture-progress"' in html
     assert 'id="onboarding-capture-level"' in html
     assert ".holo-capture-meters" in css
+
+
+def test_resistance_ui_cannot_pass_when_capture_was_missing():
+    app = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+    assert "value[name].captured === true" in app
+    assert "const allCaptured = complete && expected.every(" in app
