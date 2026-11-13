@@ -630,9 +630,13 @@ class OnboardingManager:
 
             if audio is None:
                 self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
-                # Reintentar una vez
+                # Reintentar una vez, mostrando de nuevo el estado de captura.
                 await asyncio.sleep(1)
+                self._show_instruction(
+                    f"🎙️ ESCUCHANDO: repite la frase {i + 1} de {len(phrases)}."
+                )
                 audio = await self._capture_audio_sample(duration=3.5, sample_rate=sample_rate)
+                self._show_instruction(f"Procesando muestra {i + 1} de {len(phrases)}...")
                 if audio is None:
                     self._show_error(f"No pude capturar la frase {i+1} después de reintentar")
                     continue
