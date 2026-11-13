@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from backend.voice.onboarding.manager import OnboardingManager
+from backend.voice import audio as audio_module
 from backend.voice.onboarding.state import (
     OnboardingStateManager,
     OnboardingStatus,
@@ -281,3 +282,73 @@ async def test_selected_microphone_restarts_exclusive_onboarding_stream(tmp_path
     assert audio.started == original_starts + 1
     assert audio.stopped == original_stops + 1
     assert audio.is_capturing is True
+
+
+def test_audio_manager_opens_mono_input_with_one_channel(monkeypatch):
+    class FakeStream:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.active = False
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            self.active = False
+
+    class FakeSoundDevice:
+        default = SimpleNamespace(device=(4, 8))
+
+        def __init__(self):
+            self.stream = None
+
+        def query_devices(self, index):
+            return {
+                "default_samplerate": 48000,
+                "max_input_channels": 1,
+            }
+
+        def InputStream(self, **kwargs):
+            self.stream = FakeStream(**kwargs)
+            return self.stream
+
+    fake_sd = FakeSoundDevice()
+    monkeypatch.setattr(audio_module, "sd", fake_sd)
+    manager = audio_module.AudioManager(input_device=4)
+
+    manager.start_capture(lambda *_args: None)
+
+    assert fake_sd.stream is not None
+    assert fake_sd.stream.kwargs["channels"] == 1
+    manager.close()
+
+
+def test_audio_manager_capture_listener_survives_primary_callback_error(monkeypatch):
+    class FakeSoundDevice:
+        default = SimpleNamespace(device=(4, 8))
+
+        def query_devices(self, index):
+            return {
+                "default_samplerate": 16000,
+                "max_input_channels": 1,
+            }
+
+    monkeypatch.setattr(audio_module, "sd", FakeSoundDevice())
+    manager = audio_module.AudioManager(input_device=4, sample_rate=16000)
+    received = []
+    manager._callback = lambda *_args: (_ for _ in ()).throw(RuntimeError("primary callback failed"))
+    manager.add_capture_listener(lambda block, *_args: received.append(block.copy()))
+
+    manager._on_audio(
+        np.full((512, 1), 0.05, dtype=np.float32),
+        512,
+        None,
+        None,
+    )
+
+    assert len(received) == 1
+    assert received[0].shape == (512,)
+    assert float(np.mean(received[0])) == pytest.approx(0.05)
