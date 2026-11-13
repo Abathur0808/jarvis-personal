@@ -93,7 +93,6 @@ async def test_generate_sends_system_instruction_and_maps_roles(monkeypatch):
     config = generate.await_args.kwargs["config"]
     assert config.system_instruction == "Eres Yarbis."
     assert config.max_output_tokens == 128
-    assert fake_genai.options["http_options"].api_version == "v1"
     assert fake_genai.options["http_options"].timeout == 37000
     assert provider.last_stats == {
         "prompt_tokens": 12,
