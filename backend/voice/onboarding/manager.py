@@ -103,6 +103,8 @@ class OnboardingManager:
         # locks impiden que un timeout/reintento solape inferencias en GPU.
         self._stt_execution_lock = threading.Lock()
         self._speaker_execution_lock = threading.Lock()
+        self._active_stt_future: asyncio.Future | None = None
+        self._active_speaker_future: asyncio.Future | None = None
         self._active_capture_wakeup: threading.Event | None = None
         self._voice_was_active = False
         self._voice_initial_state: Any | None = None
@@ -186,6 +188,14 @@ class OnboardingManager:
         self._check_cancelled()
         if self._stt_engine is None:
             return ""
+        if self._active_stt_future is not None:
+            if not self._active_stt_future.done():
+                self._show_error(
+                    "El reconocimiento anterior sigue ejecutándose; no iniciaré otra inferencia en paralelo."
+                )
+                return ""
+            self._active_stt_future = None
+
         loop = asyncio.get_running_loop()
         def _run_stt():
             with self._stt_execution_lock:
@@ -194,6 +204,7 @@ class OnboardingManager:
                 return self._stt_engine.transcribe(audio, sample_rate=sample_rate)
 
         future = loop.run_in_executor(None, _run_stt)
+        self._active_stt_future = future
         try:
             text = await self._await_operation(future, timeout=30.0, label="STT")
             if isinstance(text, dict):
@@ -211,6 +222,9 @@ class OnboardingManager:
         except Exception as exc:
             self._show_error(f"Falló el reconocimiento de voz: {exc}")
             return ""
+        finally:
+            if future.done():
+                self._active_stt_future = None
     
     async def _wait_for_user_response(self, timeout: float = 30.0) -> bool:
         """Espera a que el usuario responda con voz."""
@@ -1136,8 +1150,16 @@ class OnboardingManager:
                         quality_threshold=0.005,
                     )
 
+            if self._active_speaker_future is not None:
+                if not self._active_speaker_future.done():
+                    raise TimeoutError(
+                        "El registro biométrico anterior sigue ejecutándose; reinicia el backend antes de repetir."
+                    )
+                self._active_speaker_future = None
             registration = loop.run_in_executor(None, _register_speaker)
+            self._active_speaker_future = registration
             await self._await_operation(registration, timeout=90.0, label="registro biométrico")
+            self._active_speaker_future = None
             self._check_cancelled()
             
             # Crear perfil
@@ -1650,12 +1672,20 @@ class OnboardingManager:
                         sample_rate=16000,
                     )
 
+            if self._active_speaker_future is not None:
+                if not self._active_speaker_future.done():
+                    raise TimeoutError(
+                        "La verificación biométrica anterior sigue ejecutándose; espera antes de repetir."
+                    )
+                self._active_speaker_future = None
             verification = loop.run_in_executor(None, _verify_speaker)
+            self._active_speaker_future = verification
             result = await self._await_operation(
                 verification,
                 timeout=45.0,
                 label=f"verificación biométrica ({test_name})",
             )
+            self._active_speaker_future = None
             self._check_cancelled()
             matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
             verified = bool(result.is_verified)
