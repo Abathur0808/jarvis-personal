@@ -183,6 +183,16 @@ def test_voice_status(client):
     assert "state" in data
 
 
+def test_voice_activation_requires_completed_onboarding(client):
+    start = client.post("/voice/start")
+    if start.status_code == 503:
+        pytest.skip("voz no disponible")
+    assert start.status_code == 409
+
+    ptt = client.post("/voice/push-to-talk")
+    assert ptt.status_code == 409
+
+
 def test_voice_config(client):
     resp = client.get("/voice/config")
     if resp.status_code == 503:
