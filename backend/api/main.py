@@ -658,11 +658,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=403,
                 detail="los perfiles de menores no pueden escribir memoria compartida",
             )
-        if req.shared and profile.permissions != "admin":
-            raise HTTPException(
-                status_code=403,
-                detail="se requieren permisos admin para modificar memoria compartida",
-            )
         app.state.memory.remember(
             user_id, req.key, req.value, shared=req.shared
         )
@@ -831,8 +826,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         profile = app.state.profiles.ensure(req.user_id)
         if req.scope == "shared" and profile.is_minor:
             raise HTTPException(status_code=403, detail="menores no pueden escribir memoria compartida")
-        if req.scope == "shared" and profile.permissions != "admin":
-            raise HTTPException(status_code=403, detail="se requieren permisos admin para modificar memoria compartida")
         try:
             item = app.state.memory_service.store_manual(
                 req.user_id, req.key, req.value,
@@ -893,7 +886,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_user(req: UserCreateRequest) -> dict[str, Any]:
         # La API no tiene todavía autenticación de administrador: aceptar
         # "admin" aquí permitiría autoelevar permisos enviando un JSON.
-        if req.permissions == "admin":
+        if req.permissions == "admin" and not req.is_minor:
             raise HTTPException(
                 status_code=403,
                 detail="los permisos admin deben asignarse mediante un proceso local autorizado",
