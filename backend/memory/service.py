@@ -493,20 +493,23 @@ class MemoryService:
             self._db.query_one("SELECT * FROM memories WHERE id=?", (new_id,))
         )
 
-    def recall_key(self, user_id: str, key: str) -> str | None:
-        """Devuelve el valor de un recuerdo aprobado visible para el usuario.
+    def recall_key(
+        self, user_id: str, key: str, *, allow_shared: bool = False
+    ) -> str | None:
+        """Devuelve un recuerdo aprobado del perfil activo.
 
-        Busca primero en privados del usuario y luego en compartidos.
-        Solo estado 'approved' (nunca pending/conflict/rejected).
+        La memoria compartida solo se consulta cuando el llamador acredita
+        que el perfil tiene permiso para acceder a ella.
         """
+        shared_clause = " OR (scope='shared' AND owner_id=?)" if allow_shared else ""
+        params: tuple[Any, ...] = (key, user_id, SHARED_OWNER) if allow_shared else (key, user_id)
         row = self._db.query_one(
-            """SELECT value FROM memories
-               WHERE key=? AND status='approved' AND archived_at IS NULL
-                 AND ((scope='private' AND owner_id=?)
-                      OR (scope='shared' AND owner_id=?))
-               ORDER BY CASE scope WHEN 'private' THEN 0 ELSE 1 END
-               LIMIT 1""",
-            (key, user_id, SHARED_OWNER),
+            f"""SELECT value FROM memories
+                WHERE key=? AND status='approved' AND archived_at IS NULL
+                  AND (scope='private' AND owner_id=?{shared_clause})
+                ORDER BY CASE scope WHEN 'private' THEN 0 ELSE 1 END
+                LIMIT 1""",
+            params,
         )
         return row["value"] if row else None
 
