@@ -51,12 +51,17 @@ def _drain(buf: str, min_chars: int, max_chars: int, clause_min: int = 60, once:
                 break
             continue
         if len(buf) >= max_chars:
+            # Límite suave: cortar solo entre palabras. Esto permite que
+            # el primer fragmento salga aunque el modelo tarde en emitir
+            # puntuación; nunca se corta dentro de palabras o números.
             cut = buf.rfind(" ", 0, max_chars)
             if cut > min_chars:
                 frag = buf[:cut].strip()
                 if frag:
                     frags.append(frag)
                 buf = buf[cut:].lstrip()
+                if once:
+                    break
                 continue
         break
     return frags, buf
@@ -66,9 +71,10 @@ async def semantic_fragments(
     tokens: AsyncIterator[str],
     *,
     min_chars: int = 40,
-    max_chars: int = 180,
+    max_chars: int = 120,
     first_min_chars: int = 16,
     first_clause_min: int = 32,
+    first_max_chars: int = 72,
 ) -> AsyncIterator[str]:
     """Agrupa tokens async en fragmentos hablables (streaming LLM).
 
@@ -86,7 +92,7 @@ async def semantic_fragments(
             frags, buf = _drain(buf, min_chars, max_chars)
         else:
             frags, buf = _drain(
-                buf, first_min_chars, max_chars,
+                buf, first_min_chars, first_max_chars,
                 clause_min=first_clause_min, once=True,
             )
         for f in frags:
@@ -101,9 +107,10 @@ def semantic_fragments_sync(
     tokens: Iterator[str],
     *,
     min_chars: int = 40,
-    max_chars: int = 180,
+    max_chars: int = 120,
     first_min_chars: int = 16,
     first_clause_min: int = 32,
+    first_max_chars: int = 72,
 ) -> Iterator[str]:
     """Versión síncrona (tests / proveedores no async)."""
     buf = ""
@@ -114,7 +121,7 @@ def semantic_fragments_sync(
             frags, buf = _drain(buf, min_chars, max_chars)
         else:
             frags, buf = _drain(
-                buf, first_min_chars, max_chars,
+                buf, first_min_chars, first_max_chars,
                 clause_min=first_clause_min, once=True,
             )
         for f in frags:
