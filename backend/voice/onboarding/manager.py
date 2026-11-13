@@ -1816,8 +1816,8 @@ class OnboardingManager:
         except Exception as exc:  # noqa: BLE001
             print(f"Warning: Failed to clear conversation history: {exc}")
         
-        # TODO: Implementar notificación de finalización
-        await asyncio.sleep(3)
+        # No insertar una espera artificial: el TTS ya terminó de forma
+        # síncrona antes de llegar aquí. Restaurar el runtime inmediatamente.
         
         # CRÍTICO: Restaurar el estado de voz a STANDBY después del onboarding
         # Esto asegura que JARVIS vuelva a escuchar la wake word correctamente
