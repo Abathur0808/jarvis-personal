@@ -238,12 +238,12 @@ class VoiceManager:
         audio: AudioManager,
         stt: STTEngine,
         tts: TTSEngine,
-        chat_fn: Callable[[str, str], Awaitable[dict[str, str]]],
+        chat_fn: Callable[..., Awaitable[dict[str, str]]],
         config: VoiceConfig | None = None,
         voices_dir: Path | None = None,
         tts_alt: Any | None = None,
         tts_engines: dict[str, Any] | None = None,
-        chat_stream_fn: Callable[[str, str], Any] | None = None,
+        chat_stream_fn: Callable[..., Any] | None = None,
         fish_ws: Any | None = None,
         config_path: Path | None = None,
     ) -> None:
@@ -2264,6 +2264,37 @@ class VoiceManager:
             self._current_voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
         return self._current_voice_thread_id
 
+    def _invoke_chat_callback(self, callback, text: str):
+        """Invoca callbacks de chat nuevos y heredados sin romper su contrato.
+
+        Los callbacks de la aplicación aceptan un tercer argumento opcional
+        (thread_id) para conservar el historial de la sesión de voz. Algunos
+        consumidores y tests implementan el contrato histórico de dos
+        argumentos. Inspeccionar la firma permite dar compatibilidad sin
+        capturar un TypeError lanzado dentro del propio callback.
+        """
+        import inspect
+
+        user_id = self.config.user_id
+        thread_id = self._get_voice_thread_id()
+        try:
+            signature = inspect.signature(callback)
+        except (TypeError, ValueError):
+            # Para callables no introspectables, usar el contrato extendido.
+            return callback(user_id, text, thread_id)
+
+        try:
+            signature.bind(user_id, text, thread_id)
+        except TypeError:
+            try:
+                signature.bind(user_id, text, thread_id=thread_id)
+            except TypeError:
+                # Verificar el contrato antiguo antes de invocar.
+                signature.bind(user_id, text)
+                return callback(user_id, text)
+            return callback(user_id, text, thread_id=thread_id)
+        return callback(user_id, text, thread_id)
+
     def _transcribe(
         self,
         segment: np.ndarray,
@@ -2522,8 +2553,7 @@ class VoiceManager:
             # Mantener un hilo estable durante la sesión de voz. Crear uno
             # por turno aislaba el historial y hacía que JARVIS olvidara
             # lo dicho apenas respondía por primera vez.
-            voice_thread_id = self._get_voice_thread_id()
-            result = asyncio.run(self._chat_fn(self.config.user_id, text, voice_thread_id))
+            result = asyncio.run(self._invoke_chat_callback(self._chat_fn, text))
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro: {exc}"
             self._cycle_event("brain_failed", error=str(exc))
@@ -2599,8 +2629,7 @@ class VoiceManager:
             # Un hilo persistente por sesión de voz, no uno nuevo por
             # intervención. Así el historial de turnos anteriores sigue
             # disponible para preguntas de seguimiento y datos personales.
-            voice_thread_id = self._get_voice_thread_id()
-            stream = self._chat_stream_fn(self.config.user_id, text, voice_thread_id)
+            stream = self._invoke_chat_callback(self._chat_stream_fn, text)
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro(stream): {exc}"
             self._cycle_event("brain_failed", error=str(exc)[:200])
