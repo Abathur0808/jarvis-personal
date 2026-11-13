@@ -1839,13 +1839,23 @@ class OnboardingManager:
                 # La confianza primaria se calcula solo con las dos pruebas
                 # donde se espera reconocer al usuario; una voz externa o el
                 # eco no deben inflar la puntuación biométrica.
-                confidences = [
-                    resistance[name].get("confidence", 0)
-                    for name in ("user_only", "user_with_noise")
-                    if name in resistance
-                    and resistance[name].get("captured", False)
-                    and resistance[name].get("is_verified", False)
-                ]
+                expected_primary = ("user_only", "user_with_noise")
+                if any(name in resistance for name in expected_primary):
+                    confidences = [
+                        resistance[name].get("confidence", 0)
+                        for name in expected_primary
+                        if name in resistance
+                        and resistance[name].get("captured", False)
+                        and resistance[name].get("is_verified", False)
+                    ]
+                else:
+                    # Compatibilidad con estados antiguos guardados antes de
+                    # que las pruebas tuvieran nombres y flag captured.
+                    confidences = [
+                        result.get("confidence", 0)
+                        for result in resistance.values()
+                        if isinstance(result, dict) and result.get("is_verified", False)
+                    ]
                 if confidences:
                     speaker_confidence = sum(confidences) / len(confidences)
                     if speaker_confidence > 0.7:
@@ -2118,8 +2128,28 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
 
     async def _restore_voice_state(self) -> None:
-        """Compatibilidad con el punto de restauración usado por el paso final."""
-        await self._restore_voice_runtime()
+        """Restaura el runtime tras el onboarding o un paso final invocado aislado."""
+        if self._voice_paused_for_onboarding or self._onboarding_capture_stream_started:
+            await self._restore_voice_runtime()
+            return
+
+        # Compatibilidad con llamadas directas del paso de finalización y tests
+        # donde el runtime no pasó por _suspend_voice_runtime().
+        voice = self._voice_manager
+        if voice is None:
+            return
+        state = getattr(voice, "state", None)
+        if state is None:
+            return
+        config = getattr(voice, "config", None)
+        user_id = self._state_manager.state.user_id
+        if user_id and config is not None and hasattr(config, "user_id"):
+            config.user_id = user_id
+        state.set(
+            VoiceState.STANDBY
+            if getattr(config, "wake_mode", None) == "whisper"
+            else VoiceState.LISTENING
+        )
     
     async def run_single_step(self, step: OnboardingStep) -> OnboardingResult:
         """Ejecuta un solo paso del onboarding."""
