@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
+from functools import wraps
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,6 +74,14 @@ class VerificationResult:
         }
 
 
+def _locked(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class SpeakerVerifier:
     """Verificador de hablantes usando SpeechBrain ECAPA-TDNN.
     
@@ -96,6 +106,7 @@ class SpeakerVerifier:
         
         self._model = None
         self._embeddings: dict[str, SpeakerEmbedding] = {}
+        self._lock = threading.RLock()
         self._load_embeddings()
     
     def _resolve_device(self, device: str) -> torch.device:
@@ -106,6 +117,7 @@ class SpeakerVerifier:
             return torch.device("cpu")
         return torch.device(device)
     
+    @_locked
     def prepare(self) -> None:
         """Carga y prepara ECAPA-TDNN antes de iniciar una captura biométrica.
 
@@ -115,6 +127,7 @@ class SpeakerVerifier:
         """
         self._load_model()
 
+    @_locked
     def _load_model(self) -> None:
         """Carga el modelo ECAPA-TDNN de SpeechBrain."""
         if self._model is not None:
@@ -163,6 +176,7 @@ class SpeakerVerifier:
                 "el archivo original se conserva y la verificación debe permanecer bloqueada."
             ) from exc
 
+    @_locked
     def _save_embeddings(self) -> None:
         """Guarda embeddings con reemplazo atómico para evitar JSON truncados."""
         embeddings_file = self._model_cache_dir / "embeddings.json"
@@ -216,6 +230,7 @@ class SpeakerVerifier:
         
         return embedding
     
+    @_locked
     def register_speaker(
         self,
         speaker_id: str,
@@ -304,6 +319,7 @@ class SpeakerVerifier:
         
         return speaker_embedding
     
+    @_locked
     def verify_speaker(
         self,
         audio: np.ndarray,
@@ -357,6 +373,7 @@ class SpeakerVerifier:
             threshold=threshold,
         )
     
+    @_locked
     def update_speaker(
         self,
         speaker_id: str,
@@ -395,6 +412,7 @@ class SpeakerVerifier:
         
         return self._embeddings[speaker_id]
     
+    @_locked
     def delete_speaker(self, speaker_id: str) -> bool:
         """Elimina un hablante registrado."""
         if speaker_id in self._embeddings:
@@ -403,10 +421,12 @@ class SpeakerVerifier:
             return True
         return False
     
+    @_locked
     def list_speakers(self) -> list[str]:
         """Lista todos los hablantes registrados."""
         return list(self._embeddings.keys())
     
+    @_locked
     def get_speaker_info(self, speaker_id: str) -> dict[str, Any] | None:
         """Obtiene información de un hablante."""
         if speaker_id not in self._embeddings:
@@ -421,6 +441,7 @@ class SpeakerVerifier:
             "embedding_dim": len(emb.embedding),
         }
     
+    @_locked
     def clear_all(self) -> None:
         """Elimina todos los perfiles de hablantes."""
         self._embeddings.clear()
