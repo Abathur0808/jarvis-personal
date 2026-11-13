@@ -294,6 +294,14 @@ class OnboardingManager:
     def cancel_onboarding(self) -> bool:
         """Solicita cancelación real y libera una captura que esté esperando."""
         if not self._is_running:
+            # El asistente puede estar entre pasos manuales: no hay coroutine
+            # activa que cancelar, pero sí una configuración pendiente.
+            if self._state_manager.state.status == OnboardingStatus.IN_PROGRESS:
+                self._state_manager.pause_onboarding()
+                self._show_instruction(
+                    "Configuración pausada. Puedes retomarla cuando estés listo."
+                )
+                return True
             return False
         self._cancel_event.set()
         self._async_cancel_event.set()
@@ -400,6 +408,7 @@ class OnboardingManager:
             listener = _on_capture_block
             self._active_capture_wakeup = done
             add_listener(listener)
+            self._check_cancelled()
 
             loop = asyncio.get_running_loop()
             completed = await loop.run_in_executor(
@@ -1860,10 +1869,12 @@ class OnboardingManager:
                     error=f"step_not_passed:{step.value}",
                     data={"state": state.to_dict()},
                 )
+            if step == OnboardingStep.COMPLETION:
+                self._state_manager.complete_onboarding()
             return OnboardingResult(
                 success=True,
                 message=f"Step {step.value} completed",
-                data={"state": state.to_dict()},
+                data={"state": self._state_manager.state.to_dict()},
             )
         
         except OnboardingCancelled:
