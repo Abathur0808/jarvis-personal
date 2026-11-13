@@ -67,6 +67,7 @@ class OnboardingManager:
         self._user_response_received = False
         self._waiting_for_user = False
         self._capture_device_index: int | None = None
+        self._current_instruction = ""
     
     async def _speak(self, text: str) -> None:
         """Hace que JARVIS hable usando el VoiceManager."""
@@ -142,7 +143,8 @@ class OnboardingManager:
             self._progress_callback(progress, message)
     
     def _show_instruction(self, instruction: str) -> None:
-        """Muestra una instrucción al usuario."""
+        """Actualiza la instrucción visible y notifica a la UI."""
+        self._current_instruction = instruction
         if self._instruction_callback:
             self._instruction_callback(instruction)
     
@@ -1664,6 +1666,7 @@ class OnboardingManager:
             "completed_steps": [s.value for s in state.completed_steps],
             "failed_steps": [s.value for s in state.failed_steps],
             "user_name": state.user_name,
+            "instruction": self._current_instruction,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
         }
