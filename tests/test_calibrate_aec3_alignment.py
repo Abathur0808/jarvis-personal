@@ -5,6 +5,11 @@ from scripts.calibrate_aec3 import (
     _telemetry_is_continuous,
 )
 from backend.voice.temporal_diag import TemporalTelemetry
+from backend.voice.calibration_store import (
+    CalibrationProfile,
+    PROFILE_STATE_READY,
+    PROFILE_STATE_STRUCTURAL,
+)
 
 
 def test_correct_delay_subtracts_capture_preroll():
@@ -58,3 +63,32 @@ def test_output_telemetry_uses_dac_timestamp_not_zero_adc_timestamp():
         buffer_timestamp="output_buffer_dac",
     )
     assert telemetry.snapshot()["pa_buffer_time"]["first"] == 100.125
+
+def _valid_profile(**overrides):
+    values = {
+        "combination_id": "test-combination",
+        "mic_stable_id": "WASAPI|mic",
+        "out_stable_id": "MME|speaker",
+        "sample_rate": 16000,
+        "hostapi_in": "WASAPI",
+        "hostapi_out": "MME",
+        "aec3_delay_ms": 120.0,
+        "total_observed_ms": 120.0,
+        "aec3_alignment_delay_ms": 120.0,
+        "separation_reliable": True,
+        "schema_version": 2,
+    }
+    values.update(overrides)
+    return CalibrationProfile(**values)
+
+
+def test_legacy_v2_profile_without_alignment_proof_is_not_ready():
+    assert _valid_profile().profile_state() == PROFILE_STATE_STRUCTURAL
+
+
+def test_profile_requires_both_alignment_and_continuity_proofs():
+    profile = _valid_profile(
+        timestamp_alignment_valid=True,
+        callback_continuity_valid=True,
+    )
+    assert profile.profile_state() == PROFILE_STATE_READY
