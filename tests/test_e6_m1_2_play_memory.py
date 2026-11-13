@@ -381,6 +381,45 @@ def test_stt_legitimate_still_accepted(tmp_path):
     assert _events_of(vm, "chat_started")
 
 
+def test_standby_wake_word_only_requires_biometric_verification(tmp_path):
+    mgr, _audio, _stt = _manager(
+        tmp_path, transcript="JARVIS", wake_mode="whisper"
+    )
+    acknowledgements = []
+    mgr._wake.check = lambda _text: True
+    mgr._wake.strip_wake_word = lambda _text: ""
+    mgr._play_wake_ack = lambda: acknowledgements.append(True)
+    mgr._verify_active_speaker = lambda _segment: False
+    mgr._require_speaker_verification = True
+    mgr.state.set(VoiceState.STANDBY)
+
+    mgr._handle_segment(_seg())
+
+    assert acknowledgements == []
+    assert _events_of(mgr, "wake_word_only_rejected")
+    assert not _events_of(mgr, "wake_word_only_acknowledged")
+    assert mgr.state.state == VoiceState.STANDBY
+
+
+def test_standby_wake_word_only_acknowledges_verified_speaker(tmp_path):
+    mgr, _audio, _stt = _manager(
+        tmp_path, transcript="JARVIS", wake_mode="whisper"
+    )
+    acknowledgements = []
+    mgr._wake.check = lambda _text: True
+    mgr._wake.strip_wake_word = lambda _text: ""
+    mgr._play_wake_ack = lambda: acknowledgements.append(True)
+    mgr._verify_active_speaker = lambda _segment: True
+    mgr._require_speaker_verification = True
+    mgr.state.set(VoiceState.STANDBY)
+
+    mgr._handle_segment(_seg())
+
+    assert acknowledgements == [True]
+    assert _events_of(mgr, "wake_word_only_acknowledged")
+    assert mgr.state.state == VoiceState.LISTENING
+
+
 def test_wake_word_only_does_not_acknowledge_unverified_speaker(tmp_path):
     mgr, _audio, _tts = _manager(transcript="JARVIS", wake_mode="manual")
     acknowledgements = []
