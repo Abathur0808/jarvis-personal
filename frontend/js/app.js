@@ -586,6 +586,15 @@
         });
         try {
           await post("/voice/config", body);
+          if (body.user_id) {
+            state.memUser = body.user_id;
+            const profileSelect = $("mem-user");
+            if (profileSelect) profileSelect.value = body.user_id;
+            loadMemories();
+            connectAgentStream();
+            restoreTaskCards();
+            restoreChatHistory();
+          }
           $("cfg-msg").textContent = "GUARDADO — algunos cambios requieren reiniciar la escucha.";
         } catch (e) { $("cfg-msg").textContent = "Error: " + e.message; }
       };
