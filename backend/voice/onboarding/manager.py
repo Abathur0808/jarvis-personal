@@ -1977,7 +1977,11 @@ class OnboardingManager:
                 await asyncio.sleep(delay_before_capture)
 
             self._show_instruction(f"🎙️ ESCUCHANDO: {instruction}")
-            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            audio = await self._capture_audio_sample(
+                duration=8.0,
+                sample_rate=16000,
+                speech_aware=True,
+            )
             if audio is None:
                 resistance_results[test_key] = {
                     "is_verified": False,
