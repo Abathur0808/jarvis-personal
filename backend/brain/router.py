@@ -30,6 +30,9 @@ def capabilities_for(provider_name: str) -> ProviderCapabilities:
         "groq": ProviderCapabilities(
             name="groq", supports_vision=True, supports_tools=True, supports_streaming=True
         ),
+        # Gemini implementa generación incremental; visión y tools no se
+        # anuncian hasta que el adaptador soporte esos payloads.
+        "gemini": ProviderCapabilities(name="gemini", supports_streaming=True),
     }
     return table.get(provider_name, ProviderCapabilities(name=provider_name))
 
