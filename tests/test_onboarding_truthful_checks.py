@@ -130,3 +130,27 @@ async def test_single_step_returns_failure_when_step_was_marked_failed():
 
     assert result.success is False
     assert result.error == "step_not_passed:welcome"
+
+
+@pytest.mark.asyncio
+async def test_full_onboarding_stops_after_first_failed_step():
+    state = SimpleNamespace(
+        failed_steps={OnboardingStep.IDENTITY},
+        completed_steps={OnboardingStep.WELCOME},
+        to_dict=lambda: {"failed_steps": ["identity"], "completed_steps": ["welcome"]},
+    )
+    state_manager = MagicMock()
+    state_manager.state = state
+    onboarding = OnboardingManager(state_manager=state_manager)
+    onboarding._run_welcome_step = AsyncMock()
+    onboarding._run_identity_step = AsyncMock()
+    onboarding._run_microphone_setup_step = AsyncMock()
+
+    result = await onboarding.start_onboarding()
+
+    assert result.success is False
+    assert result.error == "step_not_passed:identity"
+    onboarding._run_welcome_step.assert_awaited_once()
+    onboarding._run_identity_step.assert_awaited_once()
+    onboarding._run_microphone_setup_step.assert_not_awaited()
+    state_manager.fail_onboarding.assert_called_once()
