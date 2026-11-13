@@ -248,7 +248,8 @@ class OnboardingManager:
                 )
                 self._onboarding_capture_stream_started = True
             except Exception:
-                self._voice_paused_for_onboarding = False
+                # Mantener el flag: el finally del flujo debe reabrir el motor
+                # normal aunque haya fallado el stream temporal del onboarding.
                 raise
 
     async def _restore_voice_runtime(self) -> None:
@@ -1886,15 +1887,10 @@ class OnboardingManager:
         
         finally:
             self._is_running = False
-            state = self._state_manager.state
-            # Mantener el runtime aislado entre pasos correctos del asistente.
-            # Si un paso falla/cancela o termina el onboarding, reactivar voz.
-            if (
-                step == OnboardingStep.COMPLETION
-                or step in state.failed_steps
-                or self._cancel_event.is_set()
-            ):
-                await self._restore_voice_runtime()
+            # Cada paso manual es una operación completa: devolver siempre
+            # el micrófono/worker al uso normal. El siguiente paso volverá a
+            # suspenderlos antes de capturar para evitar dos consumidores.
+            await self._restore_voice_runtime()
     
     def get_status(self) -> dict[str, Any]:
         """Obtiene el estado actual del onboarding."""
