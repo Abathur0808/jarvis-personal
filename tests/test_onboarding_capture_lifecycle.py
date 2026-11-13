@@ -15,6 +15,7 @@ from backend.voice.onboarding.state import (
     OnboardingStep,
 )
 from backend.voice.state import VoiceState, VoiceStateManager
+from backend.voice.speaker.verification import SpeakerVerifier
 
 
 class FakeInputDevice:
@@ -451,6 +452,18 @@ async def test_speech_aware_capture_rejects_silence_without_waiting_for_full_phr
     assert captured is None
     assert "No detecté voz" in manager._current_error
     assert not audio.listeners
+
+
+
+
+def test_speaker_verifier_prepare_loads_model_without_extracting_embedding(monkeypatch):
+    verifier = SpeakerVerifier.__new__(SpeakerVerifier)
+    loaded = []
+    monkeypatch.setattr(verifier, "_load_model", lambda: loaded.append(True))
+
+    verifier.prepare()
+
+    assert loaded == [True]
 
 
 def test_biometric_retry_model_warmup_happens_before_phrase_capture():
