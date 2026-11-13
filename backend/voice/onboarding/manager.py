@@ -1114,13 +1114,25 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
             return
         
-        # Listar dispositivos disponibles
+        # Enumerar/resolver dispositivos fuera del event loop: PortAudio
+        # puede tardar al consultar WASAPI/USB y congelaría los endpoints de estado.
         try:
-            devices = self._audio_manager.list_devices()
-            input_devices = [d for d in devices if d.max_input_channels > 0]
-        
+            loop = asyncio.get_running_loop()
+
+            def _resolve_microphone():
+                available = self._audio_manager.list_devices()
+                candidates = [d for d in available if d.max_input_channels > 0]
+                selected = self._select_configured_input_device(candidates)
+                return candidates, selected
+
+            resolve_future = loop.run_in_executor(None, _resolve_microphone)
+            input_devices, selected_device = await self._await_operation(
+                resolve_future,
+                timeout=12.0,
+                label="detección de dispositivos de entrada",
+            )
         except Exception as exc:
-            self._show_error(f"Failed to list audio devices: {exc}")
+            self._show_error(f"No se pudieron enumerar los micrófonos: {exc}")
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
             return
         
@@ -1135,7 +1147,6 @@ class OnboardingManager:
             for i, d in enumerate(input_devices[:8])
         ])
 
-        selected_device = self._select_configured_input_device(input_devices)
         if selected_device is None:
             self._show_error("No pude resolver un micrófono de entrada válido.")
             self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
@@ -1164,13 +1175,29 @@ class OnboardingManager:
         if needs_sync:
             updater = getattr(self._voice_manager, "update_config", None)
             if callable(updater) and stable_id:
-                updater(
-                    input_device=device_index,
-                    input_device_id=stable_id,
-                    input_device_mode="manual",
+                update_future = asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda: updater(
+                        input_device=device_index,
+                        input_device_id=stable_id,
+                        input_device_mode="manual",
+                    ),
+                )
+                await self._await_operation(
+                    update_future,
+                    timeout=8.0,
+                    label="actualización de micrófono",
                 )
             else:
-                self._audio_manager.set_devices(input_device=device_index)
+                set_future = asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda: self._audio_manager.set_devices(input_device=device_index),
+                )
+                await self._await_operation(
+                    set_future,
+                    timeout=5.0,
+                    label="selección de micrófono",
+                )
 
             # VoiceManager está deliberadamente pausado durante el onboarding;
             # update_config() por sí solo no reinicia un stream en estado DISABLED.
