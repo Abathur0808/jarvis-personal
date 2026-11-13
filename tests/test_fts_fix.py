@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from backend.memory.database import Database
-from backend.memory.fts import sanitize_fts_query
+from backend.memory.fts import sanitize_fts_query, sanitize_recall_query
 from backend.memory.repository import MemoryRepository
 from backend.memory.service import MemoryService
 
@@ -93,3 +93,15 @@ def test_search_messages_empty_query(tmp_path):
     repo.add_message("alice", "user", "hola")
     assert repo.search_messages("alice", "", limit=5) == []
     assert repo.search_messages("alice", "¿?!", limit=5) == []
+
+
+def test_recall_query_removes_conversational_stopwords():
+    assert sanitize_recall_query("¿Qué hora es?") == "hora"
+    assert sanitize_recall_query("¿Qué recuerdas de mí?") == ""
+    assert sanitize_recall_query("¿Cuál es mi comida favorita?") == "comida OR favorita"
+
+
+def test_common_question_words_do_not_recall_unrelated_memory(tmp_path):
+    svc = MemoryService(Database(tmp_path / "stopwords.db"))
+    svc.store_manual("alice", "favorite_food", "mi comida favorita es pizza")
+    assert svc.retrieve_for_context("alice", "¿qué hora es?") == []
