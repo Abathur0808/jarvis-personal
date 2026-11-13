@@ -405,3 +405,24 @@ def test_resistance_scoring_rejects_external_voice_false_acceptance():
     assert passed is False
     assert passed_count == 3
     assert success_rate == 0.75
+
+
+@pytest.mark.asyncio
+async def test_onboarding_tts_preserves_disabled_voice_state(tmp_path):
+    class FakeSpeechVoice:
+        def __init__(self):
+            self.state = VoiceStateManager(VoiceState.DISABLED)
+
+        def speak_text(self, _text):
+            self.state.set(VoiceState.SPEAKING)
+            self.state.set(VoiceState.STANDBY)
+
+    voice = FakeSpeechVoice()
+    manager = OnboardingManager(
+        voice_manager=voice,
+        state_manager=OnboardingStateManager(state_file=tmp_path / "state.json"),
+    )
+
+    await manager._speak("Prueba de estado TTS")
+
+    assert voice.state.state is VoiceState.DISABLED
