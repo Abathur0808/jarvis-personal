@@ -79,6 +79,7 @@ class OnboardingManager:
         self._async_cancel_event = asyncio.Event()
         self._active_capture_wakeup: threading.Event | None = None
         self._voice_was_active = False
+        self._voice_initial_state: Any | None = None
         self._voice_paused_for_onboarding = False
         self._onboarding_capture_stream_started = False
         self._capture_active = False
@@ -112,6 +113,9 @@ class OnboardingManager:
         self._check_cancelled()
         if not self._voice_manager or not hasattr(self._voice_manager, "speak_text"):
             return
+
+        voice_state = getattr(self._voice_manager, "state", None)
+        previous_state = getattr(voice_state, "state", None)
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(None, self._voice_manager.speak_text, text)
         try:
@@ -119,12 +123,36 @@ class OnboardingManager:
             self._current_error = None
         except asyncio.TimeoutError as exc:
             self._show_error("La reproducción de voz no respondió en 35 segundos.")
+            cancel_speech = getattr(self._voice_manager, "_speak_cancel", None)
+            if cancel_speech is not None:
+                cancel_speech.set()
+            audio = getattr(self._voice_manager, "_audio", None)
+            if audio is not None and callable(getattr(audio, "stop_playback", None)):
+                audio.stop_playback()
+            try:
+                await asyncio.wait_for(asyncio.shield(future), timeout=5.0)
+            except Exception:  # noqa: BLE001 - el TTS ya fue cancelado
+                pass
             raise TimeoutError("onboarding_tts_timeout") from exc
         except OnboardingCancelled:
+            try:
+                await asyncio.wait_for(asyncio.shield(future), timeout=5.0)
+            except Exception:  # noqa: BLE001 - cancelación del TTS solicitada
+                pass
             raise
         except Exception as exc:
             # Un error puntual del TTS se registra; no debe bloquear captura.
             self._show_error(f"No se pudo reproducir la instrucción de voz: {exc}")
+        finally:
+            # speak_text() cambia el estado global a SPEAKING y luego a idle.
+            # Durante el onboarding el worker conversacional está pausado;
+            # conservar el estado previo evita mostrar una escucha ficticia.
+            if (
+                previous_state is not None
+                and voice_state is not None
+                and future.done()
+            ):
+                voice_state.set(previous_state)
         self._check_cancelled()
 
     async def _transcribe_audio(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
@@ -223,6 +251,7 @@ class OnboardingManager:
         self._show_instruction("Preparando el micrófono para la configuración...")
         voice = self._voice_manager
         state = getattr(voice, "state", None) if voice is not None else None
+        self._voice_initial_state = getattr(state, "state", None)
         # No interrumpir una consulta/TTS que ya esté en curso. Darle una
         # ventana acotada para cerrar antes de tomar el control exclusivo del mic.
         busy_states = {
@@ -343,6 +372,13 @@ class OnboardingManager:
                 self._onboarding_capture_stream_started = False
 
         if not self._voice_paused_for_onboarding:
+            # Si JARVIS estaba desactivado antes de empezar, el TTS de las
+            # instrucciones no debe dejarlo accidentalmente en STANDBY.
+            if self._voice_manager is not None and self._voice_initial_state is not None:
+                state = getattr(self._voice_manager, "state", None)
+                if state is not None:
+                    state.set(self._voice_initial_state)
+            self._voice_initial_state = None
             return
 
         voice = self._voice_manager
@@ -366,6 +402,7 @@ class OnboardingManager:
             self._show_error(f"No se pudo reactivar el motor de voz: {exc}")
         finally:
             self._voice_was_active = False
+            self._voice_initial_state = None
             self._voice_paused_for_onboarding = False
 
     def cancel_onboarding(self) -> bool:
