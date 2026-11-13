@@ -673,7 +673,12 @@ class OnboardingManager:
                         block_rms = float(
                             np.sqrt(np.mean(np.square(signal), dtype=np.float64))
                         )
-                        is_speech = block_rms >= 0.0025
+                        block_peak = float(np.max(np.abs(signal)))
+                        # Mantener el detector alineado con el validador final:
+                        # RMS >= 0.002 y peak >= 0.005. Antes el detector pedía
+                        # 0.0025 y podía esperar hasta el timeout con una señal
+                        # débil que el validador posterior sí consideraba válida.
+                        is_speech = block_rms >= 0.002 and block_peak >= 0.005
 
                         if not speech_started:
                             # Mantener pre-roll para no cortar la consonante
