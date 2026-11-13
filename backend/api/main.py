@@ -1525,6 +1525,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     voice_manager=app.state.voice if app.state.voice else None,
                     stt_engine=app.state.voice._stt if app.state.voice else None,
                 )
+                # Recuperar la identidad persistida antes de activar la
+                # política biométrica. Migra instalaciones que completaron
+                # onboarding antes de que el perfil se persistiera en SQLite.
+                if (
+                    app.state.voice is not None
+                    and app.state.onboarding_manager.state.user_id
+                ):
+                    app.state.voice.update_config(
+                        user_id=app.state.onboarding_manager.state.user_id
+                    )
+
                 # Al iniciar con onboarding ya completado, restaurar también
                 # la barrera biométrica del runtime de voz.
                 if app.state.voice is not None:
