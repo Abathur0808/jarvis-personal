@@ -128,7 +128,7 @@ class GeminiProvider:
         except Exception:
             text = None
         if isinstance(text, str) and text.strip():
-            return text.strip()
+            return text
 
         chunks: list[str] = []
         for candidate in getattr(response, "candidates", None) or []:
@@ -140,7 +140,7 @@ class GeminiProvider:
                     part_text = None
                 if isinstance(part_text, str) and part_text:
                     chunks.append(part_text)
-        return "".join(chunks).strip()
+        return "".join(chunks)
 
     @staticmethod
     def _usage_stats(response: Any) -> dict[str, int]:
@@ -178,7 +178,7 @@ class GeminiProvider:
                 contents=contents,
                 config=self._generation_config(system, max_tokens),
             )
-            text = self._extract_text(response)
+            text = self._extract_text(response).strip()
             if not text:
                 finish = ""
                 candidates = getattr(response, "candidates", None) or []
