@@ -299,3 +299,22 @@ def test_audio_play_polls_cancel_check_while_stream_is_active(monkeypatch):
 
     assert cancel_calls, "cancel_check debe consultarse durante playback"
     assert created and created[0].stopped and created[0].closed
+
+
+def test_lower_rms_threshold_still_rejects_low_speech_probability_echo():
+    controller = InterruptionController()
+    start = 200.0
+    fired = False
+    for index in range(20):
+        fired = controller.process_block(
+            now=start + index * 0.032,
+            near_rms=0.02,
+            clean_rms=0.01,
+            speech_prob=0.2,
+            far_rms=0.05,
+            playing=True,
+            generation=8,
+            block_ms=32.0,
+        ) or fired
+    assert not fired
+    assert controller.stats["interrupts"] == 0
