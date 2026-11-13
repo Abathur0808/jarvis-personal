@@ -75,11 +75,30 @@ class OnboardingManager:
         self._current_instruction = ""
         self._current_error: str | None = None
         self._cancel_event = threading.Event()
+        self._async_cancel_event = asyncio.Event()
         self._active_capture_wakeup: threading.Event | None = None
     
     def _check_cancelled(self) -> None:
         if self._cancel_event.is_set():
             raise OnboardingCancelled("onboarding_cancelled")
+
+    async def _await_operation(self, future: Any, timeout: float, label: str) -> Any:
+        """Espera una operación de worker sin bloquear el loop y admite cancelación."""
+        cancel_waiter = asyncio.create_task(self._async_cancel_event.wait())
+        try:
+            done, _pending = await asyncio.wait(
+                {future, cancel_waiter},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_waiter in done and self._async_cancel_event.is_set():
+                raise OnboardingCancelled("onboarding_cancelled")
+            if future in done:
+                return future.result()
+            raise asyncio.TimeoutError(f"{label} excedió {timeout:.0f} segundos")
+        finally:
+            if not cancel_waiter.done():
+                cancel_waiter.cancel()
 
     async def _speak(self, text: str) -> None:
         """Reproduce TTS con límite; evita dejar un paso esperando indefinidamente."""
@@ -89,7 +108,7 @@ class OnboardingManager:
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(None, self._voice_manager.speak_text, text)
         try:
-            await asyncio.wait_for(asyncio.shield(future), timeout=35.0)
+            await self._await_operation(future, timeout=35.0, label="TTS")
         except asyncio.TimeoutError as exc:
             self._show_error("La reproducción de voz no respondió en 35 segundos.")
             raise TimeoutError("onboarding_tts_timeout") from exc
@@ -111,7 +130,7 @@ class OnboardingManager:
             lambda: self._stt_engine.transcribe(audio, sample_rate=sample_rate),
         )
         try:
-            text = await asyncio.wait_for(asyncio.shield(future), timeout=30.0)
+            text = await self._await_operation(future, timeout=30.0, label="STT")
             if isinstance(text, dict):
                 text = text.get("text", "")
             self._check_cancelled()
@@ -185,6 +204,7 @@ class OnboardingManager:
         if not self._is_running:
             return False
         self._cancel_event.set()
+        self._async_cancel_event.set()
         wakeup = self._active_capture_wakeup
         if wakeup is not None:
             wakeup.set()
@@ -486,6 +506,7 @@ class OnboardingManager:
         
         self._is_running = True
         self._cancel_event.clear()
+        self._async_cancel_event.clear()
         self._current_error = None
         self._state_manager.start_onboarding()
         
@@ -761,6 +782,7 @@ class OnboardingManager:
                     if len(normalized_words) >= 2:
                         accepted_audio = audio
                         accepted_transcript = transcript
+                        self._current_error = None
                         break
 
                 self._show_error(
@@ -814,7 +836,7 @@ class OnboardingManager:
                     quality_threshold=0.005,
                 ),
             )
-            await asyncio.wait_for(asyncio.shield(registration), timeout=90.0)
+            await self._await_operation(registration, timeout=90.0, label="registro biométrico")
             self._check_cancelled()
             
             # Crear perfil
@@ -1279,7 +1301,7 @@ class OnboardingManager:
                 None,
                 lambda: self._speaker_verifier.verify_speaker(audio, sample_rate=16000),
             )
-            result = await asyncio.wait_for(asyncio.shield(verification), timeout=45.0)
+            result = await self._await_operation(verification, timeout=45.0, label="verificación biométrica")
             self._check_cancelled()
             matched_id = getattr(result, "speaker_id", None) or getattr(result, "best_match_id", None)
             verified = bool(result.is_verified)
@@ -1783,6 +1805,7 @@ class OnboardingManager:
         
         self._is_running = True
         self._cancel_event.clear()
+        self._async_cancel_event.clear()
         self._current_error = None
         self._state_manager.begin_step(step)
         
