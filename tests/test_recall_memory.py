@@ -29,9 +29,10 @@ def test_recall_key_other_user_cannot_see_private(svc):
     assert svc.recall_key("ana", "dato_privado") is None
 
 
-def test_recall_key_shared_visible(svc):
+def test_recall_key_shared_requires_permission(svc):
     svc.store_manual("default", "dato_familiar", "info compartida", scope="shared")
-    assert svc.recall_key("ana", "dato_familiar") == "info compartida"
+    assert svc.recall_key("ana", "dato_familiar") is None
+    assert svc.recall_key("ana", "dato_familiar", allow_shared=True) == "info compartida"
 
 
 def test_recall_key_pending_not_returned(svc):
