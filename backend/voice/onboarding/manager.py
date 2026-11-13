@@ -66,6 +66,7 @@ class OnboardingManager:
         self._current_task: asyncio.Task | None = None
         self._user_response_received = False
         self._waiting_for_user = False
+        self._capture_device_index: int | None = None
     
     async def _speak(self, text: str) -> None:
         """Hace que JARVIS hable usando el VoiceManager."""
@@ -85,14 +86,14 @@ class OnboardingManager:
         
         try:
             # STT es síncrono, lo ejecutamos en un thread separado
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             text = await loop.run_in_executor(
-                None, 
-                self._stt_engine.transcribe, 
-                audio, 
-                sample_rate=sample_rate
+                None,
+                lambda: self._stt_engine.transcribe(audio, sample_rate=sample_rate),
             )
-            return text.strip()
+            if isinstance(text, dict):
+                text = text.get("text", "")
+            return str(text or "").strip()
         except Exception as exc:
             print(f"Warning: STT failed during onboarding: {exc}")
             return ""
@@ -172,23 +173,41 @@ class OnboardingManager:
             # Usar sounddevice directamente para captura simple
             import sounddevice as sd
             
-            # Obtener dispositivo de entrada configurado
-            device = self._audio_manager.input_device
+            # Resolver una sola vez el micrófono físico configurado por JARVIS.
+            # El entrenamiento biométrico ocurre antes del paso visual de selección:
+            # nunca debemos caer silenciosamente en "Microsoft Sound Mapper".
+            device = self._capture_device_index
             if device is None:
-                device = sd.default.device[0]
-            
-            # Capturar audio
+                devices = self._audio_manager.list_devices()
+                input_devices = [
+                    item for item in devices
+                    if getattr(item, "max_input_channels", 0) > 0
+                ]
+                selected = self._select_configured_input_device(input_devices)
+                if selected is None:
+                    raise RuntimeError("No hay un dispositivo de entrada válido configurado")
+                device = int(selected.index)
+                self._capture_device_index = device
+                if getattr(self._audio_manager, "input_device", None) != device:
+                    self._audio_manager.set_devices(input_device=device)
+
+            # sounddevice.rec / wait son bloqueantes: ejecutarlos fuera del event loop
+            # para que el backend siga atendiendo estado, cancelación y UI.
             num_samples = int(sample_rate * duration)
-            audio_data = sd.rec(
-                num_samples,
-                samplerate=sample_rate,
-                channels=1,
-                dtype='float32',
-                device=device
-            )
-            sd.wait()  # Esperar a que termine la grabación
-            
-            audio_array = audio_data.flatten()
+
+            def _record() -> np.ndarray:
+                audio_data = sd.rec(
+                    num_samples,
+                    samplerate=sample_rate,
+                    channels=1,
+                    dtype="float32",
+                    device=device,
+                )
+                sd.wait()
+                return np.asarray(audio_data, dtype=np.float32).reshape(-1)
+
+            loop = asyncio.get_running_loop()
+            audio_array = await loop.run_in_executor(None, _record)
             
             # Validar calidad del audio
             if not self._validate_audio_quality(audio_array, sample_rate):
@@ -297,28 +316,31 @@ class OnboardingManager:
         Returns:
             True si el audio es de calidad suficiente
         """
-        if audio is None or len(audio) == 0:
+        if audio is None or len(audio) == 0 or sample_rate <= 0:
             return False
-        
-        # Verificar duración mínima (0.5 segundos)
-        duration = len(audio) / sample_rate
+
+        signal = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if not np.all(np.isfinite(signal)):
+            return False
+
+        # Las muestras del AM310 suelen tener RMS muy inferior a 0.3.
+        # Rechazar solo silencio/señal casi nula; el perfil biométrico aplica
+        # su propio control de calidad al construir el embedding.
+        duration = signal.size / float(sample_rate)
         if duration < 0.5:
             return False
-        
-        # Verificar nivel de señal (RMS)
-        rms = np.sqrt(np.mean(audio ** 2))
-        if rms < 0.01:  # Muy bajo
+
+        peak = float(np.max(np.abs(signal)))
+        rms = float(np.sqrt(np.mean(np.square(signal), dtype=np.float64)))
+        if rms < 0.002 or peak < 0.005:
             return False
-        
-        # Verificar clipping (valores fuera de [-1, 1])
-        peak = np.max(np.abs(audio))
-        if peak > 1.0:
+
+        # Evitar muestras saturadas: un pequeño número de picos no invalida
+        # una grabación, pero clipping sostenido sí degrada los embeddings.
+        clipped_ratio = float(np.mean(np.abs(signal) >= 0.999))
+        if peak > 1.0 or clipped_ratio > 0.01:
             return False
-        
-        # Verificar que no sea silencio puro
-        if np.all(audio == 0):
-            return False
-        
+
         return True
     
     async def start_onboarding(self) -> OnboardingResult:
@@ -334,22 +356,36 @@ class OnboardingManager:
         self._state_manager.start_onboarding()
         
         try:
-            # Ejecutar pasos del onboarding
-            await self._run_welcome_step()
-            await self._run_identity_step()
-            await self._run_biometric_training_step()
-            await self._run_microphone_setup_step()
-            await self._run_environmental_calibration_step()
-            await self._run_wake_word_setup_step()
-            await self._run_resistance_tests_step()
-            await self._run_diagnostics_step()
-            await self._run_completion_step()
-            
+            # Seleccionar y validar el micrófono antes de capturar identidad
+            # o muestras biométricas. Detenerse ante el primer paso no aprobado.
+            steps = [
+                (OnboardingStep.WELCOME, self._run_welcome_step),
+                (OnboardingStep.IDENTITY, self._run_identity_step),
+                (OnboardingStep.MICROPHONE_SETUP, self._run_microphone_setup_step),
+                (OnboardingStep.BIOMETRIC_TRAINING, self._run_biometric_training_step),
+                (OnboardingStep.ENVIRONMENTAL_CALIBRATION, self._run_environmental_calibration_step),
+                (OnboardingStep.WAKE_WORD_SETUP, self._run_wake_word_setup_step),
+                (OnboardingStep.RESISTANCE_TESTS, self._run_resistance_tests_step),
+                (OnboardingStep.DIAGNOSTICS, self._run_diagnostics_step),
+                (OnboardingStep.COMPLETION, self._run_completion_step),
+            ]
+            for step, runner in steps:
+                await runner()
+                state = self._state_manager.state
+                if step in state.failed_steps or step not in state.completed_steps:
+                    self._state_manager.fail_onboarding()
+                    return OnboardingResult(
+                        success=False,
+                        message=f"Onboarding detenido: {step.value} no fue aprobado",
+                        error=f"step_not_passed:{step.value}",
+                        data={"state": state.to_dict()},
+                    )
+
             self._state_manager.complete_onboarding()
-            
+
             return OnboardingResult(
                 success=True,
-                message="Onboarding completed successfully",
+                message="Onboarding completado y validado",
                 data={"state": self._state_manager.state.to_dict()},
             )
         
@@ -572,6 +608,9 @@ class OnboardingManager:
                 speaker_id=speaker_id,
                 audio_samples=audio_samples,
                 sample_rate=sample_rate,
+                # Umbral RMS realista para micrófonos USB; 0.3 descartaba
+                # prácticamente todas las muestras normales sin ganancia extrema.
+                quality_threshold=0.005,
             )
             
             # Crear perfil
@@ -872,59 +911,104 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
             return
         
-        # Pruebas de wake word
+        # La prueba debe usar el mismo detector y STT que el runtime.
+        detector = getattr(self._voice_manager, "_wake", None)
+        wake_mode = getattr(getattr(self._voice_manager, "config", None), "wake_mode", None)
+        if (
+            self._stt_engine is None
+            or detector is None
+            or not callable(getattr(detector, "check", None))
+            or wake_mode != "whisper"
+        ):
+            self._show_error(
+                "No puedo validar la wake word: el detector Whisper o el STT real no están disponibles."
+            )
+            self._state_manager.set_test_result(
+                "wake_word_setup",
+                {"status": "UNAVAILABLE", "tests_passed": False, "detection_rate": 0.0},
+            )
+            self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
+            return
+
         wake_word_phrases = [
             "JARVIS",
             "Hola JARVIS",
             "JARVIS, necesito ayuda",
             "Oye JARVIS",
         ]
-        
+        attempts: list[dict[str, Any]] = []
         successful_detections = 0
-        total_attempts = len(wake_word_phrases)
-        
+
         for i, phrase in enumerate(wake_word_phrases):
             instruction = (
-                f"Prueba {i+1} de {total_attempts}: Por favor, di claramente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+                f"Prueba {i + 1} de {len(wake_word_phrases)}: di claramente:\n"
+                f"«{phrase}»"
             )
             self._show_instruction(instruction)
-            self._update_progress(80 + (i / total_attempts) * 10, f"Prueba {i+1}/{total_attempts}")
-            
-            # Hacer que JARVIS diga la frase
+            self._update_progress(
+                80 + (i / (len(wake_word_phrases) + 1)) * 10,
+                f"Wake word {i + 1}/{len(wake_word_phrases)}",
+            )
             await self._speak(f"Di: {phrase}")
-            
-            # Capturar audio
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-            
-            if audio is None:
-                self._show_error(f"No pude capturar la prueba {i+1}")
-                continue
-            
-            # TODO: Implementar detección real de wake word
-            # Por ahora, simulamos detección exitosa si el audio tiene suficiente energía
-            rms = np.sqrt(np.mean(audio ** 2))
-            if rms > 0.01:  # Si hay suficiente señal, consideramos que se detectó
-                successful_detections += 1
-                self._show_instruction(f"✓ Detección exitosa ({successful_detections}/{total_attempts})")
-            else:
-                self._show_instruction(f"✗ No se detectó la palabra de activación")
-        
-        # Calcular métricas
-        detection_rate = successful_detections / total_attempts if total_attempts > 0 else 0
-        
+            await asyncio.sleep(0.35)  # Evita capturar la cola acústica del TTS.
+            audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+            transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
+            detected = bool(transcript and detector.check(transcript))
+            successful_detections += int(detected)
+            attempts.append({
+                "expected": True,
+                "phrase": phrase,
+                "transcript": transcript,
+                "detected": detected,
+            })
+            self._show_instruction(
+                f"{'✓' if detected else '✗'} {i + 1}/{len(wake_word_phrases)} — "
+                f"{transcript or 'No se obtuvo transcripción'}"
+            )
+
+        # Control negativo: comprobar que una frase normal no active JARVIS.
+        negative_phrase = "Hoy tengo una reunión y necesito organizar mi agenda."
+        self._show_instruction(
+            "Control de falsos positivos: di esta frase sin mencionar JARVIS: "
+            f"«{negative_phrase}»"
+        )
+        await self._speak("Ahora di una frase normal sin decir mi nombre.")
+        await asyncio.sleep(0.35)
+        negative_audio = await self._capture_audio_sample(duration=3.5, sample_rate=16000)
+        negative_transcript = (
+            await self._transcribe_audio(negative_audio, sample_rate=16000)
+            if negative_audio is not None else ""
+        )
+        false_positive = bool(
+            negative_transcript and detector.check(negative_transcript)
+        )
+        attempts.append({
+            "expected": False,
+            "phrase": negative_phrase,
+            "transcript": negative_transcript,
+            "detected": false_positive,
+        })
+
+        total_attempts = len(wake_word_phrases)
+        detection_rate = successful_detections / total_attempts if total_attempts else 0.0
+        tests_passed = (
+            all(a["transcript"] for a in attempts)
+            and detection_rate >= 0.75
+            and not false_positive
+        )
         wake_word_results = {
+            "status": "PASS" if tests_passed else "FAIL",
             "detection_rate": detection_rate,
             "successful_detections": successful_detections,
             "total_attempts": total_attempts,
-            "recommended_threshold": 0.7 if detection_rate > 0.8 else 0.8,
-            "tests_passed": detection_rate >= 0.75,  # Al menos 75% de detección
+            "false_positive": false_positive,
+            "false_positive_transcript": negative_transcript,
+            "attempts": attempts,
+            "tests_passed": tests_passed,
         }
-        
         self._state_manager.set_test_result("wake_word_setup", wake_word_results)
-        
-        if detection_rate >= 0.75:
+
+        if tests_passed:
             success_message = (
                 f"¡Excelente! La detección de 'JARVIS' funciona correctamente. "
                 f"Tasa de detección: {detection_rate:.1%} ({successful_detections}/{total_attempts}).\n\n"
@@ -1171,12 +1255,14 @@ class OnboardingManager:
             wake_word = test_results["wake_word_setup"]
             if wake_word:
                 wake_word_detection_rate = wake_word.get("detection_rate", 0)
-                if wake_word_detection_rate > 0.75:
+                if wake_word.get("status") == "UNAVAILABLE":
+                    wake_word_status = "UNAVAILABLE"
+                elif wake_word.get("tests_passed") is True:
                     wake_word_status = "PASS"
-                elif wake_word_detection_rate > 0.5:
-                    wake_word_status = "WARNING"
-                else:
+                elif wake_word:
                     wake_word_status = "FAIL"
+                else:
+                    wake_word_status = "NOT_TESTED"
             else:
                 wake_word_status = "NOT_TESTED"
         elif self._audio_manager is None:
@@ -1511,10 +1597,18 @@ class OnboardingManager:
                     error="unknown_step",
                 )
             
+            state = self._state_manager.state
+            if step in state.failed_steps or step not in state.completed_steps:
+                return OnboardingResult(
+                    success=False,
+                    message=f"El paso {step.value} no superó la validación",
+                    error=f"step_not_passed:{step.value}",
+                    data={"state": state.to_dict()},
+                )
             return OnboardingResult(
                 success=True,
                 message=f"Step {step.value} completed",
-                data={"state": self._state_manager.state.to_dict()},
+                data={"state": state.to_dict()},
             )
         
         except Exception as exc:
