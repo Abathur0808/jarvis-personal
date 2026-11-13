@@ -207,6 +207,13 @@ class MemoryRepository:
     def remember(
         self, user_id: str, key: str, value: Any, *, shared: bool = False
     ) -> None:
+        from backend.memory.extractor import is_sensitive
+
+        serialized = json.dumps(value, ensure_ascii=False)
+        if not key or is_sensitive(key) or is_sensitive(serialized):
+            raise ValueError("la clave o el valor contiene datos sensibles")
+        if len(key) > 200 or len(serialized) > 4000:
+            raise ValueError("la clave o el valor supera el límite permitido")
         ns = SHARED_NS if shared else _ns_user(user_id)
         self._db.execute(
             """INSERT INTO kv_store (namespace, key, value_json, updated_at)
@@ -214,7 +221,7 @@ class MemoryRepository:
                ON CONFLICT(namespace, key) DO UPDATE SET
                  value_json=excluded.value_json,
                  updated_at=excluded.updated_at""",
-            (ns, key, json.dumps(value, ensure_ascii=False)),
+            (ns, key, serialized),
         )
 
     def recall(
