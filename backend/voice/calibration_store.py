@@ -92,6 +92,10 @@ class CalibrationProfile:
     # None = no medido (WebRTC estima internamente). No se aceptan floats.
     stream_delay_ms: int | None = None
     separation_reliable: bool = False
+    # Nuevas garantías explícitas: los perfiles v2 antiguos quedan pendientes
+    # hasta recalibrar con timestamps ADC/DAC alineados y callbacks continuos.
+    timestamp_alignment_valid: bool = False
+    callback_continuity_valid: bool = False
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -133,6 +137,8 @@ class CalibrationProfile:
                 else None
             ),
             separation_reliable=bool(data.get("separation_reliable", False)),
+            timestamp_alignment_valid=bool(data.get("timestamp_alignment_valid", False)),
+            callback_continuity_valid=bool(data.get("callback_continuity_valid", False)),
             schema_version=int(data.get("schema_version", 1)),
         )
 
@@ -216,6 +222,11 @@ class CalibrationProfile:
         if self.schema_version < 2:
             return PROFILE_STATE_PENDING
         if not self.separation_reliable:
+            return PROFILE_STATE_STRUCTURAL
+        # Desde MARK 7.11, un perfil debe demostrar alineación de los
+        # orígenes ADC/DAC y continuidad callback por callback. Los perfiles
+        # anteriores no contienen estas pruebas y quedan pendientes.
+        if not self.timestamp_alignment_valid or not self.callback_continuity_valid:
             return PROFILE_STATE_STRUCTURAL
         # Verificar que los campos críticos están presentes.
         if self.total_observed_ms is None:
