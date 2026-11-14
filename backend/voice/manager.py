@@ -1064,7 +1064,9 @@ class VoiceManager:
         if not 0 <= idx < len(PROGRESS_PHRASES):
             return
         with self._progress_warm_lock:
-            if idx in self._progress_warming or self._stop_event.is_set():
+            # Una sola precarga pendiente: evita acumular hilos si llegan
+            # varias consultas antes de que JARVIS vuelva al reposo.
+            if self._progress_warming or self._stop_event.is_set():
                 return
             with self._progress_lock:
                 if idx in self._progress_cache:
@@ -1081,9 +1083,14 @@ class VoiceManager:
         """Sintetiza una frase pendiente solo cuando la voz está en reposo."""
         phrase = PROGRESS_PHRASES[idx]
         try:
+            # No competir con la captura del usuario, el LLM ni el TTS.
+            # Si no aparece una ventana de reposo pronto, se deja para otro turno.
+            deadline = time.monotonic() + 120.0
             while not self._stop_event.is_set():
-                if self.state.state in (VoiceState.LISTENING, VoiceState.STANDBY):
+                if self.state.state == VoiceState.STANDBY:
                     break
+                if time.monotonic() >= deadline:
+                    return
                 self._stop_event.wait(0.4)
             if self._stop_event.is_set():
                 return
@@ -1092,13 +1099,12 @@ class VoiceManager:
                 return
             with self._progress_lock:
                 self._progress_cache[idx] = (audio, sr)
-                entries = dict(self._progress_cache)
-            save_ack_cache(
-                self._progress_cache_dir,
-                entries,
-                voice_key=self._compute_ack_voice_key(),
-                phrases=PROGRESS_PHRASES,
-            )
+                save_ack_cache(
+                    self._progress_cache_dir,
+                    dict(self._progress_cache),
+                    voice_key=self._compute_ack_voice_key(),
+                    phrases=PROGRESS_PHRASES,
+                )
             self._cycle_event("progress_phrase_cached", idx=idx, phrase=phrase)
         except Exception as exc:  # noqa: BLE001 - precarga best-effort
             self._cycle_event(
