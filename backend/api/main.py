@@ -1565,8 +1565,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "privado para enviar consultas a Google."
                 if app.state.brain.private_mode and final_provider in BrainManager.EXTERNAL_PROVIDERS
                 else (
-                    "Gemini requiere google-genai importable y GEMINI_API_KEY o "
-                    "JARVIS_GEMINI_API_KEY configurada."
+                    "Gemini requiere google-genai importable y una clave en GEMINI_API_KEY, "
+                    "JARVIS_GEMINI_API_KEY o GOOGLE_API_KEY."
                     if final_provider == "gemini" and not gemini.ready else None
                 )
             ),
