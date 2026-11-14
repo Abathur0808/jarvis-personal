@@ -176,7 +176,7 @@ def classify_progress_category(text: str) -> str:
     """Clasifica la consulta del usuario para elegir frases de progreso.
 
     Heurística por palabras clave (sin LLM, sin latencia). Prioridad:
-    tarea > técnica > compleja > casual > general.
+    humor explícito > tarea > técnica > compleja > charla casual > general.
     """
     t = (text or "").lower()
     if not t.strip():
