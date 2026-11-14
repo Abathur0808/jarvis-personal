@@ -235,6 +235,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             out["gemini"] = {
                 "model": cfg.gemini_model,
                 "sdk_installed": gemini.sdk_installed,
+                "sdk_error": gemini.sdk_error,
                 "api_key_configured": gemini.api_key_configured,
                 "ready_for_request": gemini.ready,
                 "connection_tested": False,
@@ -1553,14 +1554,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "provider": active_provider,
             "providers": app.state.brain.provider_names,
             "model": model_name,
+            "configured_provider": final_provider,
             "private_mode": app.state.brain.private_mode,
             "provider_ready": (
-                gemini.ready if active_provider == "gemini" else True
+                gemini.ready if final_provider == "gemini" else True
             ),
             "warning": (
-                "Gemini requiere google-genai instalado y GEMINI_API_KEY o "
-                "JARVIS_GEMINI_API_KEY configurada."
-                if active_provider == "gemini" and not gemini.ready else None
+                "Modo privado activo: Gemini está excluido; desactiva el modo "
+                "privado para enviar consultas a Google."
+                if app.state.brain.private_mode and final_provider in BrainManager.EXTERNAL_PROVIDERS
+                else (
+                    "Gemini requiere google-genai importable y GEMINI_API_KEY o "
+                    "JARVIS_GEMINI_API_KEY configurada."
+                    if final_provider == "gemini" and not gemini.ready else None
+                )
             ),
         }
 
