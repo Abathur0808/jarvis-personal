@@ -1501,7 +1501,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 model = "echo"
         
-        app.state.brain = BrainManager(new_config)
+        # Cambiar de proveedor no debe desactivar silenciosamente el modo
+        # privado. Si está activo, el proveedor externo seleccionado quedará
+        # excluido hasta que el usuario desactive explícitamente ese modo.
+        preserve_private_mode = brain.private_mode
+        new_brain = BrainManager(new_config)
+        if preserve_private_mode:
+            new_brain.set_private_mode(True)
+        app.state.brain = new_brain
         # Crear un nuevo objeto Settings con la nueva configuración de brain
         from dataclasses import replace
         app.state.settings = replace(app.state.settings, brain=new_config)
@@ -1546,6 +1553,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "provider": active_provider,
             "providers": app.state.brain.provider_names,
             "model": model_name,
+            "private_mode": app.state.brain.private_mode,
             "provider_ready": (
                 gemini.ready if active_provider == "gemini" else True
             ),
