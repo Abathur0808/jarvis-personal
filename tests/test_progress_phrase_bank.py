@@ -34,7 +34,7 @@ def test_progress_classifier_uses_explicit_humor_intent():
     assert classify_progress_category("Cuéntame un chiste") == "witty"
     assert classify_progress_category("Quiero humor negro") == "dark_humor"
     assert classify_progress_category("Usa sarcasmo") == "sarcastic"
-    assert classify_progress_category("Revisa este código") == "technical"
+    assert classify_progress_category("El código Python tiene un error") == "technical"
     assert classify_progress_category("Compara estas alternativas") == "complex"
 
 
