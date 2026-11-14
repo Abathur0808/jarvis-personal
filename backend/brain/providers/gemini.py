@@ -50,8 +50,13 @@ class GeminiProvider:
         return genai is not None and types is not None
 
     @property
+    def sdk_error(self) -> str | None:
+        return str(_SDK_IMPORT_ERROR) if _SDK_IMPORT_ERROR else None
+
+    @property
     def api_key_configured(self) -> bool:
-        return bool(get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY"))
+        value = get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY")
+        return bool(value and value.strip())
 
     @property
     def ready(self) -> bool:
@@ -61,12 +66,16 @@ class GeminiProvider:
     async def _get_client(self) -> Any:
         """Crea el cliente oficial una sola vez, con timeout real en milisegundos."""
         if not self.sdk_installed:
+            detail = f": {_SDK_IMPORT_ERROR}" if _SDK_IMPORT_ERROR else ""
             raise ProviderError(
-                "gemini: falta el paquete google-genai. Ejecuta "
-                "python -m pip install -e '.[dev]' dentro del entorno .venv."
+                "gemini: google-genai no está instalado o no se pudo importar"
+                f"{detail}. Ejecuta python -m pip install -e '.[dev]' "
+                "dentro del entorno .venv."
             )
         if self._client is None:
-            api_key = get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY")
+            api_key = (
+                get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY") or ""
+            ).strip()
             if not api_key:
                 raise ProviderError(
                     "gemini: falta la API key. Configura GEMINI_API_KEY o "
