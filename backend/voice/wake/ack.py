@@ -165,6 +165,9 @@ _PROGRESS_SARCASTIC = (
     "sarcasmo", "sarcástico", "sarcástica", "ironía", "ironia",
     "irónico", "ironico", "talla pesada",
 )
+_PROGRESS_BRITISH = (
+    "humor británico", "humor britanico", "estilo británico", "estilo britanico",
+)
 _PROGRESS_WITTY = (
     "cuenta un chiste", "cuéntame un chiste", "cuentame un chiste",
     "haz una broma", "hazme reír", "hazme reir", "humor", "broma",
@@ -184,6 +187,8 @@ def classify_progress_category(text: str) -> str:
     # El humor negro solo se activa ante una petición explícita.
     if any(k in t for k in _PROGRESS_DARK_HUMOR):
         return "dark_humor"
+    if any(k in t for k in _PROGRESS_BRITISH):
+        return "british"
     if any(k in t for k in _PROGRESS_SARCASTIC):
         return "sarcastic"
     if any(k in t for k in _PROGRESS_WITTY):
