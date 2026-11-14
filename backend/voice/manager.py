@@ -50,6 +50,7 @@ from backend.voice.wake.ack import (
     ACK_PHRASES,
     PROGRESS_CATEGORIES,
     PROGRESS_PHRASES,
+    PROGRESS_WARMUP_COUNT,
     ack_cache_dir,
     classify_progress_category,
     load_ack_cache,
@@ -112,7 +113,7 @@ class VoiceConfig:
     # recarga en caliente. Si False, la salida es fija (manual/system).
     output_follow_windows: bool = True
     progress_enabled: bool = True        # E5 5F: frase de progreso en turnos lentos
-    progress_delay_ms: float = 1200.0    # Respuesta audible temprana mientras LLM/TTS procesan
+    progress_delay_ms: float = 800.0     # Progreso temprano desde audio cacheado
     vad: VadConfig = field(default_factory=VadConfig)
 
 
@@ -380,6 +381,8 @@ class VoiceManager:
         self._progress_last = -1
         self._progress_lock = threading.Lock()
         self._progress_cache_dir = self._ack_cache_dir.parent / "wake_progress"
+        self._progress_warm_lock = threading.Lock()
+        self._progress_warming: set[int] = set()
         self._transcript_log: list[dict[str, str]] = []
         # Log de TODAS las transcripciones STT (incluido standby) para
         # diagnóstico de la wake word. Separado del log conversacional.
@@ -983,20 +986,32 @@ class VoiceManager:
         Best-effort: si el TTS no está listo, devuelve lo que haya."""
         key = self._compute_ack_voice_key()
         cached, meta = load_ack_cache(cache_dir)
-        # E5 5F.1: la caché también debe coincidir con la biblioteca de
-        # frases actual (si cambiaron las frases, resincronizar).
+        # Reutilizar audios por texto, no por posición. Así, ampliar o
+        # reordenar el banco no obliga a volver a sintetizar las frases
+        # que ya están cacheadas con la misma voz.
         entries = (meta.get("entries") or {})
-        phrases_ok = (
-            len(entries) == len(phrases)
-            and all(
-                entries.get(str(i), {}).get("phrase") == p
-                for i, p in enumerate(phrases)
-            )
-        )
-        if meta.get("voice_key") == key and cached and phrases_ok:
-            return cached
-        out: dict[int, tuple[np.ndarray, int]] = {}
+        cached_by_phrase: dict[str, tuple[np.ndarray, int]] = {}
+        if meta.get("voice_key") == key:
+            for raw_idx, info in entries.items():
+                try:
+                    phrase = str(info.get("phrase") or "")
+                    cached_entry = cached.get(int(raw_idx))
+                except (TypeError, ValueError):
+                    continue
+                if phrase and cached_entry is not None:
+                    cached_by_phrase[phrase] = cached_entry
+
+        out: dict[int, tuple[np.ndarray, int]] = {
+            idx: cached_by_phrase[phrase]
+            for idx, phrase in enumerate(phrases)
+            if phrase in cached_by_phrase
+        }
+        if len(out) == len(phrases):
+            return out
+
         for idx, phrase in enumerate(phrases):
+            if idx in out:
+                continue
             if self._stop_event.is_set():
                 break
             try:
@@ -1025,10 +1040,64 @@ class VoiceManager:
         try:
             with self._progress_lock:
                 self._progress_cache = self._synth_phrase_set(
-                    self._progress_cache_dir, PROGRESS_PHRASES
+                    self._progress_cache_dir,
+                    PROGRESS_PHRASES[:PROGRESS_WARMUP_COUNT],
                 )
         except Exception:  # noqa: BLE001
             pass
+
+    def _queue_progress_warmup(self, idx: int) -> None:
+        """Programa una sola frase nueva para precachearla cuando haya reposo.
+
+        Nunca sintetiza durante el turno activo: evita que una frase de
+        espera compita por Fish Audio con la respuesta real.
+        """
+        if not 0 <= idx < len(PROGRESS_PHRASES):
+            return
+        with self._progress_warm_lock:
+            if idx in self._progress_warming or self._stop_event.is_set():
+                return
+            with self._progress_lock:
+                if idx in self._progress_cache:
+                    return
+            self._progress_warming.add(idx)
+        threading.Thread(
+            target=self._warm_progress_index,
+            args=(idx,),
+            name=f"jarvis-progress-cache-{idx}",
+            daemon=True,
+        ).start()
+
+    def _warm_progress_index(self, idx: int) -> None:
+        """Sintetiza una frase pendiente solo cuando la voz está en reposo."""
+        phrase = PROGRESS_PHRASES[idx]
+        try:
+            while not self._stop_event.is_set():
+                if self.state.state in (VoiceState.LISTENING, VoiceState.STANDBY):
+                    break
+                self._stop_event.wait(0.4)
+            if self._stop_event.is_set():
+                return
+            audio, sr = self._synthesize_with_rate(phrase)
+            if audio is None or not audio.size:
+                return
+            with self._progress_lock:
+                self._progress_cache[idx] = (audio, sr)
+                entries = dict(self._progress_cache)
+            save_ack_cache(
+                self._progress_cache_dir,
+                entries,
+                voice_key=self._compute_ack_voice_key(),
+                phrases=PROGRESS_PHRASES,
+            )
+            self._cycle_event("progress_phrase_cached", idx=idx, phrase=phrase)
+        except Exception as exc:  # noqa: BLE001 - precarga best-effort
+            self._cycle_event(
+                "progress_phrase_cache_failed", idx=idx, error=str(exc)[:120]
+            )
+        finally:
+            with self._progress_warm_lock:
+                self._progress_warming.discard(idx)
 
     def _play_progress(self, category: str = "general") -> None:
         """Reproduce una frase de progreso cacheada (sin LLM/red).
@@ -1087,22 +1156,44 @@ class VoiceManager:
         """
         t0 = time.perf_counter()
         subset = PROGRESS_CATEGORIES.get(category) or PROGRESS_CATEGORIES["general"]
+        warm_idx = None
         with self._progress_lock:
-            for _ in range(len(subset)):
-                self._progress_idx = (self._progress_idx + 1) % len(PROGRESS_PHRASES)
-                if self._progress_idx in subset and self._progress_idx != self._progress_last:
-                    break
-            idx = self._progress_idx
-            entry = self._progress_cache.get(idx)
-            phrase = PROGRESS_PHRASES[idx]
-            if entry is None:
-                self._progress_last = idx
-                self._cycle_event(
-                    "progress_skipped_cache_miss", idx=idx, phrase=phrase,
+            # Priorizar frases cacheadas de la categoría; si aún no hay
+            # ninguna, usar una frase cacheada general en vez de quedar mudo.
+            candidates = [i for i in subset if i in self._progress_cache]
+            if not candidates:
+                candidates = sorted(self._progress_cache)
+            eligible = [i for i in candidates if i != self._progress_last]
+            if not eligible:
+                eligible = candidates
+            if eligible:
+                idx = next(
+                    (i for i in eligible if i > self._progress_idx),
+                    eligible[0],
                 )
-                return
-            audio, sr = entry
-            self._progress_last = idx
+                entry = self._progress_cache.get(idx)
+                audio, sr = entry
+                phrase = PROGRESS_PHRASES[idx]
+                self._progress_idx = idx
+                self._progress_last = idx
+            else:
+                idx = None
+                audio = None
+                sr = 0
+                phrase = ""
+
+            # Preparar una frase adicional de esa categoría para la
+            # próxima consulta. Solo se sintetizará cuando haya reposo.
+            warm_idx = next(
+                (i for i in subset if i not in self._progress_cache),
+                None,
+            )
+
+        if warm_idx is not None:
+            self._queue_progress_warmup(warm_idx)
+        if idx is None:
+            self._cycle_event("progress_skipped_cache_miss", category=category)
+            return
         if should_abort():
             self._cycle_event("progress_cancelled", idx=idx, phrase=phrase)
             return
@@ -3191,7 +3282,7 @@ class VoiceManager:
                 pending_item = None
                 max_batch_samples = int(sr * 2.0)  # Mantener batches cortos e interrumpibles
                 max_parts = 8
-                batch_wait_ms = 60  # Reducir la espera entre fragmentos
+                batch_wait_ms = 30  # Menor latencia inicial; el FIFO conserva el orden
                 
                 # Intentar obtener más chunks con timeout
                 batch_start = time.perf_counter()
@@ -3746,10 +3837,10 @@ class VoiceManager:
         for key in self._PERSIST_KEYS:
             if key in data and hasattr(self.config, key):
                 value = data[key]
-                # Migrar el antiguo valor por defecto de 8 s. Mantener
-                # cualquier ajuste personalizado distinto de ese valor.
-                if key == "progress_delay_ms" and value == 8000:
-                    value = 1200.0
+                # Migrar los valores por defecto históricos (8 s y 1,2 s)
+                # al nuevo umbral rápido. Mantener ajustes personalizados.
+                if key == "progress_delay_ms" and value in (8000, 1200, 1200.0):
+                    value = 800.0
                 old_value = getattr(self.config, key)
                 setattr(self.config, key, value)
                 if key in audio_engine_keys and old_value != value:
