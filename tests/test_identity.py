@@ -26,9 +26,12 @@ def test_prompt_defines_yarbis_identity():
 
 
 def test_prompt_person_rule():
-    # Segunda persona para el usuario, primera para JARVIS
-    assert "Te llamas <nombre>" in DEFAULT_SYSTEM_PROMPT
-    assert "nunca 'Me llamas <nombre>'" in DEFAULT_SYSTEM_PROMPT
+    # Trato formal para el usuario; primera persona para JARVIS.
+    assert "Usted se llama <nombre>" in DEFAULT_SYSTEM_PROMPT
+    assert "nunca 'Me llamo <nombre>'" in DEFAULT_SYSTEM_PROMPT
+    assert "TRATO FORMAL" in DEFAULT_SYSTEM_PROMPT
+    assert "de usted" in DEFAULT_SYSTEM_PROMPT
+    assert "nunca lo tutees" in DEFAULT_SYSTEM_PROMPT
     assert "'Me llamo Yarbis'" in DEFAULT_SYSTEM_PROMPT
     assert "primera y segunda persona" in DEFAULT_SYSTEM_PROMPT
     assert "El nombre del proyecto es JARVIS" in DEFAULT_SYSTEM_PROMPT
