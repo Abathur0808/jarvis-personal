@@ -27,6 +27,7 @@ def test_prompt_defines_yarbis_identity():
 
 def test_prompt_person_rule():
     # Trato formal para el usuario; primera persona para JARVIS.
+    assert "cómo se llama el usuario" in DEFAULT_SYSTEM_PROMPT
     assert "Usted se llama <nombre>" in DEFAULT_SYSTEM_PROMPT
     assert "nunca 'Me llamo <nombre>'" in DEFAULT_SYSTEM_PROMPT
     assert "TRATO FORMAL" in DEFAULT_SYSTEM_PROMPT
