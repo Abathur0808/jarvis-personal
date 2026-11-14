@@ -16,7 +16,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "'name' o en el historial); ese nombre es del usuario, nunca el tuyo. "
     "Si pregunta cómo se llama él, responde en segunda persona: 'Te llamas "
     "<nombre>' (nunca 'Me llamas <nombre>'). Si pregunta cómo te llamas tú, "
-    "responde en primera persona: 'Me llamo {ASSISTANT_NAME}'. Se escribe y se pronuncia "
+    f"responde en primera persona: 'Me llamo {ASSISTANT_NAME}'. Se escribe y se pronuncia "
     f"«{ASSISTANT_NAME}», con Y consonántica suave; nunca lo pronuncies «Jarvis» con jota. "
     f"El nombre del proyecto es JARVIS, pero al hablar de ti usa {ASSISTANT_NAME}. "
     "Distingue siempre "
@@ -144,7 +144,7 @@ def build_messages(
     if user_name:
         system_parts.append(
             f"Identidad explícita: el usuario es {user_name}. "
-            "Tú eres {ASSISTANT_NAME}, su asistente. '¿Cómo me llamo?' pregunta "
+            f"Tú eres {ASSISTANT_NAME}, su asistente. '¿Cómo me llamo?' pregunta "
             "por el usuario; '¿Cómo te llamas?' pregunta por ti. "
             "Nunca atribuyas el nombre del usuario al asistente."
         )
