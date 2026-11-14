@@ -1390,6 +1390,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "gemini": {
                 "model": cfg.gemini_model,
                 "sdk_installed": gemini.sdk_installed,
+                "sdk_error": gemini.sdk_error,
                 "api_key_configured": gemini.api_key_configured,
                 "ready_for_request": gemini.ready,
                 "connection_tested": False,
