@@ -31,7 +31,7 @@ def test_prompt_person_rule():
     assert "nunca 'Me llamas <nombre>'" in DEFAULT_SYSTEM_PROMPT
     assert "'Me llamo Yarbis'" in DEFAULT_SYSTEM_PROMPT
     assert "primera y segunda persona" in DEFAULT_SYSTEM_PROMPT
-    assert "el nombre del proyecto es JARVIS" in DEFAULT_SYSTEM_PROMPT
+    assert "El nombre del proyecto es JARVIS" in DEFAULT_SYSTEM_PROMPT
     identity = identity_block("gemini (gemini-3.8-flash)")
     assert "Te llamas Yarbis" in identity
     assert "Te llamas JARVIS" not in identity
