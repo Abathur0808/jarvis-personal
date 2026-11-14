@@ -161,7 +161,7 @@ def test_persisted_full_duplex_setting_rebuilds_engine_before_capture(
     manager.load_persisted_config()
 
     assert manager.config.full_duplex_engine is True
-    assert manager.config.progress_delay_ms == 1200.0
+    assert manager.config.progress_delay_ms == 800.0
     assert isinstance(manager._fd_engine, _FakeFullDuplexEngine)
     assert audio.reference_listener == manager._fd_engine.push_far
     assert manager._aec is None
