@@ -33,7 +33,7 @@ async def main() -> int:
         print('FALLO: instala el SDK ejecutando: python -m pip install -e ".[dev]"')
         return 2
     if not provider.api_key_configured:
-        print("FALLO: configura GEMINI_API_KEY o JARVIS_GEMINI_API_KEY en .env.")
+        print("FALLO: configura GEMINI_API_KEY, JARVIS_GEMINI_API_KEY o GOOGLE_API_KEY en .env.")
         print("Obtén la clave desde Google AI Studio: https://aistudio.google.com/apikey")
         return 2
 
