@@ -287,9 +287,20 @@ class ConversationManager:
         # 3. Generación incremental con segmentación semántica
         from backend.brain.segmenter import semantic_fragments
 
+        # La voz prioriza respuestas breves para reducir generación y TTS.
+        # Las peticiones de análisis, tutorial o detalle conservan su profundidad.
+        system += (
+            "\n\nMODO VOZ: responde de forma directa y natural. En consultas "
+            "cotidianas, prioriza 1 a 3 frases y aproximadamente 20 a 60 palabras; "
+            "evita introducciones de relleno y no repitas la pregunta. Amplía cuando "
+            "el usuario pida análisis, explicación, tutorial, pasos o detalle. Nunca "
+            "sacrifiques precisión, contexto necesario ni advertencias importantes. "
+            "Mantén siempre el trato formal de usted y señor."
+        )
+
         t_llm = time.perf_counter()
         token_stream = self._brain.generate_stream(
-            messages, system=system
+            messages, system=system, max_tokens=512
         )
         first_token_ms: float | None = None
         reply_parts: list[str] = []
@@ -304,7 +315,9 @@ class ConversationManager:
                 yield tok
 
         mark_emitted = False
-        async for frag in semantic_fragments(_timed_tokens()):
+        async for frag in semantic_fragments(
+            _timed_tokens(), first_min_chars=14, first_max_chars=56
+        ):
             if not mark_emitted and first_token_ms is not None:
                 mark_emitted = True
                 yield {
