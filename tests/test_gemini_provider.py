@@ -159,3 +159,12 @@ async def test_missing_google_genai_package_does_not_crash_other_providers(monke
     assert provider.ready is False
     with pytest.raises(ProviderError, match="google-genai"):
         await provider.generate([{"role": "user", "content": "Hola"}])
+
+ 
+def test_google_api_key_environment_variable_is_supported(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("JARVIS_GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
+
+    provider = GeminiProvider()
+    assert provider.api_key_configured is True
