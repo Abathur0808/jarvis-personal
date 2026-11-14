@@ -237,3 +237,23 @@ def test_voice_devices(client):
     assert resp.status_code == 200
     body = resp.json()
     assert "inputs" in body and "outputs" in body
+
+
+def test_brain_provider_change_does_not_disable_private_mode(client):
+    # El cambio de proveedor no puede sacar a la aplicación del modo privado.
+    client.app.state.brain.set_private_mode(True)
+
+    response = client.post(
+        "/brain/config",
+        json={
+            "provider": "gemini",
+            "model": "gemini-3.8-flash",
+            "fallback_providers": ["ollama", "echo"],
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["private_mode"] is True
+    assert "gemini" not in data["providers"]
+    assert data["provider"] in {"ollama", "echo"}
