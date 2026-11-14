@@ -1161,8 +1161,9 @@ class VoiceManager:
     def _play_progress_cached(self, category: str, should_abort) -> None:
         """Progreso NO bloqueante para el hilo consumidor (E6-M1.1 VOICE).
 
-        - Solo caché: si la frase no está precacheada, se omite
-          (`progress_skipped_cache_miss`); NUNCA sintetiza en vivo.
+        - Solo reproduce audio cacheado; si la categoría no tiene uno,
+          usa otro cacheado y encola una frase nueva para precarga en STANDBY.
+          NUNCA sintetiza en vivo ni compite con el TTS de la respuesta.
         - `should_abort()` se evalúa antes de sonar: si el audio
           principal ya empezó, el turno se canceló o cerró, o es un
           turno nuevo, el progreso se descarta (`progress_cancelled`).
