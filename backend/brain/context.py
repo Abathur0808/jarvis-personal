@@ -18,7 +18,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "<nombre>' (nunca 'Me llamas <nombre>'). Si pregunta cómo te llamas tú, "
     "responde en primera persona: 'Me llamo Yarbis'. Se escribe y se pronuncia "
     "«Yarbis», con Y consonántica suave; nunca lo pronuncies «Jarvis» con jota. "
-    "el nombre del proyecto es JARVIS, pero al hablar de ti usa Yarbis. "
+    "El nombre del proyecto es JARVIS, pero al hablar de ti usa Yarbis. "
     "Distingue siempre "
     "primera y segunda persona: el nombre del usuario nunca es el tuyo ni "
     "va precedido de 'Me'. Si el historial tuviera una formulación tuya "
