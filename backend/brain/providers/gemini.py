@@ -53,10 +53,23 @@ class GeminiProvider:
     def sdk_error(self) -> str | None:
         return str(_SDK_IMPORT_ERROR) if _SDK_IMPORT_ERROR else None
 
+    def _resolve_api_key(self) -> str:
+        """Acepta los nombres estándar y el alias histórico del proyecto."""
+        candidates = (
+            self._api_key_env,
+            "GEMINI_API_KEY",
+            "JARVIS_GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+        )
+        for name in dict.fromkeys(candidates):
+            value = get_secret(name)
+            if value and value.strip():
+                return value.strip()
+        return ""
+
     @property
     def api_key_configured(self) -> bool:
-        value = get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY")
-        return bool(value and value.strip())
+        return bool(self._resolve_api_key())
 
     @property
     def ready(self) -> bool:
@@ -73,9 +86,7 @@ class GeminiProvider:
                 "dentro del entorno .venv."
             )
         if self._client is None:
-            api_key = (
-                get_secret(self._api_key_env, "JARVIS_GEMINI_API_KEY") or ""
-            ).strip()
+            api_key = self._resolve_api_key()
             if not api_key:
                 raise ProviderError(
                     "gemini: falta la API key. Configura GEMINI_API_KEY o "
