@@ -196,7 +196,7 @@
 
     // Transcripciones
     const trs = v.transcripts || [];
-    const lastWake = [...trs].reverse().find((t) => t.kind === "stt" && /jarvis|yarvis|llarvis/i.test(t.text || ""));
+    const lastWake = [...trs].reverse().find((t) => t.kind === "stt" && /jarvis|yarvis|yarbis|llarvis/i.test(t.text || ""));
     $("last-wake").textContent = lastWake ? lastWake.text : "—";
     const lastStt = [...trs].reverse().find((t) => t.kind === "stt");
     $("last-transcript").textContent = lastStt ? lastStt.text : "—";
@@ -211,8 +211,8 @@
   // Descripciones contextuales para cada estado
   function getStateDescription(state, voiceData) {
     const descriptions = {
-      idle: "JARVIS está en espera",
-      standby: "JARVIS está en espera",
+      idle: "Yarbis está en espera",
+      standby: "Yarbis está en espera",
       listening: "Escuchando tu voz",
       processing: "Transcribiendo tu voz",
       verifying: "Verificando identidad",
@@ -253,7 +253,7 @@
     trs.slice(-30).reverse().forEach((t) => {
       const div = document.createElement("div");
       div.className = "holo-act-item " + (t.kind || "stt");
-      const who = t.direction === "user" ? "TÚ" : t.direction === "assistant" ? "JARVIS" : "STT";
+      const who = t.direction === "user" ? "TÚ" : t.direction === "assistant" ? "YARBIS" : "STT";
       div.innerHTML = `<span class="holo-act-time">${fmtTime(t.ts)}</span><b>${who}:</b> ${escapeHtml(t.text || "")}`;
       log.appendChild(div);
     });
@@ -289,7 +289,7 @@
       if (!log) return;
       const div = document.createElement("div");
       div.className = "holo-msg " + role;
-      div.innerHTML = `<div class="holo-msg-who">${role === "user" ? "TÚ" : "JARVIS"}</div><span class="holo-msg-text">${escapeHtml(text)}</span>`;
+      div.innerHTML = `<div class="holo-msg-who">${role === "user" ? "TÚ"  : "Yarbis"}</div><span class="holo-msg-text">${escapeHtml(text)}</span>`;
       attachCopy(div, () => div.querySelector(".holo-msg-text").textContent);
       log.appendChild(div);
       log.scrollTop = log.scrollHeight;
@@ -312,7 +312,7 @@
         refreshTaskCard(r.task_id);
       } else {
         thinking.className = "holo-msg assistant";
-        thinking.innerHTML = `<div class="holo-msg-who">JARVIS · ${r.provider}</div><span class="holo-msg-text">${escapeHtml(r.reply)}</span>`;
+        thinking.innerHTML = `<div class="holo-msg-who">YARBIS · ${r.provider}</div><span class="holo-msg-text">${escapeHtml(r.reply)}</span>`;
         attachCopy(thinking, () => thinking.querySelector(".holo-msg-text")?.textContent || "");
       }
       // Voz: solo respuestas nuevas del CHAT. En modo agente no se habla el
@@ -449,7 +449,7 @@
           <span class="mem-key">${escapeHtml(m.key || "?")}</span>
           <span class="mem-val">${escapeHtml(m.value || "")}</span>
           <span class="mem-meta st-${st}">${st} · ${m.scope || ""}</span>
-          ${st === "pending" ? `<span class="mem-pending-note">Este recuerdo todavía no está aprobado y JARVIS no lo utilizará en sus respuestas hasta que lo apruebes.</span>` : ""}
+          ${st === "pending" ? `<span class="mem-pending-note">Este recuerdo todavía no está aprobado y Yarbis no lo utilizará en sus respuestas hasta que lo apruebes.</span>` : ""}
           <button class="copy-btn mem-copy" data-val="${escapeHtml(m.value || "")}" title="Copiar">⧉</button>
           <button data-act="approve" data-id="${m.id}">✓</button>
           <button data-act="reject" data-id="${m.id}">✗</button>
@@ -710,7 +710,7 @@
     const items = [
       { title: "Escucha continua", desc: "Detección de wake word", type: "listen" },
       { title: "Modo conversación", desc: "No repetir wake word", key: "conversation_mode" },
-      { title: "Respuesta por voz (TTS)", desc: "JARVIS habla al responder", key: "tts_enabled" },
+      { title: "Respuesta por voz (TTS)", desc: "Yarbis habla al responder", key: "tts_enabled" },
       { title: "Modo privado", desc: "Solo proveedores locales", key: "private_mode", warn: true },
       { title: "Saludo al iniciar", desc: "Mensaje de voz al abrir", key: "greeting_enabled" },
     ];
@@ -912,7 +912,7 @@
     };
     $("btn-test-voice").onclick = async () => {
       $("test-msg").textContent = "Sintetizando…";
-      try { await post("/voice/speak", { text: "Prueba de voz de JARVIS. Sistemas operativos." }); $("test-msg").textContent = "Reproducido."; }
+      try { await post("/voice/speak", { text: "Prueba de voz de Yarbis. Sistemas operativos." }); $("test-msg").textContent = "Reproducido."; }
       catch (e) { $("test-msg").textContent = "Error: " + e.message; }
     };
   }
@@ -1068,7 +1068,7 @@
     div.className = "msg assistant";
     div.dataset.taskId = taskId;
     div.innerHTML = `
-      <div class="who">JARVIS · AGENTE · <span class="task-state st-running">RUNNING</span></div>
+      <div class="who">YARBIS · AGENTE · <span class="task-state st-running">RUNNING</span></div>
       <div class="task-card">
         <div class="task-id">TAREA ${escapeHtml(taskId)}</div>
         <div class="task-progress">${escapeHtml(introText || "Iniciando…")}</div>
@@ -1255,7 +1255,7 @@
       toast.className = "agent-toast";
       document.body.appendChild(toast);
     }
-    toast.textContent = "JARVIS · " + text;
+    toast.textContent = "Yarbis · " + text;
     toast.style.display = "block";
     clearTimeout(toast._timer);
     toast._timer = setTimeout(() => { toast.style.display = "none"; }, 8000);
@@ -1300,7 +1300,7 @@
       if (msgEl && !msgEl.querySelector(".task-card")) {
         // Solo actualizar burbujas simples (sin tarjeta)
         msgEl.className = "msg assistant";
-        msgEl.innerHTML = `<div class="who">JARVIS · AGENTE · ${taskState.toUpperCase()}</div><span class="msg-text">${escapeHtml(text)}</span>`;
+        msgEl.innerHTML = `<div class="who">YARBIS · AGENTE · ${taskState.toUpperCase()}</div><span class="msg-text">${escapeHtml(text)}</span>`;
         attachCopy(msgEl, () => msgEl.querySelector(".msg-text")?.textContent || "");
       }
     }
@@ -1443,7 +1443,7 @@
   function greetingText() {
     const h = new Date().getHours();
     const saludo = h < 6 ? "Buenas noches" : h < 12 ? "Buenos días" : h < 20 ? "Buenas tardes" : "Buenas noches";
-    return `${saludo}. JARVIS está en línea. Todos los sistemas principales están disponibles. ¿En qué puedo ayudarte?`;
+    return `${saludo}. Yarbis está en línea. Todos los sistemas principales están disponibles. ¿En qué puedo ayudarte?`;
   }
   async function maybeGreet() {
     if (sessionStorage.getItem("jarvis_greeted")) return;
