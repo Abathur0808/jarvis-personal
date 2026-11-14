@@ -929,9 +929,13 @@
         <div class="hud-row"><span>MODELO</span><b>${b.model}</b></div>
         <div class="hud-row"><span>PROCESAMIENTO</span><b>${b.local ? "LOCAL (privado)" : "NUBE (externo)"}</b></div>
         <div class="hud-row"><span>MODULO PRIVADO</span><b>${b.private_mode ? "ACTIVO" : "inactivo"}</b></div>
+        <div class="hud-row"><span>GEMINI SDK</span><b>${b.gemini?.sdk_installed ? "INSTALADO" : "NO DISPONIBLE"}</b></div>
+        <div class="hud-row"><span>GEMINI API KEY</span><b>${b.gemini?.api_key_configured ? "CONFIGURADA" : "NO CONFIGURADA"}</b></div>
+        <div class="hud-row"><span>GEMINI CONEXIÓN</span><b>${b.gemini?.connection_tested ? "PROBADA" : "PENDIENTE DE PRUEBA"}</b></div>
+        ${b.gemini?.sdk_error ? `<div class="hud-row"><span>ERROR SDK</span><b>${escapeHtml(b.gemini.sdk_error)}</b></div>` : ""}
         <div class="hud-row"><span>INTENTOS OK/FALLIDOS</span><b>${b.attempts_ok} / ${b.attempts_failed}</b></div>
         <div class="hud-row"><span>ÚLTIMO ERROR</span><b>${b.last_error || "—"}</b></div>`;
-      $("brain-note").textContent = b.note || "";
+      $("brain-note").textContent = (b.note || "") + (b.gemini?.ready_for_request ? " Gemini está preparado localmente; la conexión real se valida con scripts/check_gemini.py." : " Gemini necesita SDK y API key configurados.");
     } catch (e) {
       box.innerHTML = `<div class="hud-row"><span>Error</span><b>${escapeHtml(e.message)}</b></div>`;
     }
