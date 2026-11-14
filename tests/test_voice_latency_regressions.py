@@ -57,7 +57,7 @@ def test_semantic_segmenter_emits_first_chunk_before_long_sentence_finishes():
 
     parts = asyncio.run(run())
     assert len(parts) > 1
-    assert len(parts[0]) <= 72
+    assert len(parts[0]) <= 56
     assert " ".join(parts) == text
 
 
@@ -65,7 +65,7 @@ def test_sync_segmenter_uses_same_early_first_chunk_limit():
     text = " ".join(["palabra"] * 40)
     parts = list(semantic_fragments_sync([text]))
     assert len(parts) > 1
-    assert len(parts[0]) <= 72
+    assert len(parts[0]) <= 56
     assert " ".join(parts) == text
 
 
