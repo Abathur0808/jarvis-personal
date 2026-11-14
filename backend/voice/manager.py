@@ -979,11 +979,17 @@ class VoiceManager:
         ) + f"|private={self.config.private_mode}"
 
     def _synth_phrase_set(
-        self, cache_dir, phrases: tuple[str, ...]
+        self,
+        cache_dir,
+        phrases: tuple[str, ...],
+        *,
+        max_synthesize_index: int | None = None,
     ) -> dict[int, tuple[np.ndarray, int]]:
         """Carga la caché de frases desde disco o las sintetiza con el
         motor TTS configurado (misma voz). Devuelve {idx: (audio, sr)}.
-        Best-effort: si el TTS no está listo, devuelve lo que haya."""
+        Best-effort: si el TTS no está listo, devuelve lo que haya.
+        max_synthesize_index limita las nuevas síntesis (índice exclusivo),
+        pero SIEMPRE carga también cualquier frase extra ya cacheada."""
         key = self._compute_ack_voice_key()
         cached, meta = load_ack_cache(cache_dir)
         # Reutilizar audios por texto, no por posición. Así, ampliar o
@@ -1011,6 +1017,8 @@ class VoiceManager:
 
         for idx, phrase in enumerate(phrases):
             if idx in out:
+                continue
+            if max_synthesize_index is not None and idx >= max_synthesize_index:
                 continue
             if self._stop_event.is_set():
                 break
@@ -1041,7 +1049,8 @@ class VoiceManager:
             with self._progress_lock:
                 self._progress_cache = self._synth_phrase_set(
                     self._progress_cache_dir,
-                    PROGRESS_PHRASES[:PROGRESS_WARMUP_COUNT],
+                    PROGRESS_PHRASES,
+                    max_synthesize_index=PROGRESS_WARMUP_COUNT,
                 )
         except Exception:  # noqa: BLE001
             pass
