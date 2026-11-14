@@ -11,8 +11,9 @@ from collections.abc import Iterable
 
 
 COMMAND_VOCABULARY: tuple[str, ...] = (
-    "JARVIS",
-    "YARVIS",
+    "JARVIS",  # palabra de activación histórica
+    "YARVIS",  # variante fonética antigua del wake word
+    "YARBIS",  # nombre correcto del asistente
     "Fish Audio",
     "Ollama",
     "Whisper",
