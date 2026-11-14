@@ -72,9 +72,9 @@ async def semantic_fragments(
     *,
     min_chars: int = 40,
     max_chars: int = 120,
-    first_min_chars: int = 16,
+    first_min_chars: int = 14,
     first_clause_min: int = 32,
-    first_max_chars: int = 72,
+    first_max_chars: int = 56,
 ) -> AsyncIterator[str]:
     """Agrupa tokens async en fragmentos hablables (streaming LLM).
 
@@ -107,9 +107,9 @@ def semantic_fragments_sync(
     *,
     min_chars: int = 40,
     max_chars: int = 120,
-    first_min_chars: int = 16,
+    first_min_chars: int = 14,
     first_clause_min: int = 32,
-    first_max_chars: int = 72,
+    first_max_chars: int = 56,
 ) -> Iterator[str]:
     """Versión síncrona (tests / proveedores no async)."""
     buf = ""
