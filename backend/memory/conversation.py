@@ -76,6 +76,11 @@ _MEMORY_QUERY_RE = re.compile(
 # La memoria heredada KV solo se consulta ante una petición explícita.
 
 
+def _is_memory_query(text: str) -> bool:
+    """Indica si el usuario solicita explícitamente revisar sus recuerdos."""
+    return bool(_MEMORY_QUERY_RE.search(text or ""))
+
+
 class ConversationManager:
     def __init__(
         self,
