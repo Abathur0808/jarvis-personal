@@ -97,6 +97,18 @@ async def semantic_fragments(
         for f in frags:
             emitted = True
             yield f
+    # Al terminar el flujo ya no llegarán más tokens que completen el
+    # buffer. Aun así, respetar max_chars dividiendo por espacios antes
+    # de emitir la cola final (sin cortar palabras).
+    frags, buf = _drain(buf, min_chars, max_chars)
+    for frag in frags:
+        yield frag
+    # El último token puede contener mucho texto y no habrá otro ciclo
+    # de entrada que vuelva a ejecutar _drain. Aplicar el límite también
+    # al buffer final, siempre en fronteras de palabras.
+    frags, buf = _drain(buf, min_chars, max_chars)
+    for frag in frags:
+        yield frag
     tail = buf.strip()
     if tail:
         yield tail
