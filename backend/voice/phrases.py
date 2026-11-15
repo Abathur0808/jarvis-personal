@@ -553,6 +553,41 @@ PHRASE_GROUPS: dict[str, tuple[str, ...]] = {
 _PHRASE_CURSOR_LOCK = Lock()
 _PHRASE_CURSORS: dict[str, int] = {}
 
+# Plantillas diarias seguras, vinculadas a valores de calendario/reloj reales.
+# La frase interrogativa «¿Qué hora es?» es una pregunta, no una respuesta,
+# por lo que no se utiliza como salida.
+_DAILY_TEMPLATE_GROUPS: dict[str, tuple[str, ...]] = {
+    "time": (
+        "Son las...",
+        "En este momento...",
+        "Actualmente...",
+        "Por el momento...",
+        "En este instante...",
+        "Ahora mismo...",
+        "En este preciso momento...",
+    ),
+    "date": ("La fecha de hoy es...", "Hoy es..."),
+    "tomorrow": ("Mañana será...",),
+    "yesterday": ("Ayer fue...",),
+    "next_week": ("La semana que viene...",),
+    "next_month": ("El mes próximo...",),
+    "next_year": ("El año que viene...",),
+}
+
+
+def get_daily_template(kind: str) -> str | None:
+    """Devuelve una plantilla diaria en rotación para rellenar con datos reales."""
+    allowed = _DAILY_TEMPLATE_GROUPS.get(kind)
+    if not allowed:
+        return None
+    key = f"daily:{kind}"
+    with _PHRASE_CURSOR_LOCK:
+        index = _PHRASE_CURSORS.get(key, 0) % len(allowed)
+        _PHRASE_CURSORS[key] = (index + 1) % len(allowed)
+    # Cada plantilla declarada debe existir en la categoría original.
+    phrase = allowed[index]
+    return phrase if phrase in PHRASE_BANK.get("daily", ()) else None
+
 
 def classify_phrase_groups(text: str) -> tuple[str, ...]:
     """Selecciona grupos de expresiones según la intención del usuario.
