@@ -602,6 +602,8 @@ def classify_phrase_groups(text: str) -> tuple[str, ...]:
 
     if re.search(r"\b(hola+|buenos? d[ií]as|buenas? tardes|buenas? noches|qu[eé] tal)\b", value):
         return ("greetings", "personality")
+    if re.search(r"\b(c[oó]mo est[aá]s|c[oó]mo te sientes|est[aá]s bien)\b", value):
+        return ("personality", "comprehension")
     if re.search(r"\b(chao|chau|adi[oó]s|hasta luego|hasta ma[nñ]ana|nos vemos|me despido)\b", value):
         return ("greetings", "comprehension")
     if re.search(r"\b(gracias|te agradezco|muy amable|se agradece)\b", value):
