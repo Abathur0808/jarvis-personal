@@ -171,7 +171,6 @@ def test_midnight_and_noon_use_correct_spanish_clock_phrasing(monkeypatch):
     assert "las 12 del mediodía y un minuto" in manager._handle_direct_query("¿Qué hora es?")
 
 
-@pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
 @pytest.mark.asyncio
 async def test_onboarding_welcome_uses_the_phrase_bank_and_formal_treatment():
     manager = object.__new__(OnboardingManager)
@@ -201,6 +200,7 @@ async def test_onboarding_welcome_uses_the_phrase_bank_and_formal_treatment():
     )
 
 
+@pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
 def test_deferred_progress_phrase_warms_in_both_idle_voice_modes(
     tmp_path, idle_state
 ):
