@@ -2774,11 +2774,11 @@ class VoiceManager:
             minute = now.minute
 
             if hour == 0:
-                hour_str = "medianoche"
+                hour_str = "medianoche" if minute == 0 else "las 12 de la noche"
             elif hour < 12:
                 hour_str = f"las {hour} de la mañana"
             elif hour == 12:
-                hour_str = "mediodía"
+                hour_str = "mediodía" if minute == 0 else "las 12 del mediodía"
             elif hour < 18:
                 hour_str = f"las {hour - 12} de la tarde"
             else:
