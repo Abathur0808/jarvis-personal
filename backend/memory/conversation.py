@@ -85,11 +85,11 @@ def _is_memory_query(text: str) -> bool:
 # utilizarse en la conversación reciente sin aprobarla ni persistirla
 # como recuerdo definitivo.
 _USER_NAME_STATEMENT_RE = re.compile(
-    r"^\\s*(?:me llamo|mi nombre es)\\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+)\\b",
+    r"^\s*(?:me llamo|mi nombre es)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+)\b",
     re.IGNORECASE,
 )
 _USER_NAME_QUERY_RE = re.compile(
-    r"^\\s*[¿¡]*(?:y\\s+)?(?:c[oó]mo\\s+me\\s+llamo|c[uú]al\\s+es\\s+mi\\s+nombre)\\s*[?!.]*\\s*$",
+    r"^\s*[¿¡]*(?:y\s+)?(?:c[oó]mo\s+me\s+llamo|c[uú]al\s+es\s+mi\s+nombre)\s*[?!.]*\s*$",
     re.IGNORECASE,
 )
 
