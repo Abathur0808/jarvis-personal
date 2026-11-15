@@ -244,14 +244,14 @@ def test_calibration_profiles_isolated_per_combination(tmp_path):
         sample_rate=16000, hostapi_in="W", hostapi_out="W",
         aec3_delay_ms=42.0, confidence=0.9,
         total_observed_ms=42.0, aec3_alignment_delay_ms=42.0,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     ))
     store.put(CalibrationProfile(
         combination_id=cid2, mic_stable_id="m", out_stable_id="o2",
         sample_rate=16000, hostapi_in="W", hostapi_out="W",
         aec3_delay_ms=55.0, confidence=0.85,
         total_observed_ms=55.0, aec3_alignment_delay_ms=55.0,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     ))
     assert store.get(cid1).aec3_delay_ms == 42.0
     assert store.get(cid2).aec3_delay_ms == 55.0
@@ -287,7 +287,7 @@ def test_apply_calibration_profile_sets_fd_delay(tmp_path):
             hostapi_in=comb["hostapi_in"], hostapi_out=comb["hostapi_out"],
             aec3_delay_ms=63.0, confidence=0.95,
             total_observed_ms=63.0, aec3_alignment_delay_ms=63.0,
-            separation_reliable=True, schema_version=2,
+            separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
         ))
         vm._apply_calibration_profile()
         assert fd.delay == 63.0
