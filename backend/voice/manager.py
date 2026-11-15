@@ -3303,45 +3303,45 @@ class VoiceManager:
                     try:
                         item = synth_q.get(timeout=0.2)
                     except queue.Empty:
-                    if self._speak_cancel.is_set():
-                        break
-                    # E5 5F: si aún no ha sonado NADA (ni progreso ni
-                    # respuesta) tras progress_delay_ms, intervenir con
-                    # una frase breve y honesta. El silencio real casi
-                    # siempre es la síntesis TTS (Fish 3-10 s), no el
-                    # LLM: por eso NO se exige fragments==0 — un
-                    # fragmento ya emitido pero sin audio también
-                    # cuenta como espera. Una vez por turno.
-                    if (
-                        self.config.progress_enabled
-                        and not progress_done
-                        and first_play_t is None
-                        and (time.perf_counter() - stream_t0) * 1000
-                        >= self.config.progress_delay_ms
-                    ):
-                        progress_done = True
-                        # E6-M1.1 VOICE: el progreso NUNCA bloquea el
-                        # consumidor. Hilo daemon + solo caché +
-                        # revalidación antes de sonar. `state_box` es de
-                        # ESTE turno: si el turno cerró o empezó audio
-                        # real, should_abort descarta el progreso.
-                        threading.Thread(
-                            target=self._play_progress_cached,
-                            args=(
-                                progress_category,
-                                lambda: (
-                                    first_play_t is not None
-                                    or state_box["closed"]
-                                    or self._speak_cancel.is_set()
+                        if self._speak_cancel.is_set():
+                            break
+                        # E5 5F: si aún no ha sonado NADA (ni progreso ni
+                        # respuesta) tras progress_delay_ms, intervenir con
+                        # una frase breve y honesta. El silencio real casi
+                        # siempre es la síntesis TTS (Fish 3-10 s), no el
+                        # LLM: por eso NO se exige fragments==0 — un
+                        # fragmento ya emitido pero sin audio también
+                        # cuenta como espera. Una vez por turno.
+                        if (
+                            self.config.progress_enabled
+                            and not progress_done
+                            and first_play_t is None
+                            and (time.perf_counter() - stream_t0) * 1000
+                            >= self.config.progress_delay_ms
+                        ):
+                            progress_done = True
+                            # E6-M1.1 VOICE: el progreso NUNCA bloquea el
+                            # consumidor. Hilo daemon + solo caché +
+                            # revalidación antes de sonar. `state_box` es de
+                            # ESTE turno: si el turno cerró o empezó audio
+                            # real, should_abort descarta el progreso.
+                            threading.Thread(
+                                target=self._play_progress_cached,
+                                args=(
+                                    progress_category,
+                                    lambda: (
+                                        first_play_t is not None
+                                        or state_box["closed"]
+                                        or self._speak_cancel.is_set()
+                                    ),
                                 ),
-                            ),
-                            name="jarvis-progress",
-                            daemon=True,
-                        ).start()
-                        self._cycle_event(
-                            "progress_triggered", category=progress_category,
-                        )
-                    continue
+                                name="jarvis-progress",
+                                daemon=True,
+                            ).start()
+                            self._cycle_event(
+                                "progress_triggered", category=progress_category,
+                            )
+                        continue
                 if item is None:
                     break
                 if self._speak_cancel.is_set():
@@ -3414,6 +3414,8 @@ class VoiceManager:
                     chars=batch_chars, samples=int(audio.size),
                     batch=batch_count, gap_ms=gap_ms,
                 )
+                if end_after:
+                    break
         finally:
             # Cerrar el turno: los productores del turno anterior no
             # deben seguir sintetizando aunque `_speak_cancel` se
@@ -3670,9 +3672,9 @@ class VoiceManager:
                     try:
                         item = chunk_q.get(timeout=0.2)
                     except queue.Empty:
-                    if self._speak_cancel.is_set() or closed:
-                        break
-                    continue
+                        if self._speak_cancel.is_set() or closed:
+                            break
+                        continue
                 if item is None:
                     break
                 if self._speak_cancel.is_set() or closed:
@@ -3719,6 +3721,8 @@ class VoiceManager:
                     "tts_chunk_played", idx=played, chars=batch_chars,
                     samples=int(audio.size), batch=batch_count,
                 )
+                if end_after:
+                    break
         finally:
             closed = True
             producer.join(timeout=5)
