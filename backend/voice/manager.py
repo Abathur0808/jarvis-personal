@@ -2819,7 +2819,7 @@ class VoiceManager:
             next_monday = today + datetime.timedelta(days=7 - today.weekday())
             return _daily_reply(
                 "next_week",
-                f"comienza el lunes {_date_label(next_monday)}",
+                f"comienza el {_date_label(next_monday)}",
             )
 
         if (
