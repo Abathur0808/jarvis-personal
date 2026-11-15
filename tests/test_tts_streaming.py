@@ -7,13 +7,19 @@ el flujo existente (_run_query / speak_text).
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 
 import numpy as np
 import pytest
 
-from backend.voice.manager import VoiceConfig, VoiceManager, VoiceState
+from backend.voice.manager import (
+    VoiceConfig,
+    VoiceManager,
+    VoiceState,
+    _collect_short_audio_batch,
+)
 from backend.voice.tts.base import TTSError
 
 
@@ -88,6 +94,40 @@ def _manager(tts, audio=None, **cfg):
         config=VoiceConfig(wake_mode="manual", tts_enabled=True, **cfg),
     )
     return mgr, audio
+
+
+def test_normal_audio_fragment_is_not_held_for_batching():
+    pending = queue.Queue(maxsize=1)
+    pending.put(("second", np.zeros(1600, dtype=np.float32), 16000))
+    audio, count, end_after, carry, chars = _collect_short_audio_batch(
+        ("first", np.zeros(1600, dtype=np.float32), 16000),
+        lambda timeout: pending.get(timeout=timeout),
+        threading.Event(),
+    )
+    # 1600 muestras a 16 kHz son 100 ms: deben ir a reproducción sin esperar
+    # ni consumir el siguiente fragmento disponible.
+    assert len(audio) == 1600
+    assert count == 1
+    assert not end_after and carry is None
+    assert chars == len("first")
+    assert pending.qsize() == 1
+
+
+def test_micro_audio_fragments_are_batched_within_short_window():
+    pending = queue.Queue(maxsize=1)
+    pending.put(("second", np.zeros(800, dtype=np.float32), 16000))
+    audio, count, end_after, carry, chars = _collect_short_audio_batch(
+        ("first", np.zeros(800, dtype=np.float32), 16000),
+        lambda timeout: pending.get(timeout=timeout),
+        threading.Event(),
+    )
+    # Dos fragmentos de 50 ms forman una unidad de 100 ms sin retener
+    # fragmentos normales ni esperar por más de la ventana configurada.
+    assert len(audio) == 1600
+    assert count == 2
+    assert not end_after and carry is None
+    assert chars == len("firstsecond")
+    assert pending.empty()
 
 
 def test_streaming_plays_chunks_in_order():
