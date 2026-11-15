@@ -21,9 +21,9 @@ def test_add_and_history(tmp_path):
 
 def test_history_isolated_per_user(tmp_path):
     repo = _repo(tmp_path)
-    repo.add_message("alice", "user", "secreto de alice")
+    repo.add_message("alice", "user", "mensaje privado de alice")
     repo.add_message("bob", "user", "hola bob")
-    assert repo.get_history("alice")[0]["content"] == "secreto de alice"
+    assert repo.get_history("alice")[0]["content"] == "mensaje privado de alice"
     assert all("alice" not in m["content"] for m in repo.get_history("bob"))
 
 
