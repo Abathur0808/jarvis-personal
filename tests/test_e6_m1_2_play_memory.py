@@ -495,7 +495,7 @@ def test_standby_wake_word_only_acknowledges_verified_speaker(tmp_path):
 
 
 def test_wake_word_only_does_not_acknowledge_unverified_speaker(tmp_path):
-    mgr, _audio, _tts = _manager(transcript="JARVIS", wake_mode="manual")
+    mgr, _audio, _tts = _manager(tmp_path, transcript="JARVIS", wake_mode="manual")
     acknowledgements = []
     mgr._play_wake_ack = lambda: acknowledgements.append(True)
     mgr._verify_active_speaker = lambda _segment: False
