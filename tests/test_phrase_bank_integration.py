@@ -35,6 +35,7 @@ def test_every_legacy_phrase_category_is_mapped_to_a_context_group():
     ("message", "expected_group"),
     [
         ("Hola, Jarvis", "greetings"),
+        ("¿Cómo estás?", "personality"),
         ("Muchas gracias", "comprehension"),
         ("Perfecto", "confirmations"),
         ("Retomando lo que hablábamos", "transitions"),
