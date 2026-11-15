@@ -57,7 +57,11 @@ from backend.voice.wake.ack import (
     voice_key_for,
 )
 from backend.voice.phrase_cache import get_phrase_cache
-from backend.voice.phrases import get_contextual_phrase, get_random_phrase
+from backend.voice.phrases import (
+    get_contextual_phrase,
+    get_daily_template,
+    get_random_phrase,
+)
 from backend.voice.wake.detector import WhisperWakeDetector, ManualWakeDetector
 
 
@@ -2733,14 +2737,40 @@ class VoiceManager:
         import datetime
         
         text_lower = text.lower().strip()
-        
-        # Consultas de hora
+
+        days = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+        months = [
+            "enero", "febrero", "marzo", "abril", "mayo", "junio",
+            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+        ]
+
+        def _date_label(value: datetime.date) -> str:
+            return (
+                f"{days[value.weekday()]} {value.day} de "
+                f"{months[value.month - 1]} de {value.year}"
+            )
+
+        def _daily_reply(kind: str, value: str) -> str:
+            template = get_daily_template(kind)
+            if template is None:
+                return f"{value}, señor."
+            prefix = template.removesuffix("...")
+            if kind == "time":
+                if prefix == "Son las":
+                    phrase = f"Son {value}"
+                else:
+                    phrase = f"{prefix}, son {value}"
+            else:
+                phrase = f"{prefix} {value}"
+            return f"{phrase.rstrip(' .')}, señor."
+
+        # Consultas de hora: usar una plantilla diaria rotativa, rellenada
+        # exclusivamente con la hora real del reloj del equipo.
         if any(phrase in text_lower for phrase in ["qué hora", "que hora", "hora es", "dime la hora", "dime hora"]):
             now = datetime.datetime.now()
             hour = now.hour
             minute = now.minute
-            
-            # Formato de hora en español
+
             if hour == 0:
                 hour_str = "medianoche"
             elif hour < 12:
@@ -2751,59 +2781,86 @@ class VoiceManager:
                 hour_str = f"las {hour - 12} de la tarde"
             else:
                 hour_str = f"las {hour - 12} de la noche"
-            
+
             if minute == 0:
-                return f"Son {hour_str}, señor."
+                time_value = hour_str
             elif minute == 1:
-                return f"Son {hour_str} y un minuto, señor."
+                time_value = f"{hour_str} y un minuto"
             elif minute < 30:
-                return f"Son {hour_str} y {minute} minutos, señor."
+                time_value = f"{hour_str} y {minute} minutos"
             else:
                 remaining = 60 - minute
                 if remaining == 1:
-                    return f"Son {hour_str} y falta un minuto para la siguiente hora, señor."
+                    time_value = f"{hour_str} y falta un minuto para la siguiente hora"
                 else:
-                    return f"Son {hour_str} y faltan {remaining} minutos para la siguiente hora, señor."
-        
-        # Consultas de fecha
+                    time_value = f"{hour_str} y faltan {remaining} minutos para la siguiente hora"
+            return _daily_reply("time", time_value)
+
+        # Fechas relativas: cada plantilla se rellena con calendario real.
+        if (
+            any(word in text_lower for word in ("mañana", "manana"))
+            and any(word in text_lower for word in ("fecha", "día", "dia", "qué día", "que dia"))
+        ):
+            tomorrow = datetime.datetime.now().date() + datetime.timedelta(days=1)
+            return _daily_reply("tomorrow", _date_label(tomorrow))
+
+        if (
+            "ayer" in text_lower
+            and any(word in text_lower for word in ("fecha", "día", "dia", "qué día", "que dia"))
+        ):
+            yesterday = datetime.datetime.now().date() - datetime.timedelta(days=1)
+            return _daily_reply("yesterday", _date_label(yesterday))
+
+        if (
+            any(word in text_lower for word in ("semana que viene", "próxima semana", "proxima semana"))
+            and any(word in text_lower for word in ("fecha", "cuándo", "cuando", "empieza", "comienza", "qué día", "que dia"))
+        ):
+            today = datetime.datetime.now().date()
+            next_monday = today + datetime.timedelta(days=7 - today.weekday())
+            return _daily_reply(
+                "next_week",
+                f"comienza el lunes {_date_label(next_monday)}",
+            )
+
+        if (
+            any(word in text_lower for word in ("mes que viene", "mes próximo", "próximo mes", "proximo mes"))
+            and any(word in text_lower for word in ("fecha", "cuándo", "cuando", "qué mes", "que mes", "comienza"))
+        ):
+            now = datetime.datetime.now()
+            next_month = now.month + 1
+            next_year = now.year
+            if next_month == 13:
+                next_month = 1
+                next_year += 1
+            return _daily_reply(
+                "next_month",
+                f"será {months[next_month - 1]} de {next_year}",
+            )
+
+        if (
+            any(word in text_lower for word in ("año que viene", "año próximo", "próximo año", "proximo ano"))
+            and any(word in text_lower for word in ("fecha", "cuándo", "cuando", "qué año", "que ano", "qué año", "que año"))
+        ):
+            next_year = datetime.datetime.now().year + 1
+            return _daily_reply("next_year", f"será {next_year}")
+
+        # Consultas de fecha actual.
         if any(phrase in text_lower for phrase in ["qué fecha", "que fecha", "fecha es", "dime la fecha", "dime fecha", "qué día", "que dia", "día es", "dia es"]):
-            now = datetime.datetime.now()
-            
-            # Días de la semana en español
-            days = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
-            months = ["enero", "febrero", "marzo", "abril", "mayo", "junio", 
-                     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-            
-            day_name = days[now.weekday()]
-            day_num = now.day
-            month_name = months[now.month - 1]
-            year = now.year
-            
-            return f"Hoy es {day_name} {day_num} de {month_name} de {year}, señor."
-        
-        # Consultas de día de la semana
-        if any(phrase in text_lower for phrase in ["qué día es hoy", "que dia es hoy", "día de hoy", "dia de hoy"]):
-            now = datetime.datetime.now()
-            days = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
-            day_name = days[now.weekday()]
-            return f"Hoy es {day_name}, señor."
-        
-        # Consultas de mes
+            now = datetime.datetime.now().date()
+            return _daily_reply("date", _date_label(now))
+
         if any(phrase in text_lower for phrase in ["qué mes", "que mes", "mes es", "dime el mes"]):
             now = datetime.datetime.now()
-            months = ["enero", "febrero", "marzo", "abril", "mayo", "junio", 
-                     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-            month_name = months[now.month - 1]
-            return f"Estamos en {month_name}, señor."
-        
-        # Consultas de año
+            return f"Estamos en {months[now.month - 1]}, señor."
+
         if any(phrase in text_lower for phrase in ["qué año", "que ano", "año es", "ano es", "dime el año", "dime el ano"]):
             now = datetime.datetime.now()
             return f"Estamos en el año {now.year}, señor."
-        
-        # Consultas de estado del sistema
+
+        # Consultas de estado personal: expresiones de personalidad reales,
+        # sin declarar que todos los componentes están operativos sin medirlos.
         if any(phrase in text_lower for phrase in ["cómo estás", "como estas", "cómo te sientes", "como te sientes", "estás bien", "estas bien"]):
-            return "Estoy funcionando perfectamente, señor. Todos mis sistemas están operativos."
+            return get_random_phrase("personality") or "Estoy a su disposición, señor."
         
         # Consultas de identidad
         if any(phrase in text_lower for phrase in ["quién eres", "quien eres", "qué eres", "que eres", "dime quién eres", "dime quien eres"]):
