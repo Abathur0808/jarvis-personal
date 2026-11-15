@@ -142,6 +142,14 @@ def test_midnight_and_noon_use_correct_spanish_clock_phrasing(monkeypatch):
     manager = object.__new__(VoiceManager)
     assert manager._handle_direct_query("¿Qué hora es?").startswith("Es medianoche")
 
+    class FrozenAfterMidnight(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 15, 0, 1)
+
+    monkeypatch.setattr(datetime, "datetime", FrozenAfterMidnight)
+    assert "las 12 de la noche y un minuto" in manager._handle_direct_query("¿Qué hora es?")
+
     class FrozenNoon(datetime.datetime):
         @classmethod
         def now(cls, tz=None):
@@ -149,6 +157,14 @@ def test_midnight_and_noon_use_correct_spanish_clock_phrasing(monkeypatch):
 
     monkeypatch.setattr(datetime, "datetime", FrozenNoon)
     assert manager._handle_direct_query("¿Qué hora es?").startswith("Es mediodía")
+
+    class FrozenAfterNoon(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 15, 12, 1)
+
+    monkeypatch.setattr(datetime, "datetime", FrozenAfterNoon)
+    assert "las 12 del mediodía y un minuto" in manager._handle_direct_query("¿Qué hora es?")
 
 
 @pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
