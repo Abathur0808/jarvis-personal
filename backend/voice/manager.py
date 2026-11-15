@@ -1145,11 +1145,16 @@ class VoiceManager:
         """Sintetiza una frase pendiente solo cuando la voz está en reposo."""
         phrase = PROGRESS_PHRASES[idx]
         try:
-            # No competir con la captura del usuario, el LLM ni el TTS.
-            # Si no aparece una ventana de reposo pronto, se deja para otro turno.
+            # No competir con una respuesta LLM/TTS activa. STANDBY es
+            # el reposo del modo wake-word; LISTENING es el reposo equivalente
+            # del modo manual/push-to-talk. Ambos permiten precargar sin
+            # interrumpir una respuesta ya en reproducción.
             deadline = time.monotonic() + 120.0
             while not self._stop_event.is_set():
-                if self.state.state == VoiceState.STANDBY:
+                if self.state.state in (
+                    VoiceState.STANDBY,
+                    VoiceState.LISTENING,
+                ):
                     break
                 if time.monotonic() >= deadline:
                     return
