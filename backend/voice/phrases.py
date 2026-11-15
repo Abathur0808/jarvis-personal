@@ -21,6 +21,8 @@ Contiene aproximadamente 300 entradas organizadas por categorías:
 
 from __future__ import annotations
 
+import re
+from threading import Lock
 from typing import Any
 
 # Banco de frases organizado por categorías
@@ -523,3 +525,156 @@ def get_contextual_phrase(context: str, category: str | None = None) -> str | No
         return get_random_phrase(mapped_category)
     
     return None
+
+
+# Adaptador contextual: cada grupo enlaza TODAS las categorías heredadas,
+# incluidas las familias adicionales. Las frases son recursos lingüísticos
+# para el modelo, no respuestas obligatorias ni audios que deban solaparse
+# con la respuesta principal.
+PHRASE_GROUPS: dict[str, tuple[str, ...]] = {
+    "greetings": ("greetings", "additional_greetings"),
+    "confirmations": ("confirmations", "additional_confirmations"),
+    "transitions": ("transitions", "additional_transitions"),
+    "response_starters": ("response_starters",),
+    "continuations": ("continuations",),
+    "explanations": ("explanations", "additional_explanations"),
+    "questions": ("questions", "additional_questions"),
+    "comprehension": ("comprehension",),
+    "onboarding": ("onboarding",),
+    "diagnostics": ("diagnostics",),
+    "errors": ("errors", "additional_errors"),
+    "actions": ("actions", "additional_actions"),
+    "daily": ("daily",),
+    "personality": ("personality",),
+    "connectors": ("connectors",),
+    "progress": ("progress",),
+}
+
+_PHRASE_CURSOR_LOCK = Lock()
+_PHRASE_CURSORS: dict[str, int] = {}
+
+
+def classify_phrase_groups(text: str) -> tuple[str, ...]:
+    """Selecciona grupos de expresiones según la intención del usuario.
+
+    La clasificación es determinista y ligera. Los casos delicados
+    (diagnósticos, errores, acciones y datos horarios) añaden restricciones
+    al prompt para impedir afirmaciones no verificadas.
+    """
+    value = (text or "").strip().casefold()
+    if not value:
+        return ("response_starters",)
+
+    if re.search(r"\b(hola+|buenos? d[ií]as|buenas? tardes|buenas? noches|qu[eé] tal)\b", value):
+        return ("greetings", "personality")
+    if re.search(r"\b(chao|chau|adi[oó]s|hasta luego|hasta ma[nñ]ana|nos vemos|me despido)\b", value):
+        return ("greetings", "comprehension")
+    if re.search(r"\b(gracias|te agradezco|muy amable|se agradece)\b", value):
+        return ("comprehension", "confirmations", "personality")
+    if re.fullmatch(r"[\s¡¿]*(s[ií]|ok|okay|vale|perfecto|correcto|de acuerdo|dale|adelante|hazlo|contin[uú]a)[\s.!?¡¿]*", value):
+        return ("confirmations", "actions")
+
+    if re.search(r"\b(onboarding|configuraci[oó]n inicial|calibraci[oó]n|calibrar|registrar (?:mi )?voz|perfil de voz|palabra de activaci[oó]n|entrenar (?:mi )?voz)\b", value):
+        return ("onboarding", "actions", "comprehension")
+
+    if re.search(r"\b(estado del sistema|diagn[oó]stico|componentes operativos|est[aá]s funcionando|salud del sistema|estado de jarvis)\b", value):
+        return ("diagnostics", "response_starters", "explanations")
+
+    if re.search(r"\b(qu[eé] hora|fecha de hoy|qu[eé] d[ií]a es|hoy es|ma[nñ]ana es|ayer fue)\b", value):
+        return ("daily", "response_starters")
+
+    if re.search(r"\b(c[oó]mo vas|c[oó]mo va la tarea|en qu[eé] est[aá]s|qu[eé] est[aá]s haciendo|estado de la tarea|avance del proceso)\b", value):
+        return ("progress", "actions", "comprehension")
+
+    if re.search(r"\b(cu[eé]ntame un chiste|cu[eé]ntame algo gracioso|hazme re[ií]r|humor|broma|chiste|iron[ií]a|sarcasmo)\b", value):
+        return ("personality", "comprehension", "response_starters")
+
+    if re.search(r"\b(no entiendo|no me queda claro|acl[aá]rame|aclara esto|hazme preguntas|necesito que me preguntes)\b", value):
+        return ("questions", "comprehension", "explanations")
+
+    if re.search(r"\b(retomando|volviendo a|siguiendo con|cambiando de tema|por otro lado|adem[aá]s|respecto a lo anterior)\b", value):
+        return ("transitions", "continuations", "connectors")
+
+    # Las expresiones de error solo se sugieren para fallos del propio
+    # asistente/sistema, no para cualquier error de código que el usuario
+    # esté consultando.
+    if re.search(r"\b(jarvis|sistema|micr[oó]fono|voz|servidor|aplicaci[oó]n)\b.{0,45}\b(error|fall[oó]|no funciona|no responde|se cay[oó]|problema)\b", value) or re.search(r"\b(error|fall[oó]|no funciona|no responde|se cay[oó]|problema)\b.{0,45}\b(jarvis|sistema|micr[oó]fono|voz|servidor|aplicaci[oó]n)\b", value):
+        return ("errors", "diagnostics", "response_starters")
+
+    if re.search(r"\b(abre|ejecuta|busca|crea|revisa|inicia|instala|env[ií]a|agenda|anota|guarda|prepara|genera|compara|analiza)\b", value):
+        return ("actions", "confirmations", "response_starters")
+
+    if re.search(r"\b(por qu[eé]|c[oó]mo funciona|c[oó]mo se hace|expl[ií]ca|expl[ií]came|analiza|compara|diferencia entre|ventajas|desventajas|qu[eé] significa|qu[eé] es)\b", value):
+        return ("response_starters", "explanations", "continuations", "connectors", "transitions")
+
+    return ("response_starters", "comprehension")
+
+
+def _next_group_phrase(group: str) -> str | None:
+    """Entrega una frase distinta en rotación, sin repetir siempre la primera."""
+    names = PHRASE_GROUPS.get(group, ())
+    pool: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        for phrase in PHRASE_BANK.get(name, ()):
+            if phrase not in seen:
+                pool.append(phrase)
+                seen.add(phrase)
+    if not pool:
+        return None
+    with _PHRASE_CURSOR_LOCK:
+        index = _PHRASE_CURSORS.get(group, 0) % len(pool)
+        _PHRASE_CURSORS[group] = (index + 1) % len(pool)
+    return pool[index]
+
+
+def build_phrase_bank_guidance(text: str) -> str:
+    """Inyecta ejemplos opcionales del banco general en el contexto del LLM.
+
+    Solo expone grupos pertinentes a la intención actual. El modelo conserva
+    libertad para responder con sus propias palabras y no debe recitar
+    expresiones de forma mecánica.
+    """
+    groups = classify_phrase_groups(text)
+    examples = [
+        (group, phrase)
+        for group in groups
+        if (phrase := _next_group_phrase(group)) is not None
+    ]
+    if not examples:
+        return ""
+
+    lines = [
+        "BIBLIOTECA CONTEXTUAL DE EXPRESIONES (referencia opcional, nunca un guion):",
+        "Grupos pertinentes: " + ", ".join(group for group, _ in examples) + ".",
+        "Ejemplos disponibles:",
+    ]
+    lines.extend(f"- {phrase}" for _, phrase in examples)
+    lines.append(
+        "Integra como máximo una expresión cuando encaje de verdad; también "
+        "puedes ignorarlas y responder con naturalidad. No repitas muletillas "
+        "ni fuerces una frase al inicio o al final. Mantén siempre el trato "
+        "formal de usted y señor, aunque algún texto heredado use un giro "
+        "informal: corrígelo al expresarte."
+    )
+    if "daily" in groups:
+        lines.append(
+            "Las expresiones de fecha y hora son plantillas: reemplácelas solo "
+            "con datos actuales verificados; nunca invente una hora o fecha."
+        )
+    if "diagnostics" in groups or "errors" in groups:
+        lines.append(
+            "No declares componentes operativos ni atribuyas errores al sistema "
+            "sin evidencia real del estado o del fallo."
+        )
+    if "actions" in groups:
+        lines.append(
+            "No afirmes que una acción se ejecutó antes de que la herramienta "
+            "correspondiente confirme su resultado y los permisos requeridos."
+        )
+    if "onboarding" in groups:
+        lines.append(
+            "Usa instrucciones de onboarding solo si el flujo de configuración "
+            "está activo y realmente solicita ese paso."
+        )
+    return "\n".join(lines)
