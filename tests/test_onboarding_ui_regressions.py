@@ -44,7 +44,7 @@ def test_biometric_capture_is_bounded_and_reports_listening_processing():
     assert "remove_capture_listener" in manager
     assert "🎙️ ESCUCHANDO: repite la frase" in manager
     assert "Procesando audio y verificando" in manager
-    assert "Reconocí tu voz en la muestra" in manager
+    assert "He reconocido su voz en la muestra" in manager
     assert '"capture_active": self._capture_active' in manager
     assert '"capture_progress": self._capture_progress' in manager
 
