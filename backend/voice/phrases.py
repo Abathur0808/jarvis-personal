@@ -636,9 +636,13 @@ def build_phrase_bank_guidance(text: str) -> str:
     expresiones de forma mecánica.
     """
     groups = classify_phrase_groups(text)
+    # "daily" contiene moldes incompletos ("Son las...") y solo debe
+    # materializarse cuando una herramienta aporte fecha/hora verificadas.
+    # No se entrega como texto pronunciable en una conversación normal.
     examples = [
         (group, phrase)
         for group in groups
+        if group != "daily"
         if (phrase := _next_group_phrase(group)) is not None
     ]
     if not examples:
@@ -646,7 +650,7 @@ def build_phrase_bank_guidance(text: str) -> str:
 
     lines = [
         "BIBLIOTECA CONTEXTUAL DE EXPRESIONES (referencia opcional, nunca un guion):",
-        "Grupos pertinentes: " + ", ".join(group for group, _ in examples) + ".",
+        "Grupos pertinentes: " + ", ".join(groups) + ".",
         "Ejemplos disponibles:",
     ]
     lines.extend(f"- {phrase}" for _, phrase in examples)
