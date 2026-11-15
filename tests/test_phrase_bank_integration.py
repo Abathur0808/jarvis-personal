@@ -15,6 +15,7 @@ from backend.voice.phrases import (
     PHRASE_GROUPS,
     build_phrase_bank_guidance,
     classify_phrase_groups,
+    get_daily_template,
     get_phrase_count,
 )
 from backend.voice.state import VoiceState
@@ -79,6 +80,39 @@ def test_daily_templates_require_verified_live_values():
 def test_empty_turn_does_not_receive_phrase_guidance():
     assert classify_phrase_groups("") == ()
     assert build_phrase_bank_guidance("") == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "valid_phrases"),
+    [
+        ("time", (
+            "Son las...", "En este momento...", "Actualmente...",
+            "Por el momento...", "En este instante...", "Ahora mismo...",
+            "En este preciso momento...",
+        )),
+        ("date", ("La fecha de hoy es...", "Hoy es...")),
+        ("tomorrow", ("Mañana será...",)),
+        ("yesterday", ("Ayer fue...",)),
+        ("next_week", ("La semana que viene...",)),
+        ("next_month", ("El mes próximo...",)),
+        ("next_year", ("El año que viene...",)),
+    ],
+)
+def test_daily_templates_are_backed_by_real_bank_entries(kind, valid_phrases):
+    assert get_daily_template(kind) in valid_phrases
+
+
+def test_direct_time_date_and_wellbeing_replies_use_phrase_banks():
+    manager = object.__new__(VoiceManager)
+
+    time_reply = manager._handle_direct_query("¿Qué hora es?")
+    tomorrow_reply = manager._handle_direct_query("¿Qué fecha será mañana?")
+    wellbeing_reply = manager._handle_direct_query("¿Cómo estás?")
+
+    assert time_reply and time_reply.endswith(", señor.")
+    assert tomorrow_reply and tomorrow_reply.startswith("Mañana será ")
+    assert tomorrow_reply.endswith(", señor.")
+    assert wellbeing_reply in PHRASE_BANK["personality"]
 
 
 @pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
