@@ -36,9 +36,9 @@ class SpeakerEmbedding:
         return {
             "speaker_id": self.speaker_id,
             "embedding": self.embedding.tolist(),
-            "created_at": self.created_at,
-            "sample_count": self.sample_count,
-            "quality_score": self.quality_score,
+            "created_at": float(self.created_at),
+            "sample_count": int(self.sample_count),
+            "quality_score": float(self.quality_score),
         }
     
     @classmethod
