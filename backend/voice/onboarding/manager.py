@@ -1077,7 +1077,7 @@ class OnboardingManager:
             if accepted:
                 break
             if attempt == 0:
-                await self._speak("No alcancé a reconocer la confirmación. Di «sí» o «adelante», por favor.")
+                await self._speak("No alcancé a reconocer su confirmación. Diga «sí» o «adelante», por favor, señor.")
         if not accepted:
             self._show_error("No pude confirmar que estabas listo. Puedes repetir este paso.")
             self._state_manager.mark_step_failed(OnboardingStep.WELCOME)
@@ -1104,7 +1104,7 @@ class OnboardingManager:
         user_name = None
         transcribed_text = ""
         for attempt in range(2):
-            self._show_instruction("🎙️ ESCUCHANDO: di tu nombre ahora.")
+            self._show_instruction("🎙️ ESCUCHANDO: diga su nombre ahora.")
             audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
             self._show_instruction("Procesando tu voz...")
             if audio is not None:
@@ -1113,7 +1113,7 @@ class OnboardingManager:
             if user_name:
                 break
             if attempt == 0:
-                await self._speak("No alcancé a entender tu nombre. Lo intentamos una vez más.")
+                await self._speak("No alcancé a entender su nombre. Intentémoslo una vez más, señor.")
         if not user_name:
             self._show_error(
                 f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo."
@@ -1556,7 +1556,7 @@ class OnboardingManager:
             "No cambiaré al dispositivo predeterminado de Windows si ya tienes uno seleccionado."
         )
         self._show_instruction(device_message)
-        await self._speak(f"Usaré el micrófono configurado: {selected_device.name}.")
+        await self._speak(f"Usaré el micrófono configurado: {selected_device.name}, señor.")
 
         # Si el dispositivo resuelto difiere del activo, sincronizar también
         # VoiceManager para que config, captura y onboarding no diverjan.
@@ -1614,8 +1614,8 @@ class OnboardingManager:
         
         # Probar captura real
         test_message = (
-            "Por favor, habla durante 3 segundos para probar el micrófono. "
-            "Puedes decir cualquier cosa, por ejemplo: 'Hola JARVIS, esto es una prueba'."
+            "Por favor, hable durante 3 segundos para probar el micrófono. "
+            "Puede decir cualquier cosa, por ejemplo: «Hola JARVIS, esto es una prueba»."
         )
         self._show_instruction(test_message)
         await self._speak(test_message)
@@ -1650,14 +1650,14 @@ class OnboardingManager:
         if rms < 0.005:
             result_message = (
                 "El micrófono está funcionando pero el volumen es muy bajo. "
-                "Te recomiendo aumentar el volumen del micrófono en la configuración del sistema "
-                "o acercarte más al micrófono."
+                "Le recomiendo aumentar el volumen del micrófono en la configuración del sistema "
+                "o acercarse un poco más al micrófono."
             )
         else:
             result_message = (
                 f"¡Perfecto! El micrófono está funcionando correctamente. "
                 f"Nivel de señal: {rms:.3f} RMS. "
-                "Puedo escucharte con claridad."
+                "Puedo escucharle con claridad, señor."
             )
         
         self._show_instruction(result_message)
@@ -1788,7 +1788,7 @@ class OnboardingManager:
             + ("Recomendaciones:\n" + "\n".join(f"- {r}" for r in recommendations) if recommendations else "Sin recomendaciones especiales.")
         )
         self._show_instruction(result_message)
-        await self._speak("Calibración ambiental completada. Tu entorno de audio está configurado.")
+        await self._speak("La calibración ambiental ha finalizado, señor. Su entorno de audio está configurado.")
         
         self._state_manager.mark_step_completed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
     
@@ -1853,7 +1853,7 @@ class OnboardingManager:
             )
             # No pronunciar la wake word antes de grabar: el propio TTS
             # podría filtrarse al micrófono y producir un falso positivo.
-            await self._speak("Cuando estés listo, di la frase que aparece en pantalla.")
+            await self._speak("Cuando esté listo, diga la frase que aparece en pantalla, señor.")
             await asyncio.sleep(0.6)  # Dejar extinguir la cola acústica del TTS.
             self._show_instruction(f"🎙️ ESCUCHANDO: di «{phrase}» ahora.")
             audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
@@ -1878,7 +1878,7 @@ class OnboardingManager:
             "Control de falsos positivos: di esta frase sin mencionar JARVIS: "
             f"«{negative_phrase}»"
         )
-        await self._speak("Ahora di una frase normal sin decir mi nombre.")
+        await self._speak("Ahora diga una frase normal sin mencionar la palabra de activación, señor.")
         await asyncio.sleep(0.6)
         self._show_instruction("🎙️ ESCUCHANDO: di una frase normal sin mencionar JARVIS.")
         negative_audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
@@ -1923,7 +1923,7 @@ class OnboardingManager:
                 "Ahora puedes activarme diciendo 'JARVIS' en cualquier momento."
             )
             self._show_instruction(success_message)
-            await self._speak("La detección de JARVIS funciona correctamente. Ya puedes activarme diciendo JARVIS.")
+            await self._speak("La detección de JARVIS funciona correctamente, señor. Ya puede activarme diciendo «JARVIS».")
             self._state_manager.mark_step_completed(OnboardingStep.WAKE_WORD_SETUP)
         else:
             fail_message = (
@@ -1932,7 +1932,7 @@ class OnboardingManager:
                 "Puedes intentarlo de nuevo más tarde."
             )
             self._show_instruction(fail_message)
-            await self._speak("La detección de JARVIS necesita mejora. Puedes intentarlo de nuevo más tarde.")
+            await self._speak("La detección de JARVIS necesita mejorar, señor. Puede repetir la prueba más tarde.")
             self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
     
     async def _run_resistance_tests_step(self) -> None:
@@ -2044,13 +2044,13 @@ class OnboardingManager:
         # Prueba 1: el usuario habla sin audio externo.
         await _capture_and_verify(
             "user_only",
-            "Prueba 1 de 4: habla normalmente durante 3 segundos, sin música ni videos.",
+            "Prueba 1 de 4: hable normalmente durante 3 segundos, sin música ni videos.",
         )
 
         # Prueba 2: voz del usuario con ruido real de fondo.
         await _capture_and_verify(
             "user_with_noise",
-            "Prueba 2 de 4: reproduce un podcast o video a volumen bajo y habla "
+            "Prueba 2 de 4: reproduzca un podcast o video a volumen bajo y hable "
             "normalmente encima durante 3 segundos.",
             delay_before_capture=1.5,
         )
@@ -2058,19 +2058,19 @@ class OnboardingManager:
         # Prueba 3: voz externa real. El usuario permanece en silencio.
         await _capture_and_verify(
             "different_voice",
-            "Prueba 3 de 4: deja reproduciendo una voz de TV o podcast y no hables "
-            "durante 3 segundos. Necesito comprobar que no te confundo con otra persona.",
+            "Prueba 3 de 4: deje reproduciendo una voz de TV o podcast y no hable "
+            "durante 3 segundos. Necesito comprobar que no le confundo con otra persona.",
             delay_before_capture=1.5,
         )
 
         # Prueba 4: capturar el eco acústico mientras JARVIS reproduce TTS.
         test4_instruction = (
-            "Prueba 4 de 4: comprobaré mi propio audio. No hables mientras escuchas "
-            "la siguiente frase de JARVIS."
+            "Prueba 4 de 4: comprobaré mi propio audio. No hable mientras escucha "
+            "la siguiente frase de JARVIS, señor."
         )
         self._show_instruction(test4_instruction)
         speak_task = asyncio.create_task(
-            self._speak("Prueba de eco acústico. JARVIS está hablando ahora.")
+            self._speak("Prueba de eco acústico. Estoy reproduciendo mi voz ahora, señor.")
         )
         try:
             # Esperar reproducción real, no un retardo fijo que puede vencer
@@ -2137,7 +2137,7 @@ class OnboardingManager:
                 "Puedo distinguir tu voz de otras fuentes de audio con precisión."
             )
             self._show_instruction(success_message)
-            await self._speak("Las pruebas de resistencia se completaron exitosamente. Puedo distinguir tu voz con precisión.")
+            await self._speak("Las pruebas de resistencia se completaron correctamente, señor. Puedo distinguir su voz con precisión.")
             self._state_manager.mark_step_completed(OnboardingStep.RESISTANCE_TESTS)
         else:
             fail_message = (
@@ -2147,7 +2147,7 @@ class OnboardingManager:
                 "Puedes intentarlo de nuevo más tarde."
             )
             self._show_instruction(fail_message)
-            await self._speak("Algunas pruebas de resistencia fallaron. El sistema puede tener dificultades para distinguir voces.")
+            await self._speak("Algunas pruebas de resistencia no se aprobaron, señor. El sistema puede tener dificultades para distinguir voces.")
             self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
     
     async def _run_diagnostics_step(self) -> None:
