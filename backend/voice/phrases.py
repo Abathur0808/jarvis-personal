@@ -601,7 +601,7 @@ def classify_phrase_groups(text: str) -> tuple[str, ...]:
     if re.search(r"\b(jarvis|sistema|micr[oó]fono|voz|servidor|aplicaci[oó]n)\b.{0,45}\b(error|fall[oó]|no funciona|no responde|se cay[oó]|problema)\b", value) or re.search(r"\b(error|fall[oó]|no funciona|no responde|se cay[oó]|problema)\b.{0,45}\b(jarvis|sistema|micr[oó]fono|voz|servidor|aplicaci[oó]n)\b", value):
         return ("errors", "diagnostics", "response_starters")
 
-    if re.search(r"\b(abre|ejecuta|busca|crea|revisa|inicia|instala|env[ií]a|agenda|anota|guarda|prepara|genera|compara|analiza)\b", value):
+    if re.search(r"\b(abre|ejecuta|busca|crea|revisa|inicia|instala|env[ií]a|agenda|anota|guarda|prepara|genera)\b", value):
         return ("actions", "confirmations", "response_starters")
 
     if re.search(r"\b(por qu[eé]|c[oó]mo funciona|c[oó]mo se hace|expl[ií]ca|expl[ií]came|analiza|compara|diferencia entre|ventajas|desventajas|qu[eé] significa|qu[eé] es)\b", value):
