@@ -2756,7 +2756,9 @@ class VoiceManager:
                 return f"{value}, señor."
             prefix = template.removesuffix("...")
             if kind == "time":
-                if prefix == "Son las":
+                if value in ("medianoche", "mediodía"):
+                    phrase = f"Es {value}" if prefix == "Son las" else f"{prefix}, es {value}"
+                elif prefix == "Son las":
                     phrase = f"Son {value}"
                 else:
                     phrase = f"{prefix}, son {value}"
@@ -2864,11 +2866,11 @@ class VoiceManager:
         
         # Consultas de identidad
         if any(phrase in text_lower for phrase in ["quién eres", "quien eres", "qué eres", "que eres", "dime quién eres", "dime quien eres"]):
-            return "Soy JARVIS, su asistente personal de voz. Estoy aquí para ayudarle en todo lo que necesite, señor."
+            return "Soy Yarbis, su asistente personal. JARVIS es el nombre del proyecto, señor."
         
         # Consultas de nombre
         if any(phrase in text_lower for phrase in ["cómo te llamas", "como te llamas", "cuál es tu nombre", "cual es tu nombre", "dime tu nombre"]):
-            return "Me llamo JARVIS, señor. Just A Rather Very Intelligent System."
+            return "Me llamo Yarbis, señor. JARVIS es el nombre del proyecto."
         
         return None
 
