@@ -2153,9 +2153,10 @@ class OnboardingManager:
     async def _run_diagnostics_step(self) -> None:
         """Paso 8: Diagnóstico final con resultados reales y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.DIAGNOSTICS)
+        diagnostic_intro = get_phrase_by_index("onboarding", 13) or "Por favor, espere un momento mientras verifico."
         diag_message = (
-            "Perfecto. Ahora voy a generar un diagnóstico completo de tu configuración de voz. "
-            "Esto me permitirá verificar que todo está funcionando correctamente."
+            f"{diagnostic_intro} Voy a generar un diagnóstico completo de su configuración de voz. "
+            "Le comunicaré los resultados después de revisar las comprobaciones."
         )
         self._show_instruction(diag_message)
         self._update_progress(95, "Diagnóstico")
@@ -2394,6 +2395,24 @@ class OnboardingManager:
             f"Recomendaciones:\n" + "\n".join(f"- {r}" for r in recommendations)
         )
         
+        diagnostic_statuses = (
+            speaker_verification_status,
+            microphone_status,
+            wake_word_status,
+            environmental_status,
+        )
+        if all(status == "PASS" for status in diagnostic_statuses):
+            diagnostic_phrase = get_phrase_by_index("diagnostics", 3) or "El diagnóstico es satisfactorio, señor."
+            await self._speak(
+                f"{diagnostic_phrase} Todas las comprobaciones de voz, micrófono, "
+                "activación y entorno han sido aprobadas."
+            )
+        else:
+            await self._speak(
+                "El diagnóstico está completo, señor. Hay aspectos que requieren "
+                "atención; he dejado los resultados y recomendaciones en pantalla."
+            )
+
         self._state_manager.mark_step_completed(OnboardingStep.DIAGNOSTICS)
     
     async def _run_completion_step(self) -> None:
@@ -2419,11 +2438,12 @@ class OnboardingManager:
                 "Puedes actualizarlo en cualquier momento desde los ajustes.\n\n"
                 "Es un placer trabajar contigo. Estoy aquí para ayudarte cuando me necesites."
             )
+            completion_phrase = get_phrase_by_index("actions", 13) or "Terminé la tarea, señor."
             speak_message = (
-                "¡Felicitaciones! He completado tu configuración de voz. "
-                "JARVIS está listo para ayudarte. "
-                "Puedes decir JARVIS para activarme en cualquier momento. "
-                "Es un placer trabajar contigo."
+                f"{completion_phrase} ¡Felicitaciones! He completado su configuración de voz. "
+                "Yarbis está listo para asistirle. "
+                "Puede decir «JARVIS» para activarme en cualquier momento. "
+                "Es un placer trabajar con usted, señor."
             )
         else:
             completion_message = (
@@ -2435,8 +2455,8 @@ class OnboardingManager:
                 "Estoy aquí para ayudarte cuando me necesites."
             )
             speak_message = (
-                "He completado la configuración de voz, pero algunos aspectos pueden necesitar atención. "
-                "JARVIS está disponible, pero te recomiendo revisar los diagnósticos."
+                "He completado la configuración de voz, pero algunos aspectos pueden necesitar atención, señor. "
+                "Yarbis está disponible, pero le recomiendo revisar los diagnósticos."
             )
         
         self._show_instruction(completion_message)
