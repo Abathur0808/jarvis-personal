@@ -458,8 +458,10 @@ def test_voice_uses_ws_session():
     assert ws.sent_texts == ["Uno.", "Dos."]
     # No se usó síntesis HTTP por fragmento
     assert tts.texts == []
-    # Audio reproducido: 2 frag x 2 chunks = 4
-    assert len(mgr._audio.played) == 4
+    # Fish entregó 4 microchunks de 50 ms. El reproductor puede
+    # agruparlos por pares (100 ms) para evitar reinicios de salida;
+    # validar muestras totales, no llamadas a play().
+    assert sum(mgr._audio.played) == 4 * 800
     assert mgr.metrics["fish_ws_audio_chunks"] == 4
     assert mgr.metrics["fish_ws_connect_ms"] == 5.0
     names = [e["event"] for e in mgr._cycle_log]
@@ -487,10 +489,12 @@ def test_voice_ws_error_after_audio_no_duplicate():
     mgr.state.set(VoiceState.LISTENING)
     mgr._cycle_begin()
     mgr._run_query("hola")
-    # WS entregó 2 chunks de "Uno." y murió antes de "Dos.".
-    # E6-M1 VOICE FIX: "Dos." nunca se sintetizó -> se recupera por HTTP.
-    # NO se repite "Uno." (sin duplicación): 2 chunks WS + 1 HTTP = 3.
-    assert len(mgr._audio.played) == 3
+    # WS entregó 2 microchunks de 50 ms para "Uno." y murió antes
+    # de "Dos.". Se recupera solo "Dos." por HTTP, sin duplicar "Uno.".
+    # La salida puede agrupar los 2 microchunks WS en una reproducción;
+    # comprobar el total de muestras, no el número de llamadas a play().
+    assert sum(mgr._audio.played) == (2 * 800) + 1600
+    assert mgr.metrics["fish_ws_audio_chunks"] == 2
     assert tts.texts == ["Dos."]  # solo el fragmento faltante, por HTTP
     assert mgr.state.state == VoiceState.LISTENING
 
