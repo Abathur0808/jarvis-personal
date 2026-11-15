@@ -429,7 +429,7 @@ class AgentManager:
         system = DEFAULT_SYSTEM_PROMPT
         phrase_guidance = build_phrase_bank_guidance(task.objective)
         if phrase_guidance:
-            system += "\\n\\n" + phrase_guidance
+            system += "\n\n" + phrase_guidance
         if self._context_fn is not None:
             try:
                 import inspect
