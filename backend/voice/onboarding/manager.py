@@ -1063,9 +1063,9 @@ class OnboardingManager:
         await self._speak(welcome_message)
         accepted = False
         for attempt in range(2):
-            self._show_instruction("🎙️ ESCUCHANDO: di «sí» o «adelante» para continuar.")
+            self._show_instruction("🎙️ ESCUCHANDO: diga «sí» o «adelante» para continuar.")
             audio = await self._capture_audio_sample(duration=6.0, sample_rate=16000, speech_aware=True)
-            self._show_instruction("Procesando tu confirmación...")
+            self._show_instruction("Procesando su confirmación...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
             normalized = " ".join(
                 "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in transcript.lower()).split()
@@ -1079,7 +1079,7 @@ class OnboardingManager:
             if attempt == 0:
                 await self._speak("No alcancé a reconocer su confirmación. Diga «sí» o «adelante», por favor, señor.")
         if not accepted:
-            self._show_error("No pude confirmar que estabas listo. Puedes repetir este paso.")
+            self._show_error("No pude confirmar que está listo. Puede repetir este paso.")
             self._state_manager.mark_step_failed(OnboardingStep.WELCOME)
             return
         self._state_manager.mark_step_completed(OnboardingStep.WELCOME)
@@ -1116,7 +1116,7 @@ class OnboardingManager:
                 await self._speak("No alcancé a entender su nombre. Intentémoslo una vez más, señor.")
         if not user_name:
             self._show_error(
-                f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo."
+                f"No pude identificar su nombre en: '{transcribed_text}'. Por favor, inténtelo de nuevo."
             )
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
@@ -1207,7 +1207,7 @@ class OnboardingManager:
         biometric_message = (
             f"{biometric_phrase} Voy a aprender a reconocer su voz.\n\n"
             f"{biometric_instruction} Esto permitirá verificar que la voz corresponde a su perfil.\n\n"
-            "Por favor, hable con claridad y a una distancia normal del micrófono. "
+            "Por favor, hable con claridad y a una distancia normal del micrófono, señor. "
             "Le guiaré en cada frase."
         )
         self._show_instruction(biometric_message)
@@ -1620,7 +1620,7 @@ class OnboardingManager:
         self._show_instruction(test_message)
         await self._speak(test_message)
         
-        self._show_instruction("🎙️ ESCUCHANDO: habla durante 3 segundos para probar el micrófono.")
+        self._show_instruction("🎙️ ESCUCHANDO: hable durante 3 segundos para probar el micrófono.")
         test_audio = await self._capture_audio_sample(duration=6.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando nivel y calidad de la captura del micrófono...")
 
@@ -1688,7 +1688,7 @@ class OnboardingManager:
             return
         
         # Capturar audio ambiental (silencio)
-        self._show_instruction("🎙️ ESCUCHANDO: permanece en silencio durante 5 segundos para medir el ruido ambiental.")
+        self._show_instruction("🎙️ ESCUCHANDO: permanezca en silencio durante 5 segundos para medir el ruido ambiental.")
         ambient_audio = await self._capture_audio_sample(
             duration=5.0,
             sample_rate=16000,
@@ -2144,7 +2144,7 @@ class OnboardingManager:
                 f"Algunas pruebas de resistencia fallaron. "
                 f"Tasa de éxito: {success_rate:.1%} ({passed_count}/{total_tests}). "
                 "El sistema puede tener dificultades para distinguir voces. "
-                "Puedes intentarlo de nuevo más tarde."
+                "Puede intentarlo de nuevo más tarde."
             )
             self._show_instruction(fail_message)
             await self._speak("Algunas pruebas de resistencia no se aprobaron, señor. El sistema puede tener dificultades para distinguir voces.")
@@ -2448,11 +2448,11 @@ class OnboardingManager:
         else:
             completion_message = (
                 "He completado la configuración de voz, pero algunos aspectos pueden necesitar atención.\n\n"
-                "JARVIS está disponible, pero te recomiendo revisar los diagnósticos y repetir las pruebas que fallaron.\n\n"
-                f"Score general: {overall_score:.2f}\n"
+                "Yarbis está disponible, pero le recomiendo revisar los diagnósticos y repetir las pruebas que no se aprobaron.\n\n"
+                f"Puntuación general: {overall_score:.2f}\n"
                 f"Pasos completados: {completed_steps}/{total_steps}\n\n"
-                "Puedes acceder a los diagnósticos en los ajustes para más detalles.\n\n"
-                "Estoy aquí para ayudarte cuando me necesites."
+                "Puede consultar los diagnósticos en los ajustes para obtener más detalles.\n\n"
+                "Estoy a su disposición cuando me necesite, señor."
             )
             speak_message = (
                 "He completado la configuración de voz, pero algunos aspectos pueden necesitar atención, señor. "
