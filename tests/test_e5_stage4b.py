@@ -52,8 +52,8 @@ def test_prompt_presencia():
 
 def test_prompt_identity_rules_preserved():
     # Strings exigidos por test_identity.py
-    for s in ("Tu nombre es JARVIS", "nunca el tuyo", "Me llamo JARVIS",
-              "Te llamas <nombre>", "primera y segunda persona",
+    for s in ("Tu nombre es Yarbis", "nunca el tuyo", "Me llamo Yarbis",
+              "Usted se llama <nombre>", "primera y segunda persona",
               "memoria persistente", "Nunca afirmes que no tienes memoria",
               "recordatorios programados", "memoria conversacional",
               "recuerdos persistentes", "humor británico", "proactiva",
