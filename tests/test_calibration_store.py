@@ -37,7 +37,7 @@ def test_store_put_get(tmp_path):
         sample_rate=16000, hostapi_in="W", hostapi_out="W",
         aec3_delay_ms=42.5, confidence=0.9,
         total_observed_ms=42.5, aec3_alignment_delay_ms=42.5,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     )
     store.put(p)
     got = store.get(cid)
@@ -55,7 +55,7 @@ def test_store_persistence_across_instances(tmp_path):
         sample_rate=16000, hostapi_in="W", hostapi_out="W",
         aec3_delay_ms=55.0, confidence=0.8,
         total_observed_ms=55.0, aec3_alignment_delay_ms=55.0,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     ))
     # Nueva instancia lee del disco.
     s2 = CalibrationStore(path)
@@ -72,7 +72,7 @@ def test_store_invalidated_not_returned(tmp_path):
         sample_rate=16000, hostapi_in="W", hostapi_out="W",
         aec3_delay_ms=40.0,
         total_observed_ms=40.0, aec3_alignment_delay_ms=40.0,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     ))
     store.invalidate(cid, "device replaced")
     assert store.get(cid) is None
@@ -88,7 +88,7 @@ def test_store_find_for_devices(tmp_path):
         mic_stable_id="m1", out_stable_id="o1", sample_rate=16000,
         hostapi_in="W", hostapi_out="W", aec3_delay_ms=48.0,
         total_observed_ms=48.0, aec3_alignment_delay_ms=48.0,
-        separation_reliable=True, schema_version=2,
+        separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
     ))
     # Misma combinación -> encontrado.
     p = store.find_for_devices("m1", "o1", 16000, "W", "W")
