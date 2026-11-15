@@ -97,7 +97,7 @@ _USER_NAME_QUERY_RE = re.compile(
 # Identidad del creador: respuesta determinista para evitar que el LLM
 # confunda la pregunta con la regla de recuperación del nombre del usuario.
 _CREATOR_QUERY_RE = re.compile(
-    r"^\\s*[¿¡]*(?:qui[eé]n)\\s+te\\s+(?:cre[oó]|desarroll[oó]|program[oó]|construy[oó]|hizo)\\s*[?!.]*\\s*$",
+    r"^\s*[¿¡]*(?:qui[eé]n)\s+te\s+(?:cre[oó]|desarroll[oó]|program[oó]|construy[oó]|hizo)\s*[?!.]*\s*$",
     re.IGNORECASE,
 )
 
@@ -204,24 +204,6 @@ class ConversationManager:
                 thread_id=thread_id, provider="identity",
             )
             return {"reply": creator_reply, "provider": "identity"}
-
-        creator_reply = _creator_identity_reply(text)
-        if creator_reply is not None:
-            self._memory.add_message(
-                user_id, "assistant", creator_reply,
-                thread_id=thread_id, provider="identity",
-            )
-            yield {
-                "type": "fragment",
-                "text": creator_reply,
-            }
-            yield {
-                "type": "done",
-                "reply": creator_reply,
-                "provider": "identity",
-                "stats": {"llm_total_ms": 0.0},
-            }
-            return
 
         name_reply = _name_recall_reply(text, history, user_name)
         if name_reply is not None:
@@ -356,6 +338,24 @@ class ConversationManager:
             thread_id=thread_id,
             exclude_providers=("agent",),
         )
+        creator_reply = _creator_identity_reply(text)
+        if creator_reply is not None:
+            self._memory.add_message(
+                user_id, "assistant", creator_reply,
+                thread_id=thread_id, provider="identity",
+            )
+            yield {
+                "type": "fragment",
+                "text": creator_reply,
+            }
+            yield {
+                "type": "done",
+                "reply": creator_reply,
+                "provider": "identity",
+                "stats": {"llm_total_ms": 0.0},
+            }
+            return
+
         name_reply = _name_recall_reply(text, history, user_name)
         if name_reply is not None:
             self._memory.add_message(
