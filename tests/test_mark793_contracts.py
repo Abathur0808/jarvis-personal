@@ -276,7 +276,7 @@ def test_calibration_profile_from_dict_stream_delay_ms_float_becomes_none():
 
 
 def test_profile_state_ready_requires_separation_reliable():
-    """profile_state() == 'ready' requiere separation_reliable=True."""
+    """El estado ready exige separación fiable y evidencia temporal completa."""
     p = CalibrationProfile(
         combination_id="test",
         mic_stable_id="mic",
@@ -289,9 +289,7 @@ def test_profile_state_ready_requires_separation_reliable():
         aec3_alignment_delay_ms=100.0,
         stream_delay_ms=None,  # None es válido
         separation_reliable=True,
-
         timestamp_alignment_valid=True,
-
         callback_continuity_valid=True,
         schema_version=2,
     )
