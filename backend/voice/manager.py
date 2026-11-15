@@ -2839,16 +2839,21 @@ class VoiceManager:
                 self.state.set(VoiceState.SPEAKING)
                 self._fd_begin_speaking()
                 self._cycle_event("tts_started")
+                cycle_error: str | None = None
                 try:
                     self._speak_streaming(direct_response)
                 except TTSError as exc:
                     self._last_error = str(exc)
+                    cycle_error = str(exc)
                     self._cycle_event("tts_failed", error=str(exc))
                 except AudioError as exc:
                     self._last_error = str(exc)
+                    cycle_error = str(exc)
                     self._cycle_event("playback_failed", error=str(exc))
+                self._cycle_end(ok=cycle_error is None, error=cycle_error)
                 self._finish_speech()
             else:
+                self._cycle_end(ok=True)
                 self._listening_since = None
                 self.state.set(self._conversation_idle_state())
             
