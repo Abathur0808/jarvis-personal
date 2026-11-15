@@ -289,6 +289,10 @@ def test_profile_state_ready_requires_separation_reliable():
         aec3_alignment_delay_ms=100.0,
         stream_delay_ms=None,  # None es válido
         separation_reliable=True,
+
+        timestamp_alignment_valid=True,
+
+        callback_continuity_valid=True,
         schema_version=2,
     )
     assert p.profile_state() == PROFILE_STATE_READY
