@@ -1320,7 +1320,7 @@ class OnboardingManager:
             accepted_transcript = ""
             for attempt in range(2):
                 if attempt == 0:
-                    await self._speak(f"Repite: {phrase}")
+                    await self._speak(f"Repita exactamente la siguiente frase, por favor, señor: {phrase}")
                 else:
                     await self._speak(
                         "No pude reconocer con claridad la muestra anterior. "
@@ -1393,7 +1393,7 @@ class OnboardingManager:
                 f"✓ Muestra {i + 1}/{len(phrases)} reconocida: «{accepted_transcript}»"
             )
             await self._speak(
-                f"Perfecto. Reconocí tu voz en la muestra {i + 1}."
+                f"Perfecto, señor. He reconocido su voz en la muestra {i + 1}."
             )
             await asyncio.sleep(0.3)
 
@@ -1605,8 +1605,8 @@ class OnboardingManager:
         )
         
         selection_message = (
-            f"He seleccionado el micrófono: {selected_device.name}. "
-            "Ahora vamos a probarlo para asegurar que funciona correctamente."
+            f"He seleccionado el micrófono: {selected_device.name}, señor. "
+            "Ahora lo probaré para comprobar que funciona correctamente."
         )
         self._show_instruction(selection_message)
         await self._speak(selection_message)
@@ -1724,7 +1724,7 @@ class OnboardingManager:
         self._show_instruction(voice_message)
         await self._speak(voice_message)
         
-        self._show_instruction("🎙️ ESCUCHANDO: habla normalmente durante 5 segundos para medir tu señal de voz.")
+        self._show_instruction("🎙️ ESCUCHANDO: hable normalmente durante 5 segundos para medir su señal de voz.")
         voice_audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando la señal de voz y calculando la relación señal/ruido...")
 
@@ -1855,7 +1855,7 @@ class OnboardingManager:
             # podría filtrarse al micrófono y producir un falso positivo.
             await self._speak("Cuando esté listo, diga la frase que aparece en pantalla, señor.")
             await asyncio.sleep(0.6)  # Dejar extinguir la cola acústica del TTS.
-            self._show_instruction(f"🎙️ ESCUCHANDO: di «{phrase}» ahora.")
+            self._show_instruction(f"🎙️ ESCUCHANDO: diga «{phrase}» ahora.")
             audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
             self._show_instruction(f"Procesando detección {i + 1}/{len(wake_word_phrases)}...")
             transcript = await self._transcribe_audio(audio, sample_rate=16000) if audio is not None else ""
@@ -1880,7 +1880,7 @@ class OnboardingManager:
         )
         await self._speak("Ahora diga una frase normal sin mencionar la palabra de activación, señor.")
         await asyncio.sleep(0.6)
-        self._show_instruction("🎙️ ESCUCHANDO: di una frase normal sin mencionar JARVIS.")
+        self._show_instruction("🎙️ ESCUCHANDO: diga una frase normal sin mencionar JARVIS.")
         negative_audio = await self._capture_audio_sample(duration=8.0, sample_rate=16000, speech_aware=True)
         self._show_instruction("Procesando control de falsos positivos...")
         negative_transcript = (
@@ -1918,18 +1918,18 @@ class OnboardingManager:
 
         if tests_passed:
             success_message = (
-                f"¡Excelente! La detección de 'JARVIS' funciona correctamente. "
+                f"¡Excelente, señor! La detección de «JARVIS» funciona correctamente. "
                 f"Tasa de detección: {detection_rate:.1%} ({successful_detections}/{total_attempts}).\n\n"
-                "Ahora puedes activarme diciendo 'JARVIS' en cualquier momento."
+                "Ahora puede activarme diciendo «JARVIS» en cualquier momento."
             )
             self._show_instruction(success_message)
             await self._speak("La detección de JARVIS funciona correctamente, señor. Ya puede activarme diciendo «JARVIS».")
             self._state_manager.mark_step_completed(OnboardingStep.WAKE_WORD_SETUP)
         else:
             fail_message = (
-                f"La detección de 'JARVIS' es baja ({detection_rate:.1%}). "
-                "Considera ajustar el micrófono o hablar más claramente. "
-                "Puedes intentarlo de nuevo más tarde."
+                f"La detección de «JARVIS» es baja ({detection_rate:.1%}), señor. "
+                "Considere ajustar el micrófono o hablar con mayor claridad. "
+                "Puede intentarlo de nuevo más tarde."
             )
             self._show_instruction(fail_message)
             await self._speak("La detección de JARVIS necesita mejorar, señor. Puede repetir la prueba más tarde.")
@@ -2134,7 +2134,7 @@ class OnboardingManager:
             success_message = (
                 f"¡Excelente! Las pruebas de resistencia se completaron exitosamente. "
                 f"Tasa de éxito: {success_rate:.1%} ({passed_count}/{total_tests}).\n\n"
-                "Puedo distinguir tu voz de otras fuentes de audio con precisión."
+                "Puedo distinguir su voz de otras fuentes de audio con precisión."
             )
             self._show_instruction(success_message)
             await self._speak("Las pruebas de resistencia se completaron correctamente, señor. Puedo distinguir su voz con precisión.")
@@ -2432,7 +2432,7 @@ class OnboardingManager:
             completion_message = (
                 "¡Felicitaciones! He completado tu configuración de voz.\n\n"
                 "JARVIS está listo para ayudarte. Puedes decir 'JARVIS' para activarme en cualquier momento.\n\n"
-                f"Score general: {overall_score:.2f}\n"
+                f"Puntuación general: {overall_score:.2f}\n"
                 f"Pasos completados: {completed_steps}/{total_steps}\n\n"
                 "Tu perfil de voz está guardado y protegido. "
                 "Puedes actualizarlo en cualquier momento desde los ajustes.\n\n"
