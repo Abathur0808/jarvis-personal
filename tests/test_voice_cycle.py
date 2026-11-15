@@ -112,10 +112,10 @@ def test_segments_accepted_while_listening():
 
 
 def test_run_query_speaks_full_reply_once():
-    mgr, stt, tts, audio = _manager(stt_texts=("¿qué hora es?",))
+    mgr, stt, tts, audio = _manager(stt_texts=("¿qué me recomienda?",))
     mgr.state.set(VoiceState.LISTENING)
     mgr._handle_segment(np.zeros(1600, dtype=np.float32))
-    assert tts.texts == ["respuesta a: ¿qué hora es?"]
+    assert tts.texts == ["respuesta a: ¿qué me recomienda?"]
     assert len(audio.played) == 1
     # Tras hablar, vuelve a escucha (modo manual)
     assert mgr.state.state == VoiceState.LISTENING
