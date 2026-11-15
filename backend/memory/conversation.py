@@ -81,6 +81,43 @@ def _is_memory_query(text: str) -> bool:
     return bool(_MEMORY_QUERY_RE.search(text or ""))
 
 
+# Identidad conversacional efímera: una presentación explícita puede
+# utilizarse en la conversación reciente sin aprobarla ni persistirla
+# como recuerdo definitivo.
+_USER_NAME_STATEMENT_RE = re.compile(
+    r"^\\s*(?:me llamo|mi nombre es)\\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+)\\b",
+    re.IGNORECASE,
+)
+_USER_NAME_QUERY_RE = re.compile(
+    r"^\\s*[¿¡]*(?:y\\s+)?(?:c[oó]mo\\s+me\\s+llamo|c[uú]al\\s+es\\s+mi\\s+nombre)\\s*[?!.]*\\s*$",
+    re.IGNORECASE,
+)
+
+
+def _recent_user_name(history: list[dict[str, str]]) -> str | None:
+    """Obtiene la última autoidentificación explícita del historial reciente."""
+    for message in reversed(history[-20:]):
+        if message.get("role") != "user":
+            continue
+        match = _USER_NAME_STATEMENT_RE.match(message.get("content") or "")
+        if match:
+            name = match.group(1).strip()
+            return name[:1].upper() + name[1:]
+    return None
+
+
+def _name_recall_reply(
+    text: str,
+    history: list[dict[str, str]],
+    user_name: str | None,
+) -> str | None:
+    """Responde una consulta de nombre solo con una fuente explícita."""
+    if not _USER_NAME_QUERY_RE.match(text or ""):
+        return None
+    name = user_name or _recent_user_name(history)
+    return f"Usted se llama {name}, señor." if name else None
+
+
 class ConversationManager:
     def __init__(
         self,
@@ -145,6 +182,14 @@ class ConversationManager:
             thread_id=thread_id,
             exclude_providers=("agent",),
         )
+        name_reply = _name_recall_reply(text, history, user_name)
+        if name_reply is not None:
+            self._memory.add_message(
+                user_id, "assistant", name_reply,
+                thread_id=thread_id, provider="memory",
+            )
+            return {"reply": name_reply, "provider": "memory"}
+
         memories = (
             []
             if _is_smalltalk(text) or _is_degenerate_input(text)
@@ -270,6 +315,24 @@ class ConversationManager:
             thread_id=thread_id,
             exclude_providers=("agent",),
         )
+        name_reply = _name_recall_reply(text, history, user_name)
+        if name_reply is not None:
+            self._memory.add_message(
+                user_id, "assistant", name_reply,
+                thread_id=thread_id, provider="memory",
+            )
+            yield {
+                "type": "fragment",
+                "text": name_reply,
+            }
+            yield {
+                "type": "done",
+                "reply": name_reply,
+                "provider": "memory",
+                "stats": {"llm_total_ms": 0.0},
+            }
+            return
+
         memories = (
             []
             if _is_smalltalk(text) or _is_degenerate_input(text)
