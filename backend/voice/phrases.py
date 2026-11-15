@@ -563,7 +563,7 @@ def classify_phrase_groups(text: str) -> tuple[str, ...]:
     """
     value = (text or "").strip().casefold()
     if not value:
-        return ("response_starters",)
+        return ()
 
     if re.search(r"\b(hola+|buenos? d[ií]as|buenas? tardes|buenas? noches|qu[eé] tal)\b", value):
         return ("greetings", "personality")
