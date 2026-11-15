@@ -307,7 +307,7 @@ def test_output_change_applies_new_combination_calibration(tmp_path):
             hostapi_in=din.hostapi_name, hostapi_out=dout.hostapi_name,
             aec3_delay_ms=77.0, confidence=0.9,
             total_observed_ms=77.0, aec3_alignment_delay_ms=77.0,
-            separation_reliable=True, schema_version=2,
+            separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
         ))
         state["out"] = 58
         vm._handle_output_change(DeviceEvent(kind="output_default_changed"))
@@ -977,7 +977,7 @@ def test_calibration_isolated_per_combination(tmp_path):
                 hostapi_in=din.hostapi_name, hostapi_out=dout.hostapi_name,
                 aec3_delay_ms=delay, confidence=0.9,
                 total_observed_ms=delay, aec3_alignment_delay_ms=delay,
-                separation_reliable=True, schema_version=2,
+                separation_reliable=True, timestamp_alignment_valid=True, callback_continuity_valid=True, schema_version=2,
             ))
 
         _put(50, 40.0)
