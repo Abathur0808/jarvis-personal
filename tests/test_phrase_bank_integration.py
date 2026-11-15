@@ -7,15 +7,19 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from unittest.mock import AsyncMock, Mock
 
 from backend.brain.context import build_messages
 from backend.voice.manager import VoiceManager
+from backend.voice.onboarding.manager import OnboardingManager
+from backend.voice.onboarding.state import OnboardingStep
 from backend.voice.phrases import (
     PHRASE_BANK,
     PHRASE_GROUPS,
     build_phrase_bank_guidance,
     classify_phrase_groups,
     get_daily_template,
+    get_phrase_by_index,
     get_phrase_count,
 )
 from backend.voice.state import VoiceState
@@ -168,6 +172,35 @@ def test_midnight_and_noon_use_correct_spanish_clock_phrasing(monkeypatch):
 
 
 @pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
+@pytest.mark.asyncio
+async def test_onboarding_welcome_uses_the_phrase_bank_and_formal_treatment():
+    manager = object.__new__(OnboardingManager)
+    manager._state_manager = SimpleNamespace(
+        update_step=Mock(),
+        mark_step_completed=Mock(),
+    )
+    manager._show_instruction = Mock()
+    manager._update_progress = Mock()
+    manager._check_cancelled = Mock()
+    manager._speak = AsyncMock()
+    manager._capture_audio_sample = AsyncMock(
+        return_value=np.ones(16000, dtype=np.float32)
+    )
+    manager._transcribe_audio = AsyncMock(return_value="sí")
+
+    await manager._run_welcome_step()
+
+    spoken = manager._speak.await_args.args[0]
+    expected_greeting = get_phrase_by_index("additional_greetings", 1)
+    assert spoken.startswith(expected_greeting)
+    assert "su asistente personal" in spoken
+    assert "¿Está listo para comenzar?" in spoken
+    assert "tu asistente" not in spoken
+    manager._state_manager.mark_step_completed.assert_called_once_with(
+        OnboardingStep.WELCOME
+    )
+
+
 def test_deferred_progress_phrase_warms_in_both_idle_voice_modes(
     tmp_path, idle_state
 ):
