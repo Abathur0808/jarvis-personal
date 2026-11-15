@@ -130,8 +130,8 @@ def test_identity_block_only_dynamic_facts():
 
 def test_default_prompt_keeps_identity_rules():
     # Reglas que los tests de identidad exigen
-    for s in ("Tu nombre es JARVIS", "nunca el tuyo", "Me llamo JARVIS",
-              "Te llamas <nombre>", "primera y segunda persona",
+    for s in ("Tu nombre es Yarbis", "nunca el tuyo", "Me llamo Yarbis",
+              "Usted se llama <nombre>", "primera y segunda persona",
               "memoria persistente", "Nunca afirmes que no tienes memoria",
               "recordatorios programados", "memoria conversacional",
               "recuerdos persistentes"):
