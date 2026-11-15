@@ -1983,7 +1983,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         print(f"Warning: Failed to initialize onboarding API: {exc}")
 
     # ---------- Frontend holográfico (Fase 5) ----------
-    frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+    project_root = Path(__file__).resolve().parents[2]
+    # Prioriza el build de React/Three.js; conserva el frontend clásico como fallback.
+    frontend_next_dist = project_root / "frontend-next" / "dist"
+    frontend_legacy = project_root / "frontend"
+    frontend_dir = (
+        frontend_next_dist
+        if (frontend_next_dist / "index.html").is_file()
+        else frontend_legacy
+    )
     if frontend_dir.is_dir():
         app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="ui")
 

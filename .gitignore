@@ -91,3 +91,6 @@ backup_voice_*/
 *.ggml
 *.bin
 *.dat
+
+# Dependencias frontend
+node_modules/
