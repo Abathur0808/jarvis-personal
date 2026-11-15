@@ -43,6 +43,16 @@ def test_prompt_person_rule():
     assert "Diego" not in DEFAULT_SYSTEM_PROMPT
 
 
+
+def test_creator_identity_query_is_answered_deterministically():
+    from backend.memory.conversation import _creator_identity_reply
+
+    reply = _creator_identity_reply("¿Quién te creó?")
+    assert reply == "Me creó Diego como parte del proyecto JARVIS PERSONAL, señor."
+    assert _creator_identity_reply("¿Quién creó a Diego?") is None
+    assert _creator_identity_reply("¿Qué modelo utilizas?") is None
+
+
 def test_prompt_defines_memory_rules():
     assert "memoria persistente" in DEFAULT_SYSTEM_PROMPT
     assert "Nunca afirmes que no tienes memoria" in DEFAULT_SYSTEM_PROMPT
