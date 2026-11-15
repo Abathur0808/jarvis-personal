@@ -24,6 +24,7 @@ from backend.voice.speaker.profiles import SpeakerProfileManager
 from backend.voice.vad.silero import SileroVAD
 from backend.voice.audio import AudioManager
 from backend.voice.state import VoiceState
+from backend.voice.phrases import get_phrase_by_index
 
 
 class OnboardingCancelled(Exception):
@@ -1045,13 +1046,14 @@ class OnboardingManager:
     async def _run_welcome_step(self) -> None:
         """Paso 1: Bienvenida con voz y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.WELCOME)
+        welcome_phrase = get_phrase_by_index("additional_greetings", 1) or "Le doy la bienvenida a nuestro sistema de voz."
         welcome_message = (
-            "¡Hola! Soy JARVIS, tu asistente personal de inteligencia artificial. "
-            "Es un placer conocerte. Estoy aquí para simplificar tu vida, "
-            "ayudarte con tareas diarias y estar siempre disponible cuando me necesites.\n\n"
-            "Para comenzar nuestra colaboración, necesito configurarte de manera óptima. "
-            "Este proceso es rápido y te guiaré en cada paso.\n\n"
-            "¿Estás listo para comenzar? Solo dime 'sí' o 'adelante' cuando estés preparado."
+            f"{welcome_phrase} Soy Yarbis, su asistente personal de inteligencia artificial. "
+            "Es un placer conocerle. Estoy aquí para simplificar su día, "
+            "ayudarle con sus tareas y estar disponible cuando me necesite.\n\n"
+            "Para comenzar nuestra colaboración, necesito configurar el sistema de manera óptima. "
+            "Este proceso es breve y le guiaré en cada paso.\n\n"
+            "¿Está listo para comenzar? Solo dígame «sí» o «adelante» cuando esté preparado."
         )
         self._show_instruction(welcome_message)
         self._update_progress(10, "Bienvenida")
@@ -1085,12 +1087,12 @@ class OnboardingManager:
     async def _run_identity_step(self) -> None:
         """Paso 2: Registro de identidad con captura real de voz."""
         self._state_manager.update_step(OnboardingStep.IDENTITY)
+        identity_phrase = get_phrase_by_index("onboarding", 3) or "¿Cómo prefiere que le llame, señor?"
         identity_message = (
-            "Perfecto. Ahora necesito saber cómo llamarte. "
-            "Por favor, dime tu nombre. Esto me ayudará a personalizar nuestra interacción "
-            "y hacer que JARVIS sea más cercano y útil para ti.\n\n"
-            "Puedes decirme tu nombre completo o el que prefieras que use. "
-            "Por ejemplo: 'Me llamo Diego' o simplemente 'Diego'."
+            f"{identity_phrase} Esto me ayudará a personalizar nuestra interacción "
+            "y ofrecerle una asistencia más útil.\n\n"
+            "Puede decirme su nombre completo o el nombre por el que prefiera que le llame. "
+            "Por ejemplo: «Me llamo Diego» o simplemente «Diego»."
         )
         self._show_instruction(identity_message)
         self._update_progress(20, "Registro de identidad")
@@ -1154,10 +1156,10 @@ class OnboardingManager:
                     if callable(persist):
                         persist()
         
+        personality_phrase = get_phrase_by_index("personality", 2) or "Es un placer trabajar con usted, señor."
         greeting_message = (
-            f"Mucho gusto, {user_name}. Es un placer trabajar contigo. "
-            "Ahora vamos a registrar tu voz para que pueda reconocerte "
-            "y responder solo a ti."
+            f"Mucho gusto, {user_name}. {personality_phrase} "
+            "Ahora registraré su voz para reconocerle y responder a su perfil autorizado."
         )
         self._show_instruction(greeting_message)
         await self._speak(greeting_message)
@@ -1200,12 +1202,13 @@ class OnboardingManager:
     async def _run_biometric_training_step(self) -> None:
         """Paso 3: Entrenamiento biométrico con audio real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.BIOMETRIC_TRAINING)
+        biometric_phrase = get_phrase_by_index("onboarding", 4) or "Necesito registrar su voz, señor."
+        biometric_instruction = get_phrase_by_index("onboarding", 5) or "Por favor, repita las frases que le indicaré."
         biometric_message = (
-            "Excelente. Ahora viene la parte más importante: voy a aprender a reconocer tu voz.\n\n"
-            "Te voy a pedir que repitas algunas frases que te diré. "
-            "Esto me permitirá identificarte y asegurar que solo responda a ti.\n\n"
-            "Por favor, habla claramente y a una distancia normal del micrófono. "
-            "No te preocupes, te guiaré en cada frase."
+            f"{biometric_phrase} Voy a aprender a reconocer su voz.\n\n"
+            f"{biometric_instruction} Esto permitirá verificar que la voz corresponde a su perfil.\n\n"
+            "Por favor, hable con claridad y a una distancia normal del micrófono. "
+            "Le guiaré en cada frase."
         )
         self._show_instruction(biometric_message)
         self._update_progress(30, "Entrenamiento biométrico")
