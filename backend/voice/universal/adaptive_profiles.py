@@ -161,11 +161,11 @@ class AdaptiveRuntimeProfileEngine:
         gpu = evaluation["capabilities"]["gpu"]
         cpu = evaluation["capabilities"]["cpu"]
         
-        if gpu["available"] and gpu["cuda_available"]:
+        if environment.gpu_available and gpu["available"] and gpu["cuda_available"]:
             recommendations["stt_model_size"] = "small"
             recommendations["stt_device"] = "cuda"
             recommendations["stt_compute_type"] = "float16"
-        elif gpu["available"] and gpu["opencl_available"]:
+        elif environment.gpu_available and gpu["available"] and gpu["opencl_available"]:
             recommendations["stt_model_size"] = "small"
             recommendations["stt_device"] = "cpu"
             recommendations["stt_compute_type"] = "int8"
