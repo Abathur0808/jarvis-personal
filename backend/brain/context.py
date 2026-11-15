@@ -6,6 +6,8 @@ de la memoria y el historial reciente de la conversación.
 
 from __future__ import annotations
 
+from backend.voice.phrases import build_phrase_bank_guidance
+
 ASSISTANT_NAME = "Yarbis"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -72,6 +74,23 @@ def build_messages(
             "por el usuario; '¿Cómo te llamas?' pregunta por ti. "
             "Nunca atribuyas el nombre del usuario al asistente."
         )
+
+    # Biblioteca heredada de expresiones: se conecta al cerebro para chat
+    # normal, voz y agentes que utilicen build_messages(). Solo se muestran
+    # ejemplos pertinentes al último mensaje del usuario; nunca se inyecta
+    # el banco completo ni se obliga al modelo a recitar frases prefabricadas.
+    latest_user_message = next(
+        (
+            message.get("content", "")
+            for message in reversed(history)
+            if message.get("role") == "user"
+        ),
+        "",
+    )
+    phrase_guidance = build_phrase_bank_guidance(latest_user_message)
+    if phrase_guidance:
+        system_parts.append(phrase_guidance)
+
     if memories:
         # Dedup: el mismo recuerdo no debe aparecer dos veces en el prompt
         # (p. ej. vía kv_store y vía tabla memories).
