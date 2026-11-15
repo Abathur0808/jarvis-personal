@@ -108,11 +108,14 @@ def test_direct_time_date_and_wellbeing_replies_use_phrase_banks():
 
     time_reply = manager._handle_direct_query("¿Qué hora es?")
     tomorrow_reply = manager._handle_direct_query("¿Qué fecha será mañana?")
+    week_reply = manager._handle_direct_query("¿Cuándo empieza la semana que viene?")
     wellbeing_reply = manager._handle_direct_query("¿Cómo estás?")
 
     assert time_reply and time_reply.endswith(", señor.")
     assert tomorrow_reply and tomorrow_reply.startswith("Mañana será ")
     assert tomorrow_reply.endswith(", señor.")
+    assert week_reply and week_reply.startswith("La semana que viene comienza el ")
+    assert "lunes lunes" not in week_reply
     assert wellbeing_reply in PHRASE_BANK["personality"]
 
 
