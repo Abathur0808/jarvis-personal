@@ -316,6 +316,10 @@ def test_calibration_profile_ready_state():
         aec3_alignment_delay_ms=289.5,
         stream_delay_ms=50,  # int, no float
         separation_reliable=True,
+
+        timestamp_alignment_valid=True,
+
+        callback_continuity_valid=True,
         schema_version=2,
     )
     assert p.profile_state() == PROFILE_STATE_READY
@@ -335,6 +339,10 @@ def test_calibration_profile_pending_state():
         total_observed_ms=289.5,
         aec3_alignment_delay_ms=289.5,
         separation_reliable=True,
+
+        timestamp_alignment_valid=True,
+
+        callback_continuity_valid=True,
         schema_version=2,
     )
     assert p.profile_state() == PROFILE_STATE_PENDING
