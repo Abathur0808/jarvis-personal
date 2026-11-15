@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from backend.voice.onboarding.manager import OnboardingManager
-from backend.voice.onboarding.state import OnboardingStep
+from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
 from backend.voice.wake.detector import WhisperWakeDetector
 
 
@@ -117,6 +117,7 @@ async def test_wake_word_does_not_pass_when_stt_or_runtime_detector_is_missing()
 @pytest.mark.asyncio
 async def test_single_step_returns_failure_when_step_was_marked_failed():
     state = SimpleNamespace(
+        status=OnboardingStatus.FAILED,
         failed_steps={OnboardingStep.WELCOME},
         completed_steps=set(),
         to_dict=lambda: {"failed_steps": ["welcome"]},
@@ -135,6 +136,7 @@ async def test_single_step_returns_failure_when_step_was_marked_failed():
 @pytest.mark.asyncio
 async def test_full_onboarding_stops_after_first_failed_step():
     state = SimpleNamespace(
+        status=OnboardingStatus.FAILED,
         failed_steps={OnboardingStep.IDENTITY},
         completed_steps={OnboardingStep.WELCOME},
         to_dict=lambda: {"failed_steps": ["identity"], "completed_steps": ["welcome"]},
