@@ -25,7 +25,10 @@ from typing import Any, Callable
 
 from backend.agent.models import Step, StepState, Task, TaskState, new_task_id
 from backend.agent.planner import plan_objective
-from backend.brain.context import DEFAULT_SYSTEM_PROMPT
+from backend.brain.context import (
+    DEFAULT_SYSTEM_PROMPT,
+    build_phrase_bank_guidance,
+)
 from backend.brain.tools import ToolRegistry
 
 
@@ -424,6 +427,9 @@ class AgentManager:
         # Mismo prompt de identidad/memoria que el chat normal (contexto
         # central único): evita contradicciones entre ambos canales.
         system = DEFAULT_SYSTEM_PROMPT
+        phrase_guidance = build_phrase_bank_guidance(task.objective)
+        if phrase_guidance:
+            system += "\\n\\n" + phrase_guidance
         if self._context_fn is not None:
             try:
                 import inspect
