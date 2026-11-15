@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from backend.brain.manager import BrainManager
-from backend.brain.segmenter import semantic_fragments_sync
+from backend.brain.segmenter import semantic_fragments, semantic_fragments_sync
 from backend.core.config import BrainConfig
 from backend.memory.conversation import ConversationManager
 from backend.memory.database import Database
@@ -49,6 +49,24 @@ def test_segmenter_max_chars_forces_split_at_space():
     frags = list(semantic_fragments_sync(toks, min_chars=10, max_chars=100))
     assert len(frags) > 1
     assert all(len(f) <= 100 for f in frags)
+    assert " ".join(frags) == " ".join(["palabra"] * 60)
+
+
+def test_async_segmenter_max_chars_also_splits_final_tail():
+    async def tokens():
+        yield "palabra " * 60
+
+    async def collect():
+        return [
+            frag async for frag in semantic_fragments(
+                tokens(), min_chars=10, max_chars=100,
+            )
+        ]
+
+    frags = _run(collect())
+    assert len(frags) > 1
+    assert all(len(frag) <= 100 for frag in frags)
+    assert " ".join(frags) == " ".join(["palabra"] * 60)
 
 
 def test_segmenter_empty_stream():
