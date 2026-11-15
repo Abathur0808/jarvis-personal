@@ -119,6 +119,38 @@ def test_direct_time_date_and_wellbeing_replies_use_phrase_banks():
     assert wellbeing_reply in PHRASE_BANK["personality"]
 
 
+def test_direct_identity_replies_match_the_central_yarbis_identity():
+    manager = object.__new__(VoiceManager)
+
+    assert manager._handle_direct_query("¿Quién eres?") == (
+        "Soy Yarbis, su asistente personal. JARVIS es el nombre del proyecto, señor."
+    )
+    assert manager._handle_direct_query("¿Cómo te llamas?") == (
+        "Me llamo Yarbis, señor. JARVIS es el nombre del proyecto."
+    )
+
+
+def test_midnight_and_noon_use_correct_spanish_clock_phrasing(monkeypatch):
+    import datetime
+
+    class FrozenDateTime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 15, 0, 0)
+
+    monkeypatch.setattr(datetime, "datetime", FrozenDateTime)
+    manager = object.__new__(VoiceManager)
+    assert manager._handle_direct_query("¿Qué hora es?").startswith("Es medianoche")
+
+    class FrozenNoon(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 15, 12, 0)
+
+    monkeypatch.setattr(datetime, "datetime", FrozenNoon)
+    assert manager._handle_direct_query("¿Qué hora es?").startswith("Es mediodía")
+
+
 @pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
 def test_deferred_progress_phrase_warms_in_both_idle_voice_modes(
     tmp_path, idle_state
