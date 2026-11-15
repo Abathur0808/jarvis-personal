@@ -121,6 +121,7 @@ def test_agent_chat_reply_uses_central_prompt():
     _run(main())
     assert captured["system"].startswith(DEFAULT_SYSTEM_PROMPT[:80])
     assert "Tu nombre es Yarbis" in captured["system"]
+    assert "BIBLIOTECA CONTEXTUAL DE EXPRESIONES" in captured["system"]
 
 
 # ---------- Aislamiento (regresión) ----------
