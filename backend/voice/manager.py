@@ -232,6 +232,69 @@ def _concat_audio_parts(parts: list[np.ndarray]) -> np.ndarray:
     return np.concatenate(parts)
 
 
+def _collect_short_audio_batch(
+    first_item: tuple[str, np.ndarray, int],
+    get_next: Callable[[float], Any],
+    cancel_event: threading.Event,
+    *,
+    min_duration_ms: float = 100.0,
+    wait_ms: float = 12.0,
+    max_parts: int = 8,
+) -> tuple[np.ndarray, int, bool, Any | None, int]:
+    """Agrupa solo microfragmentos para evitar reinicios de salida innecesarios.
+
+    Los fragmentos de 100 ms o más se devuelven inmediatamente. Para audio
+    menor, se permite una ventana total máxima de 12 ms para reunir suficiente
+    señal; nunca se espera por más audio una vez vencida esa ventana.
+    Devuelve (audio, cantidad, consumió_eos, item_pendiente, caracteres).
+    """
+    first_text, audio, sample_rate = first_item
+    first_chars = len(first_text or "")
+    if not audio.size:
+        return audio, 0, False, None, first_chars
+
+    target_samples = max(1, int(int(sample_rate) * min_duration_ms / 1000.0))
+    parts = [audio]
+    total_samples = int(audio.size)
+    total_chars = first_chars
+    if total_samples >= target_samples:
+        return audio, 1, False, None, total_chars
+
+    deadline = time.monotonic() + max(0.0, wait_ms) / 1000.0
+    end_after = False
+    pending_item = None
+    while (
+        not cancel_event.is_set()
+        and len(parts) < max_parts
+        and total_samples < target_samples
+    ):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            next_item = get_next(remaining)
+        except queue.Empty:
+            break
+        if next_item is None:
+            end_after = True
+            break
+        next_text, next_audio, next_rate = next_item
+        if not next_audio.size or int(next_rate) != int(sample_rate):
+            pending_item = next_item
+            break
+        parts.append(next_audio)
+        total_samples += int(next_audio.size)
+        total_chars += len(next_text or "")
+
+    return (
+        _concat_audio_parts(parts),
+        len(parts),
+        end_after,
+        pending_item,
+        total_chars,
+    )
+
+
 class VoiceManager:
     def __init__(
         self,
@@ -3231,11 +3294,15 @@ class VoiceManager:
         first_play_t: float | None = None
         last_fragment_t: float | None = None
         fragment_gaps: list[float] = []
+        pending_item = None
         try:
             while True:
-                try:
-                    item = synth_q.get(timeout=0.2)
-                except queue.Empty:
+                if pending_item is not None:
+                    item, pending_item = pending_item, None
+                else:
+                    try:
+                        item = synth_q.get(timeout=0.2)
+                    except queue.Empty:
                     if self._speak_cancel.is_set():
                         break
                     # E5 5F: si aún no ha sonado NADA (ni progreso ni
@@ -3289,47 +3356,15 @@ class VoiceManager:
                     fragment_gaps.append(gap_ms)
                     self.metrics["fragment_gap_ms"] = gap_ms
                 last_fragment_t = current_t
-                # Batch de reproducción mejorado: esperar un tiempo
-                # razonable por chunks adicionales antes de reproducir.
-                # Esto reduce las pausas entre fragmentos TTS.
-                parts = [audio]
-                batch_samples = int(audio.size)
-                end_after = False
-                pending_item = None
-                max_batch_samples = int(sr * 2.0)  # Mantener batches cortos e interrumpibles
-                max_parts = 8
-                batch_wait_ms = 30  # Menor latencia inicial; el FIFO conserva el orden
-                
-                # Intentar obtener más chunks con timeout
-                batch_start = time.perf_counter()
-                while (not self._speak_cancel.is_set() and len(parts) < max_parts and batch_samples < max_batch_samples):
-                    try:
-                        # Usar timeout en lugar de get_nowait para esperar chunks
-                        nxt = synth_q.get(timeout=batch_wait_ms / 1000.0)
-                    except queue.Empty:
-                        # Timeout: no hay más chunks disponibles, reproducir lo que tenemos
-                        break
-                    
-                    if nxt is None:
-                        end_after = True
-                        break
-                    
-                    _f2, a2, sr2 = nxt
-                    if sr2 == sr and a2.size:
-                        parts.append(a2)
-                        batch_samples += int(a2.size)
-                        # Resetear el timeout para el siguiente chunk
-                        batch_start = time.perf_counter()
-                    else:
-                        # Sample rate distinto: se reproduce después.
-                        pending_item = nxt
-                        break
-                
-                # Concatenar siempre los fragmentos extraídos. synth_q tiene
-                # maxsize=1: intentar reinsertar varios fragmentos cortos
-                # descartaba silenciosamente todos salvo el primero.
-                if len(parts) > 1:
-                    audio = _concat_audio_parts(parts)
+                # Reproducir cada fragmento normal inmediatamente. Solo se agrupan
+                # microfragmentos (<100 ms) durante una ventana total máxima de 12 ms.
+                audio, batch_count, end_after, pending_item, batch_chars = (
+                    _collect_short_audio_batch(
+                        (_frag, audio, sr),
+                        lambda timeout: synth_q.get(timeout=timeout),
+                        self._speak_cancel,
+                    )
+                )
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event(
@@ -3376,19 +3411,9 @@ class VoiceManager:
                 state_box["played"] += 1
                 self._cycle_event(
                     "tts_chunk_played", idx=state_box["played"],
-                    chars=len(_frag), samples=int(audio.size),
-                    batch=len(parts), gap_ms=gap_ms,
+                    chars=batch_chars, samples=int(audio.size),
+                    batch=batch_count, gap_ms=gap_ms,
                 )
-                if end_after:
-                    break
-                if pending_item is not None:
-                    # Reinyectar el item de sr distinto al frente de la
-                    # cola para procesarlo en la siguiente iteración.
-                    try:
-                        synth_q.put_nowait(pending_item)
-                    except queue.Full:
-                        pass
-                    pending_item = None
         finally:
             # Cerrar el turno: los productores del turno anterior no
             # deben seguir sintetizando aunque `_speak_cancel` se
@@ -3636,11 +3661,15 @@ class VoiceManager:
         played = 0
         first_play_t: float | None = None
         last_play_end_t: float | None = None
+        pending_item = None
         try:
             while True:
-                try:
-                    item = chunk_q.get(timeout=0.2)
-                except queue.Empty:
+                if pending_item is not None:
+                    item, pending_item = pending_item, None
+                else:
+                    try:
+                        item = chunk_q.get(timeout=0.2)
+                    except queue.Empty:
                     if self._speak_cancel.is_set() or closed:
                         break
                     continue
@@ -3663,38 +3692,15 @@ class VoiceManager:
                 if not audio.size:
                     continue
                 
-                # Batch de reproducción mejorado para reducir pausas
-                parts = [audio]
-                batch_samples = int(audio.size)
-                end_after = False
-                pending_item = None
-                max_batch_samples = int(sr * 2.0)
-                max_parts = 8
-                batch_wait_ms = 60
-                
-                # Intentar obtener más chunks con timeout
-                while (not self._speak_cancel.is_set() and len(parts) < max_parts and batch_samples < max_batch_samples):
-                    try:
-                        nxt = chunk_q.get(timeout=batch_wait_ms / 1000.0)
-                    except queue.Empty:
-                        break
-                    if nxt is None:
-                        end_after = True
-                        break
-                    _c2, a2, sr2 = nxt
-                    if sr2 == sr and a2.size:
-                        parts.append(a2)
-                        batch_samples += int(a2.size)
-                    else:
-                        pending_item = nxt
-                        break
-                
-                # chunk_q también tiene maxsize=1. Una vez extraídos,
-                # los chunks cortos se concatenan; nunca se reinsertan varios
-                # elementos en una cola que no puede almacenarlos.
-                if len(parts) > 1:
-                    audio = _concat_audio_parts(parts)
-                
+                # Reproducir cada fragmento normal inmediatamente. Solo se agrupan
+                # microfragmentos (<100 ms) durante una ventana total máxima de 12 ms.
+                audio, batch_count, end_after, pending_item, batch_chars = (
+                    _collect_short_audio_batch(
+                        (_chunk, audio, sr),
+                        lambda timeout: chunk_q.get(timeout=timeout),
+                        self._speak_cancel,
+                    )
+                )
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event("playback_started")
@@ -3710,17 +3716,9 @@ class VoiceManager:
                 last_play_end_t = time.perf_counter()
                 played += 1
                 self._cycle_event(
-                    "tts_chunk_played", idx=played, chars=len(_chunk),
-                    samples=int(audio.size), batch=len(parts),
+                    "tts_chunk_played", idx=played, chars=batch_chars,
+                    samples=int(audio.size), batch=batch_count,
                 )
-                if end_after:
-                    break
-                if pending_item is not None:
-                    try:
-                        chunk_q.put_nowait(pending_item)
-                    except queue.Full:
-                        pass
-                    pending_item = None
         finally:
             closed = True
             producer.join(timeout=5)
