@@ -73,6 +73,12 @@ def test_daily_templates_require_verified_live_values():
     guidance = build_phrase_bank_guidance("¿Qué hora es?")
     assert "plantillas" in guidance
     assert "nunca invente una hora o fecha" in guidance
+    assert "Son las..." not in guidance
+
+
+def test_empty_turn_does_not_receive_phrase_guidance():
+    assert classify_phrase_groups("") == ()
+    assert build_phrase_bank_guidance("") == ""
 
 
 @pytest.mark.parametrize("idle_state", [VoiceState.STANDBY, VoiceState.LISTENING])
