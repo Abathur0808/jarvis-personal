@@ -368,7 +368,7 @@ class TestOnboardingFirstResponseCapture:
 
         assert OnboardingStep.WELCOME in state.state.completed_steps
         onboarding._capture_audio_sample.assert_awaited_once()
-        assert onboarding.get_status()["instruction"] == "Procesando tu confirmación..."
+        assert onboarding.get_status()["instruction"] == "Procesando su confirmación..."
 
     @pytest.mark.asyncio
     async def test_identity_uses_first_name_capture_without_extra_wait(self, tmp_path):
