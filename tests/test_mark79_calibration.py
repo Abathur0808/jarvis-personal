@@ -302,7 +302,7 @@ def test_calibration_profile_structural_state():
 
 
 def test_calibration_profile_ready_state():
-    """Perfil con separation_reliable=True y campos presentes es 'ready'."""
+    """Perfil con separación fiable y evidencia temporal completa es ready."""
     p = CalibrationProfile(
         combination_id="test123",
         mic_stable_id="mic1",
@@ -316,9 +316,7 @@ def test_calibration_profile_ready_state():
         aec3_alignment_delay_ms=289.5,
         stream_delay_ms=50,  # int, no float
         separation_reliable=True,
-
         timestamp_alignment_valid=True,
-
         callback_continuity_valid=True,
         schema_version=2,
     )
@@ -339,9 +337,7 @@ def test_calibration_profile_pending_state():
         total_observed_ms=289.5,
         aec3_alignment_delay_ms=289.5,
         separation_reliable=True,
-
         timestamp_alignment_valid=True,
-
         callback_continuity_valid=True,
         schema_version=2,
     )
@@ -463,7 +459,7 @@ def test_profile_with_unreliable_separation_not_applied(tmp_path):
 
 
 def test_profile_ready_is_applied(tmp_path):
-    """Perfil con separation_reliable=True SÍ se aplica."""
+    """Solo se aplica un perfil con separación y evidencia temporal completas."""
     store_path = tmp_path / "aec3_calibrations.json"
     profile_data = {
         "schema_version": 2,
