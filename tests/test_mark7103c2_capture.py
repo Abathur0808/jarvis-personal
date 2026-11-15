@@ -30,10 +30,9 @@ class TestDeviceSelection:
 
     def test_find_am310_wasapi(self):
         """Encuentra el AM310 via WASAPI."""
-        dm = DeviceManager()
         test = AM310CaptureTest(duration_s=1.0)
         
-        with patch.object(dm, 'list_devices') as mock_list:
+        with patch.object(test._dm, 'list_devices') as mock_list:
             mock_list.return_value = [
                 DeviceInfo(
                     index=63, stable_id="Windows WASAPI|Micrófono (AVerMedia AM310 USB Microphone)",
