@@ -163,6 +163,9 @@ def test_ptt_ambient_noise_no_query(tmp_path):
 @pytest.mark.parametrize("text", ["JARVIS.", "YARVIS.", "jarvis", "Jarvis!"])
 def test_wake_word_only_rejected(tmp_path, text):
     vm, _, stt = _manager(tmp_path, transcript=text)
+    # En producción la biometría queda habilitada tras completar onboarding.
+    # Sin perfil/verificador en esta prueba, la activación debe denegarse.
+    vm._require_speaker_verification = True
     vm.state.set(VoiceState.LISTENING)
     vm._handle_segment(_seg())
     assert _events_of(vm, "wake_word_only_rejected"), f"debió rechazarse: {text!r}"
@@ -186,6 +189,7 @@ def test_wake_word_with_query_accepted(tmp_path, text):
 def test_wake_word_only_not_hallucination(tmp_path):
     """«JARVIS.» se rechaza como wake-word-only, NO como alucinación STT."""
     vm, _, _ = _manager(tmp_path, transcript="JARVIS.")
+    vm._require_speaker_verification = True
     vm.state.set(VoiceState.LISTENING)
     vm._handle_segment(_seg())
     assert _events_of(vm, "wake_word_only_rejected")
@@ -459,7 +463,11 @@ def test_short_standby_wake_word_waits_for_full_query_without_ack(tmp_path):
     mgr._require_speaker_verification = True
     mgr.state.set(VoiceState.STANDBY)
 
-    mgr._handle_segment(_seg())
+    # 600 ms: suficiente para intentar wake-word STT (>=500 ms),
+    # pero insuficiente para la muestra biométrica mínima (800 ms).
+    mgr._handle_segment(
+        np.zeros(int(mgr.config.sample_rate * 0.6), dtype=np.float32)
+    )
 
     assert acknowledgements == []
     assert _events_of(mgr, "wake_word_only_deferred")
