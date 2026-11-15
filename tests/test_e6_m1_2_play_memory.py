@@ -283,14 +283,15 @@ def test_memory_degenerate_no_recall(tmp_path):
 
 
 def test_memory_preferences_differentiates(tmp_path):
-    """Consulta que matchea ambas -> pendiente etiquetado,
-    aprobado como hecho."""
+    """Consulta que coincide con ambas: solo el recuerdo aprobado se contextualiza."""
     conv, brain = _memory_setup(tmp_path)
     _run(conv.chat("default", "¿Qué sabes de mi comida y estación favorita?"))
     system = brain.systems[-1]
-    assert "[PENDIENTE DE CONFIRMACIÓN" in system
     assert "favorite:estacion: el otoño" in system
-    assert "favorite:comida: la sopa de lasaña" in system
+    # Los recuerdos pendientes no se inyectan al modelo, ni siquiera
+    # etiquetados: requieren aprobación antes de usarse como contexto.
+    assert "la sopa de lasaña" not in system
+    assert "favorite:comida" not in system
 
 
 def test_memory_pending_never_bare_fact(tmp_path):
