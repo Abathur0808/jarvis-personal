@@ -477,6 +477,7 @@ class TestIntegration:
         assert profile is not None
         
         # 7. Aplicar perfil
+        assert profile.stt_device == "cpu"  # EnvironmentInfo declara gpu_available=False.
         result = config_engine.apply_profile(profile, env)
         assert result is True
         
