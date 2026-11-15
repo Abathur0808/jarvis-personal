@@ -257,23 +257,31 @@ def test_progress_no_repeat_consecutive(tmp_path):
 
 
 def test_progress_cache_invalidates_on_phrase_change(tmp_path):
-    """Si la biblioteca de frases cambia, la caché vieja no se reutiliza."""
-    from backend.voice.wake.ack import save_ack_cache, load_ack_cache, PROGRESS_PHRASES
+    """Descarta textos antiguos y precalienta solo el bloque inicial configurado."""
+    from backend.voice.wake.ack import (
+        PROGRESS_PHRASES,
+        PROGRESS_WARMUP_COUNT,
+        save_ack_cache,
+    )
     cache_dir = tmp_path / "wake_progress"
-    # Caché con frases VIEJAS (6 frases genéricas)
+    vm, audio, tts = _manager(tmp_path)
+    # Mismo proveedor/voz: la invalidación debe depender del texto de la frase,
+    # no de una diferencia artificial en la clave de voz.
     old_phrases = ("Un momento, por favor.", "Dame un segundo.")
-    old_key = "fish|v|fish-audio|private=True"
     save_ack_cache(
         cache_dir,
         {i: (np.zeros(100, dtype=np.float32), 44100) for i in range(len(old_phrases))},
-        voice_key=old_key,
+        voice_key=vm._compute_ack_voice_key(),
         phrases=old_phrases,
     )
-    vm, audio, tts = _manager(tmp_path)
     vm._progress_cache_dir = cache_dir
     vm._warmup_progress()
-    # Debe resincronizar con las 14 frases nuevas (Fish strict en test = FakeTTS)
-    assert len(vm._progress_cache) == len(PROGRESS_PHRASES)
+
+    expected = min(len(PROGRESS_PHRASES), PROGRESS_WARMUP_COUNT)
+    assert len(vm._progress_cache) == expected
+    assert set(vm._progress_cache) == set(range(expected))
+    assert len(tts.calls) == expected
+    assert all(phrase not in tts.calls for phrase in old_phrases)
 
 
 # ----------------------------------------------------------------------
