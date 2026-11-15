@@ -346,10 +346,10 @@ def test_loop_breaker_arms_after_two_rejects(tmp_path):
 def test_loop_breaker_resets_on_human_query(tmp_path):
     vm, audio, stt, queries = _manager(tmp_path)
     vm._echo_reject_streak = 1
-    stt._transcript = "hola, ¿qué hora es?"
+    stt._transcript = "hola, cuénteme algo"
     vm.state.set(VoiceState.LISTENING)
     vm._handle_segment(np.zeros(1600, dtype=np.float32))
-    assert queries == ["hola, ¿qué hora es?"]
+    assert queries == ["hola, cuénteme algo"]
     assert vm._echo_reject_streak == 0
 
 
@@ -432,11 +432,11 @@ def test_standby_short_segment_no_wake(tmp_path):
 
 def test_standby_long_segment_wake_works(tmp_path):
     """Un segmento >=500 ms con wake word sigue activando."""
-    vm, audio, stt, queries = _manager(tmp_path, transcript="JARVIS, ¿qué hora es?")
+    vm, audio, stt, queries = _manager(tmp_path, transcript="JARVIS, cuéntame algo")
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(np.zeros(16000, dtype=np.float32))  # 1 s
     assert _events_of(vm, "wake_word_detected")
-    assert queries == ["qué hora es?"]
+    assert queries == ["cuéntame algo"]
 
 
 def test_standby_hallucination_boundary_with_wake_rejected(tmp_path):
@@ -528,8 +528,8 @@ def test_barge_in_blocked_when_aec_degraded(tmp_path):
 def test_multiple_normal_turns(tmp_path):
     vm, audio, stt, queries = _manager(tmp_path)
     vm._last_spoken_text = ""
-    for q in ["hola", "¿qué hora es?", "cuéntame algo"]:
+    for q in ["hola", "¿qué me recomienda?", "cuéntame algo"]:
         stt._transcript = q
         vm.state.set(VoiceState.LISTENING)
         vm._handle_segment(np.zeros(1600, dtype=np.float32))
-    assert queries == ["hola", "¿qué hora es?", "cuéntame algo"]
+    assert queries == ["hola", "¿qué me recomienda?", "cuéntame algo"]
