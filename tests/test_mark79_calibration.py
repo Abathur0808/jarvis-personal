@@ -474,6 +474,8 @@ def test_profile_ready_is_applied(tmp_path):
                 "aec3_alignment_delay_ms": 289.5,
                 "stream_delay_ms": 50,
                 "separation_reliable": True,
+                "timestamp_alignment_valid": True,
+                "callback_continuity_valid": True,
                 "schema_version": 2,
             }
         }
@@ -537,6 +539,8 @@ def test_voice_manager_applies_alignment_delay(tmp_path):
                 "aec3_alignment_delay_ms": 250.0,  # diferente de total
                 "stream_delay_ms": 50,
                 "separation_reliable": True,
+                "timestamp_alignment_valid": True,
+                "callback_continuity_valid": True,
                 "schema_version": 2,
             }
         }
