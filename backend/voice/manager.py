@@ -2187,7 +2187,9 @@ class VoiceManager:
                     )
                     self._cycle_end(ok=False, error="speaker verification failed")
                     self._listening_since = None
-                    self.state.set(self._conversation_idle_state())
+                    # Fail closed: una wake word no verificada no abre
+                    # la ventana conversacional ni el micrófono de seguimiento.
+                    self.state.set(VoiceState.STANDBY)
                     return
                 self._cycle_event(
                     "wake_word_only_acknowledged", text=transcript[:120],
@@ -2818,6 +2820,9 @@ class VoiceManager:
         # Intentar manejar consultas directas primero
         direct_response = self._handle_direct_query(text)
         if direct_response is not None:
+            # Las respuestas locales (hora/fecha/estado) también son un
+            # turno conversacional; deben compartir la instrumentación del LLM.
+            self._cycle_event("chat_started", mode="direct")
             self._transcript_log.append(
                 {"ts": time.time(), "direction": "user", "text": text}
             )
@@ -2826,7 +2831,10 @@ class VoiceManager:
                  "provider": "direct"}
             )
             self.metrics["queries_answered"] += 1
-            
+            self._cycle_event(
+                "response_received", provider="direct", chars=len(direct_response),
+            )
+
             if self.config.tts_enabled:
                 self.state.set(VoiceState.SPEAKING)
                 self._fd_begin_speaking()
