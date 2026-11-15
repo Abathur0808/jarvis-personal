@@ -124,11 +124,11 @@ def test_bare_wake_word_plays_ack_and_listens(tmp_path):
 
 def test_wake_with_query_runs_query_no_ack(tmp_path):
     vm, audio, stt, tts, chats = _manager(
-        tmp_path, ["Jarvis, qué hora es"], tts_enabled=False
+        tmp_path, ["Jarvis, cuéntame algo"], tts_enabled=False
     )
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(_segment())
-    assert chats == [("default", "qué hora es")]
+    assert chats == [("default", "cuéntame algo")]
     assert audio.played == []  # sin ack: la consulta va directo al cerebro
 
 
