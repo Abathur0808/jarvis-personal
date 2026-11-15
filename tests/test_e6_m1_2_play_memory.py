@@ -306,6 +306,47 @@ def test_memory_pending_never_bare_fact(tmp_path):
                 f"pendiente sin etiqueta: {line!r}"
 
 
+def test_recent_user_name_recalled_without_approving_memory(tmp_path):
+    """Una autoidentificación reciente sirve en contexto, no como memoria aprobada."""
+    conv, brain = _memory_setup(tmp_path)
+    _run(conv.chat("default", "Me llamo Diego."))
+    result = _run(conv.chat("default", "¿Cómo me llamo?"))
+
+    assert result == {
+        "reply": "Usted se llama Diego, señor.",
+        "provider": "memory",
+    }
+    # La respuesta de recuperación no llama otra vez al modelo.
+    assert len(brain.systems) == 1
+    pending = conv._memory_service.list_memories("default", status="pending")
+    assert any(item.key == "name" and item.value == "Diego" for item in pending)
+    approved = conv._memory_service.list_memories("default", status="approved")
+    assert not any(item.key == "name" and item.value == "Diego" for item in approved)
+
+
+def test_streaming_name_recall_uses_recent_user_name(tmp_path):
+    """El camino de voz entrega la misma recuperación determinista y breve."""
+    conv, _brain = _memory_setup(tmp_path)
+
+    async def run():
+        await conv.chat("default", "Me llamo Diego.")
+        return [
+            event async for event in conv.chat_stream(
+                "default", "¿Cómo me llamo?"
+            )
+        ]
+
+    events = _run(run())
+    assert any(
+        event.get("type") == "fragment"
+        and event.get("text") == "Usted se llama Diego, señor."
+        for event in events
+    )
+    done = next(event for event in events if event.get("type") == "done")
+    assert done["provider"] == "memory"
+    assert done["reply"] == "Usted se llama Diego, señor."
+
+
 # ----------------------------------------------------------------------
 # E6-M1.3 — Filtro de interjecciones / no-consultas
 # ----------------------------------------------------------------------
