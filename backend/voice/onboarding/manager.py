@@ -1489,11 +1489,12 @@ class OnboardingManager:
     async def _run_microphone_setup_step(self) -> None:
         """Paso 4: Configuración de micrófono con detección real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.MICROPHONE_SETUP)
+        mic_phrase = get_phrase_by_index("onboarding", 7) or "Ahora voy a calibrar el micrófono, señor."
         mic_message = (
-            "Perfecto. Ahora voy a configurar tu micrófono. "
-            "Detectaré los dispositivos disponibles y seleccionaré el mejor para ti.\n\n"
-            "Esto es importante porque un buen micrófono significa que podré escucharte "
-            "con claridad y responderte de manera más precisa."
+            f"{mic_phrase} Detectaré los dispositivos disponibles y seleccionaré "
+            "el que mejor se adapte a su configuración.\n\n"
+            "Un micrófono adecuado permitirá capturar su voz con claridad y mejorar "
+            "la precisión del reconocimiento."
         )
         self._show_instruction(mic_message)
         self._update_progress(50, "Configuración de micrófono")
@@ -1667,13 +1668,13 @@ class OnboardingManager:
     async def _run_environmental_calibration_step(self) -> None:
         """Paso 5: Calibración ambiental con análisis real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
+        calibration_phrase = get_phrase_by_index("onboarding", 9) or "Necesito medir el ruido de su entorno, señor."
+        quiet_phrase = get_phrase_by_index("onboarding", 8) or "Por favor, permanezca en silencio un momento."
         cal_message = (
-            "Excelente. Ahora voy a calibrar tu entorno de audio. "
-            "Esto es crucial para que pueda distinguir tu voz de ruido ambiental, "
-            "música o otras voces.\n\n"
-            "Primero, necesito medir el ruido de fondo. "
-            "Por favor, permanece en silencio durante 5 segundos. "
-            "No hables, no te muevas mucho, solo espera."
+            "Excelente, señor. Voy a calibrar su entorno de audio para distinguir "
+            "su voz del ruido ambiental, la música y otras voces.\n\n"
+            f"{calibration_phrase} {quiet_phrase} "
+            "Mantenga el silencio durante 5 segundos para obtener una medición fiable."
         )
         self._show_instruction(cal_message)
         self._update_progress(70, "Calibración ambiental")
@@ -1715,9 +1716,10 @@ class OnboardingManager:
             noise_level = "high"
         
         # Capturar audio con voz (usuario hablando)
+        confirmation_phrase = get_phrase_by_index("confirmations", 1) or "Perfecto, señor."
         voice_message = (
-            "Perfecto. Ahora, por favor, habla normalmente durante 5 segundos. "
-            "Puedes decir cualquier cosa, por ejemplo: 'Hola JARVIS, esto es una prueba de calibración'."
+            f"{confirmation_phrase} Ahora, por favor, hable normalmente durante 5 segundos. "
+            "Puede decir cualquier frase, por ejemplo: «Hola JARVIS, esta es una prueba de calibración»."
         )
         self._show_instruction(voice_message)
         await self._speak(voice_message)
@@ -1793,11 +1795,12 @@ class OnboardingManager:
     async def _run_wake_word_setup_step(self) -> None:
         """Paso 6: Configuración de wake word con pruebas reales y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.WAKE_WORD_SETUP)
+        wake_phrase = get_phrase_by_index("onboarding", 10) or "Por favor, pronuncie la palabra de activación."
+        repeat_phrase = get_phrase_by_index("onboarding", 11) or "Diga 'JARVIS' cuando esté listo, señor."
         wake_message = (
-            "Excelente. Ahora voy a configurar la palabra de activación 'JARVIS'. "
-            "Esta es la palabra que usarás para activarme en el futuro.\n\n"
-            "Te pediré que la pronuncies varias veces para que pueda reconocerla "
-            "con precisión. No te preocupes, te guiaré en cada intento."
+            f"{wake_phrase} La palabra de activación será «JARVIS». "
+            "Le pediré que la pronuncie varias veces para comprobar el reconocimiento.\n\n"
+            f"{repeat_phrase} Le guiaré en cada intento."
         )
         self._show_instruction(wake_message)
         self._update_progress(80, "Configuración de wake word")
@@ -1935,11 +1938,12 @@ class OnboardingManager:
     async def _run_resistance_tests_step(self) -> None:
         """Paso 7: Pruebas de resistencia con verificación real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.RESISTANCE_TESTS)
+        resistance_phrase = get_phrase_by_index("onboarding", 12) or "Ahora voy a realizar algunas pruebas, señor."
         resistance_message = (
-            "Excelente. Ahora voy a realizar algunas pruebas para verificar que puedo "
-            "distinguir tu voz de otras fuentes de audio.\n\n"
-            "Esto es importante para asegurar que solo responda a ti y no a otras personas "
-            "o sonidos en tu entorno."
+            f"{resistance_phrase} Comprobaré que puedo distinguir su voz de otras fuentes "
+            "de audio.\n\n"
+            "Estas pruebas permiten verificar que solo su perfil autorizado active el sistema "
+            "y que no confunda su voz con otras personas o sonidos del entorno."
         )
         self._show_instruction(resistance_message)
         self._update_progress(90, "Pruebas de resistencia")
