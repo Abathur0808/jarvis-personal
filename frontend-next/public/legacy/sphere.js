@@ -59,7 +59,7 @@
   const rgba = (c, a) => "rgba(" + (c[0]|0) + "," + (c[1]|0) + "," + (c[2]|0) + "," + a + ")";
 
   function blend(target) {
-    const k = reducedMotion ? 0.16 : 0.055;
+    const k = reducedMotion ? 1 : 0.055;
     ["core","edge"].forEach(function (key) {
       for (let i = 0; i < 3; i++) current[key][i] += (target[key][i] - current[key][i]) * k;
     });
@@ -384,7 +384,7 @@
 
     ctx.clearRect(0, 0, W, H);
     if (!W || !H) {
-      frame = requestAnimationFrame(draw);
+      if (!reducedMotion) frame = requestAnimationFrame(draw);
       return;
     }
 
@@ -430,7 +430,7 @@
       traceRing(R * .975, errorPulse * .04, errorPulse * .04 + Math.PI * 1.4, "rgba(255,95,131," + alpha + ")", 2.4, [5,8], 0, .92);
     }
 
-    frame = requestAnimationFrame(draw);
+    if (!reducedMotion) frame = requestAnimationFrame(draw);
   }
 
   if (window.HologramStateManager) {
@@ -438,18 +438,32 @@
       if (!info) return;
       state = info.state || "idle";
       stateContext = info.context || {};
+      if (reducedMotion) draw(0);
     });
   }
 
   window.JarvisSphere = {
     setState: function (next) {
       if (window.HologramStateManager) window.HologramStateManager.setState(next);
-      else state = next;
+      else {
+        state = next;
+        if (reducedMotion) draw(0);
+      }
     },
-    setMicLevel: function (value) { micLevel = Math.max(0, Math.min(1, Number(value) || 0)); },
-    flash: function () { wakeFlash = 1; },
-    setContext: function (context) { stateContext = Object.assign({}, stateContext, context || {}); }
+    setMicLevel: function (value) {
+      micLevel = Math.max(0, Math.min(1, Number(value) || 0));
+      if (reducedMotion) draw(0);
+    },
+    flash: function () {
+      wakeFlash = 1;
+      if (reducedMotion) draw(0);
+    },
+    setContext: function (context) {
+      stateContext = Object.assign({}, stateContext, context || {});
+      if (reducedMotion) draw(0);
+    }
   };
 
-  frame = requestAnimationFrame(draw);
+  if (reducedMotion) draw(0);
+  else frame = requestAnimationFrame(draw);
 })();
