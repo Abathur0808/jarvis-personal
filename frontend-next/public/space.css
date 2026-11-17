@@ -556,48 +556,25 @@ input[type=checkbox]{accent-color:#318eff}
 }
 
 
-/* JARVIS REACTOR CORE — cinematic centerpiece only */
+/* JARVIS REACTOR CORE — el canvas es la única representación del reactor.
+   Se eliminan los círculos CSS superpuestos que duplicaban visualmente el núcleo. */
 #view-core .holo-core-center{
   position:relative;isolation:isolate;min-height:500px;
-  border:1px solid rgba(74,144,237,.20);
-  background:
-    radial-gradient(ellipse at 50% 48%,rgba(13,54,132,.25),rgba(3,10,27,.22) 48%,transparent 74%),
-    linear-gradient(145deg,rgba(7,18,42,.42),rgba(1,6,18,.18));
-  box-shadow:inset 0 0 75px rgba(22,85,190,.07),0 14px 44px rgba(0,0,0,.15);
+  border:1px solid rgba(74,144,237,.12);
+  background:linear-gradient(145deg,rgba(7,18,42,.24),rgba(1,6,18,.10));
+  box-shadow:inset 0 0 55px rgba(22,85,190,.045),0 14px 44px rgba(0,0,0,.12);
 }
-#view-core .holo-core-center:before{
-  content:"";position:absolute;inset:5.5%;border:1px solid rgba(83,151,239,.10);
-  border-radius:50%;box-shadow:inset 0 0 42px rgba(21,90,199,.07);pointer-events:none
-}
+#view-core .holo-core-center:before{display:none}
 #view-core .holo-core-frame{
   position:relative;isolation:isolate;
   width:min(min(43vw,540px),60vh);height:min(min(43vw,540px),60vh);
-  border:1px solid rgba(96,174,255,.22);border-radius:50%;
-  background:
-    radial-gradient(circle at 50% 50%,rgba(16,67,151,.24),rgba(3,13,34,.32) 56%,rgba(1,6,19,.18) 72%,transparent 74%);
-  box-shadow:
-    0 0 0 7px rgba(10,40,91,.16),
-    0 0 0 8px rgba(82,151,243,.10),
-    0 0 42px rgba(27,103,226,.19),
-    inset 0 0 38px rgba(29,105,226,.15),
-    inset 0 0 0 8px rgba(11,37,82,.16);
-  overflow:visible
+  border:0;border-radius:50%;background:transparent;box-shadow:none;overflow:visible;
 }
-#view-core .holo-core-frame:before{
-  content:"";position:absolute;inset:4%;z-index:3;pointer-events:none;border-radius:50%;
-  border:1px solid rgba(145,202,255,.18);
-  box-shadow:inset 0 0 22px rgba(61,140,246,.11),0 0 16px rgba(53,132,244,.10)
-}
-#view-core .holo-core-frame:after{
-  content:"";position:absolute;inset:-5.5%;z-index:1;pointer-events:none;border-radius:50%;
-  border:1px dashed rgba(88,156,245,.20);
-  box-shadow:0 0 18px rgba(35,115,230,.10);
-  animation:jarvis-reactor-rotate 70s linear infinite
-}
-@keyframes jarvis-reactor-rotate{to{transform:rotate(360deg)}}
+#view-core .holo-core-frame:before,
+#view-core .holo-core-frame:after{display:none;content:none}
 #view-core .holo-core-canvas{
   position:relative;z-index:2;display:block;width:100%;height:100%;
-  filter:drop-shadow(0 0 30px rgba(28,115,255,.27))
+  filter:drop-shadow(0 0 24px rgba(28,115,255,.22))
 }
 #view-core .holo-core-readout{margin-top:18px}
 #view-core .holo-core-name{
