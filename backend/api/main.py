@@ -1713,15 +1713,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Si falla la importación, registrar error pero no bloquear la API
         print(f"Warning: Failed to initialize onboarding API: {exc}")
 
-    # ---------- Frontend holográfico (Fase 5) ----------
+    # ---------- Interfaz única: React ----------
     project_root = Path(__file__).resolve().parents[2]
-    # La nueva interfaz React se sirve cuando existe su build; el frontend
-    # anterior queda como fallback seguro mientras se instala/compila la nueva UI.
-    frontend_next_dist = project_root / "frontend-next" / "dist"
-    frontend_legacy = project_root / "frontend"
-    frontend_dir = frontend_next_dist if (frontend_next_dist / "index.html").is_file() else frontend_legacy
-    if frontend_dir.is_dir():
-        app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="ui")
+    frontend_react_dist = project_root / "frontend-next" / "dist"
+    if (frontend_react_dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=str(frontend_react_dist), html=True), name="ui")
+    else:
+        # La API sigue disponible; la interfaz se habilita al compilar frontend-next.
+        print("JARVIS UI: falta frontend-next/dist. Ejecuta npm run build en frontend-next.")
 
     return app
 
