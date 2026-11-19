@@ -175,7 +175,7 @@ class SpeakerVerifier:
         speaker_id: str,
         audio_samples: list[np.ndarray],
         sample_rate: int = 16000,
-        quality_threshold: float = 0.3,
+        quality_threshold: float = 0.0007,
     ) -> SpeakerEmbedding:
         """Registra un nuevo hablante con múltiples muestras.
         
@@ -191,23 +191,42 @@ class SpeakerVerifier:
         if not audio_samples:
             raise ValueError("No audio samples provided")
         
-        # Validar calidad de muestras
-        valid_samples = []
-        for sample in audio_samples:
-            # Verificar duración mínima (0.5s)
-            duration = len(sample) / sample_rate
-            if duration < 0.5:
+        # MARK VIII: verificar con la MISMA escala física (PCM normalizado)
+        # que el onboarding. El umbral anterior (RMS 0.3) descartaba casi
+        # cualquier voz normal. Un quality score 0..1 NO es un nivel RMS.
+        if sample_rate <= 0:
+            raise ValueError("sample_rate inválido")
+        if not 0 < quality_threshold < 1:
+            raise ValueError("quality_threshold debe ser un nivel RMS PCM entre 0 y 1")
+        valid_samples: list[np.ndarray] = []
+        diagnostics: list[str] = []
+        for index, original in enumerate(audio_samples, 1):
+            sample = np.asarray(original, dtype=np.float32).reshape(-1)
+            if sample.size < sample_rate // 2:
+                diagnostics.append(f"{index}:duración_insuficiente")
                 continue
-            
-            # Verificar nivel de señal
-            rms = np.sqrt(np.mean(sample ** 2))
-            if rms < quality_threshold:
+            if not np.all(np.isfinite(sample)):
+                diagnostics.append(f"{index}:muestras_no_finitas")
                 continue
-            
+            peak = float(np.max(np.abs(sample)))
+            if peak > 1.05:
+                diagnostics.append(f"{index}:clipping_{peak:.3f}")
+                continue
+            rms = float(np.sqrt(np.mean(sample.astype(np.float64) ** 2)))
+            # Alineado con OnboardingManager._validate_audio_quality:
+            # RMS >= 0.0007 y pico >= 0.003. Una muestra demasiado
+            # débil puede ser silencio/ruido ambiente; no se inscribe.
+            if rms < quality_threshold or peak < 0.003:
+                diagnostics.append(f"{index}:rms_{rms:.4f}_pico_{peak:.4f}")
+                continue
             valid_samples.append(sample)
-        
+
         if not valid_samples:
-            raise ValueError("No valid audio samples after quality check")
+            raise ValueError(
+                "No valid audio samples after quality check "
+                f"(umbral RMS {quality_threshold:.4f}, pico 0.003; "
+                f"muestras: {', '.join(diagnostics)})"
+            )
         
         # Extraer embeddings de cada muestra
         embeddings = []
