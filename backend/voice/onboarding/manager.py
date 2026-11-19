@@ -374,8 +374,8 @@ class OnboardingManager:
         # contexto/permisos: conservar el perfil local usado por VoiceManager.
         voice_config = getattr(self._voice_manager, "config", None)
         user_id = (
-            self._state_manager.state.user_id
-            or getattr(voice_config, "user_id", None)
+            getattr(voice_config, "user_id", None)
+            or self._state_manager.state.user_id
             or "default"
         )
         self._state_manager.set_user_info(user_name, user_id)
