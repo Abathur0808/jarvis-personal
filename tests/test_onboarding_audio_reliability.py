@@ -211,3 +211,91 @@ def test_onboarding_restores_original_16k_mono_capture_when_supported(monkeypatc
     assert audio is not None and audio.size == 16000
     assert calls == [(16000, 16000, 1, 67)]
     assert manager.get_status()["capture_diagnostics"]["phase"] == "completed"
+
+
+def test_voice_engine_uses_one_channel_for_mono_microphone(monkeypatch):
+    import sounddevice
+    created = []
+
+    class FakeStream:
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+            self.active = False
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            self.active = False
+
+    monkeypatch.setattr(sounddevice, "query_devices",
+                        lambda dev, kind: {"max_input_channels": 1})
+    monkeypatch.setattr(sounddevice, "InputStream", FakeStream)
+
+    audio = AudioManager.__new__(AudioManager)
+    audio._stream = None
+    audio._callback = None
+    audio._lock = threading.Lock()
+    audio._stereo_converter = SimpleNamespace(reset=lambda: None)
+    audio.input_device = 67
+    audio.sample_rate = 16000
+    audio.block_size = 512
+    audio.capture_sample_rate = None
+    audio._capture_resampler = None
+    audio._input_device_samplerate = lambda _: 48000
+
+    audio.start_capture(lambda *args: None)
+    try:
+        assert len(created) == 1
+        assert created[0]["channels"] == 1
+        assert created[0]["samplerate"] == 48000
+        assert audio._stream.active is True
+    finally:
+        audio.stop_capture()
+
+
+def test_voice_engine_falls_back_once_if_stereo_stream_rejected(monkeypatch):
+    import sounddevice
+    created = []
+
+    class FakeStream:
+        def __init__(self, **kwargs):
+            created.append(kwargs["channels"])
+            if kwargs["channels"] == 2:
+                raise RuntimeError("invalid channel count")
+            self.active = False
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            self.active = False
+
+    monkeypatch.setattr(sounddevice, "query_devices",
+                        lambda dev, kind: {"max_input_channels": 2})
+    monkeypatch.setattr(sounddevice, "InputStream", FakeStream)
+
+    audio = AudioManager.__new__(AudioManager)
+    audio._stream = None
+    audio._callback = None
+    audio._lock = threading.Lock()
+    audio._stereo_converter = SimpleNamespace(reset=lambda: None)
+    audio.input_device = 67
+    audio.sample_rate = 16000
+    audio.block_size = 512
+    audio.capture_sample_rate = None
+    audio._capture_resampler = None
+    audio._input_device_samplerate = lambda _: 48000
+
+    audio.start_capture(lambda *args: None)
+    try:
+        assert created == [2, 1]
+        assert audio._stream.active is True
+    finally:
+        audio.stop_capture()
