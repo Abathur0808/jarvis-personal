@@ -311,7 +311,6 @@ class OnboardingManager:
         await self._speak(welcome_message)
         
         # Dar tiempo al usuario para leer y escuchar
-        await asyncio.sleep(4)
         self._state_manager.mark_step_completed(OnboardingStep.WELCOME)
     
     async def _run_identity_step(self) -> None:
@@ -705,7 +704,7 @@ class OnboardingManager:
             },
             "signal_to_noise_ratio": float(snr),
             "recommended_vad_threshold": 0.5 if snr > 5 else 0.7,
-            "aec_enabled": True,
+            "aec_enabled": getattr(self._voice_manager, "_fd_engine", None) is not None,
             "recommendations": recommendations,
         }
         
@@ -930,7 +929,11 @@ class OnboardingManager:
             wake_word = test_results["wake_word_setup"]
             if wake_word:
                 wake_word_detection_rate = wake_word.get("detection_rate", 0)
-                if wake_word_detection_rate > 0.75:
+                if wake_word.get("wake_engine_verified") is False:
+                    # STT entendió la frase, pero el detector wake-word real
+                    # NO fue validado: informar advertencia, jamás PASS.
+                    wake_word_status = "WARNING" if wake_word_detection_rate > 0 else "FAIL"
+                elif wake_word_detection_rate > 0.75:
                     wake_word_status = "PASS"
                 elif wake_word_detection_rate > 0.5:
                     wake_word_status = "WARNING"
