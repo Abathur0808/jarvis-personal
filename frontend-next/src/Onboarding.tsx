@@ -67,6 +67,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [audioConfig, setAudioConfig] = useState<VoiceConfig | null>(null);
   const [micChoice, setMicChoice] = useState("");
   const [micLoading, setMicLoading] = useState(false);
+  const [micTesting, setMicTesting] = useState(false);
   const [typedName, setTypedName] = useState("");
   const completed = useMemo(() => new Set(status?.completed_steps ?? []), [status?.completed_steps]);
   const failed = useMemo(() => new Set(status?.failed_steps ?? []), [status?.failed_steps]);
@@ -147,6 +148,21 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo cambiar el micrófono.");
     } finally { setMicLoading(false); }
+  };
+
+  const testSelectedMicrophone = async () => {
+    if (running || micLoading || micTesting) return;
+    setMicTesting(true); setError(""); setInfo("Hable con normalidad. La grabación de prueba se inicia ahora durante tres segundos.");
+    try {
+      const result = await request<{ok:boolean;rms:number;peak:number;heard:boolean;device_index:number|null}>("/voice/test/mic?duration_s=3", "POST");
+      if (!result.ok) throw new Error("No se pudo comprobar el dispositivo.");
+      if (!result.heard) {
+        setError("El micrófono respondió, pero no se detectó voz suficiente. RMS "+result.rms+", pico "+result.peak+". Compruebe el dispositivo elegido.");
+      } else {
+        setInfo("Micrófono comprobado. RMS "+result.rms+", pico "+result.peak+". No se cambió ninguna configuración.");
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : "Falló la prueba de micrófono."); }
+    finally { setMicTesting(false); }
   };
 
   const saveTypedIdentity = async () => {
@@ -346,7 +362,13 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                   <option value="auto">Selección automática actual</option>
                   {(audioDevices?.inputs ?? []).map(d => <option key={d.stable_id} value={d.stable_id}>{d.name} · {d.hostapi_name} · {Math.round(d.default_samplerate)} Hz</option>)}
                 </select>
-                <button type="button" onClick={applyMicrophone} disabled={micLoading||running||!micChoice||micChoice === (audioConfig?.input_device_id || (audioConfig?.input_device_mode==="auto" ? "auto" : "system"))}>Aplicar elección</button>
+                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_id || (audioConfig?.input_device_mode==="auto" ? "auto" : "system"))}>Aplicar elección</button>
+              </div>
+              <div className="onboard-device-test">
+                <button type="button" onClick={testSelectedMicrophone} disabled={micLoading||running||micTesting}>
+                  {micTesting ? "Capturando señal…" : "Probar micrófono actual (3 s)"}
+                </button>
+                <small>Prueba independiente: funciona aunque esta etapa figure completada anteriormente. Hable al pulsar. No guarda audio ni borra el progreso.</small>
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
