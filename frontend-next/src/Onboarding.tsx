@@ -13,7 +13,7 @@ type Status = {
   progress_percent?: number;
   user_name?: string | null;
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
-  capture_diagnostics?: {source?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
+  capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -189,7 +189,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const confirmReady = async () => {
     if (acknowledging || !status?.waiting_for_user) return;
     setAcknowledging(true);
-    setInfo("Diga su nombre AHORA, señor. JARVIS no reproducirá otra frase; grabación de 7 segundos.");
+    setInfo("Preparando el micrófono. Espere a que aparezca GRABANDO antes de decir su nombre.");
     try {
       await request("/onboarding/user_response", "POST");
     } catch (e) {
@@ -376,6 +376,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
+            {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
             {selected === "identity" && status?.capture_diagnostics?.error && <div className="onboard-alert error" role="status">
               <AlertTriangle size={17}/>
               <span>
