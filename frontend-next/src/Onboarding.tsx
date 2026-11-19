@@ -11,6 +11,8 @@ type Status = {
   progress_percent?: number;
   user_name?: string | null;
   is_completed?: boolean;
+  waiting_for_user?: boolean;
+  is_running?: boolean;
   error?: string;
 };
 type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
@@ -51,6 +53,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [selected, setSelected] = useState<StageId>("welcome");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
+  const [acknowledging, setAcknowledging] = useState(false);
   const completed = useMemo(() => new Set(status?.completed_steps ?? []), [status?.completed_steps]);
   const failed = useMemo(() => new Set(status?.failed_steps ?? []), [status?.failed_steps]);
   const nextStage = stages.find(stage => !completed.has(stage.id));
@@ -88,6 +91,27 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      request<Status>("/onboarding/status").then(value => setStatus(value)).catch(() => {});
+    }, 900);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  const confirmReady = async () => {
+    if (acknowledging || !status?.waiting_for_user) return;
+    setAcknowledging(true);
+    try {
+      await request("/onboarding/user_response", "POST");
+      setInfo("Confirmación enviada. Escuche la indicación de JARVIS y diga su nombre al comenzar la captura.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo confirmar.");
+    } finally {
+      setAcknowledging(false);
+    }
+  };
 
   const executeStep = async () => {
     if (!status?.available || running || status.is_completed) return;
@@ -196,6 +220,12 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
             {!!error && <div className="onboard-alert error"><AlertTriangle size={17}/> <span>{error}</span></div>}
             {!!info && !error && <div className="onboard-alert success"><ShieldCheck size={17}/><span>{info}</span></div>}
+            {running && status?.waiting_for_user && <div className="onboard-ready-panel">
+              <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
+              <button type="button" onClick={confirmReady} disabled={acknowledging}>
+                <Check size={16}/> Estoy listo para responder
+              </button>
+            </div>}
             {!loading && <div className="onboard-actions">
               {status?.is_completed
                 ? <button type="button" className="onboard-primary" onClick={onClose}>Entrar al núcleo <ArrowRight size={16}/></button>
