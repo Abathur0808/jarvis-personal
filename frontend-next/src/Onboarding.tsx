@@ -260,7 +260,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               <div className="onboard-reactor-ring r1"/>
               <div className="onboard-reactor-ring r2"/>
               <div className="onboard-reactor-ring r3"/>
-              <div className="onboard-reactor-canvas"><Orb state={running ? "thinking" : "standby"} amplitude={running ? 0.24 : 0.04}/></div>
+              <div className="onboard-reactor-canvas"><Orb state={running ? "thinking" : "standby"} amplitude={running ? 0.24 : 0.04} luminosity={1.72}/></div>
               <div className="onboard-reactor-node n1"/><div className="onboard-reactor-node n2"/>
             </div>
             <div className="onboard-hud-axis bottom"><span><i/> CORE SYNC {running ? "IN PROGRESS" : "READY"}</span><span>{Math.round(status?.progress_percent ?? 0)}% // CONFIGURATION</span></div>
