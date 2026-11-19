@@ -111,3 +111,45 @@ def test_react_has_identity_correction_and_visible_configuration_shortcut():
     assert "onOpenOnboarding" in core
     assert "onOpenOnboarding={()=>setOnboardingOpen(true)}" in app
     assert '"runtime_build": "mark-viii-identity-confirm-v1"' in api
+
+
+def test_profile_rename_changes_only_display_name():
+    from unittest.mock import MagicMock
+    from backend.users.profiles import ProfileStore, UserProfile
+
+    db = MagicMock()
+    store = ProfileStore(db)
+    original = UserProfile(
+        user_id="default",
+        display_name="como¿",
+        is_minor=False,
+        permissions="admin",
+        voice_prefs={"tts_provider": "fish"},
+    )
+    updated = UserProfile(
+        user_id="default",
+        display_name="Diego",
+        is_minor=False,
+        permissions="admin",
+        voice_prefs={"tts_provider": "fish"},
+    )
+    store.get = MagicMock(side_effect=[original, updated])
+    returned = store.update_display_name("default", "Diego")
+    assert returned == updated
+    db.execute.assert_called_once_with(
+        "UPDATE profiles SET display_name=? WHERE user_id=?",
+        ("Diego", "default"),
+    )
+    assert returned.permissions == original.permissions
+    assert returned.voice_prefs == original.voice_prefs
+
+
+def test_profile_rename_does_not_create_missing_user():
+    from unittest.mock import MagicMock
+    from backend.users.profiles import ProfileStore
+
+    db = MagicMock()
+    store = ProfileStore(db)
+    store.get = MagicMock(return_value=None)
+    assert store.update_display_name("unknown", "Diego") is None
+    db.execute.assert_not_called()
