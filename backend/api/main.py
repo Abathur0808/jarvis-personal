@@ -1618,7 +1618,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="Nombre inválido (2-80 caracteres)")
             current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
             manager._state_manager.set_user_info(
-                name, manager.state.user_id or current_user or "default"
+                name, current_user or manager.state.user_id or "default"
             )
             manager._state_manager.set_test_result(
                 "identity_input", {"method": "typed", "voice_verified": False}
