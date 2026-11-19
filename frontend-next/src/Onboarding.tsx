@@ -18,8 +18,6 @@ type Status = {
   current_step_progress?: number;
   instruction?: string;
   last_error?: string;
-  waiting_for_user?: boolean;
-  is_running?: boolean;
 };
 type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
 type Props = { onClose: () => void; onComplete: () => void };
@@ -118,24 +116,6 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       setError(e instanceof Error ? e.message : "No se pudo confirmar.");
     } finally {
       setAcknowledging(false);
-    }
-  };
-
-  // Solo se consulta el estado: el sondeo JAMÁS ejecuta acciones de audio.
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => {
-      request<Status>("/onboarding/status").then(setStatus).catch(() => {});
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [running]);
-
-  const confirmVoiceResponse = async () => {
-    try {
-      await request("/onboarding/user_response", "POST");
-      setInfo("Respuesta recibida. JARVIS continúa con la etapa actual.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudo registrar su respuesta.");
     }
   };
 
@@ -265,13 +245,13 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             {running && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
               <span><Radio size={13}/> INSTRUCCIÓN EN CURSO</span>
               <p>{status.instruction}</p>
-              {status.waiting_for_user && <button type="button" onClick={confirmVoiceResponse}>Ya he respondido <Check size={14}/></button>}
+              {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Estoy listo para responder <Check size={14}/></button>}
             </div>}
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
             {!!error && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{error}</span></div>}
             {!error && status?.last_error && running && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
             {!!info && !error && <div className="onboard-alert success"><ShieldCheck size={17}/><span>{info}</span></div>}
-            {running && status?.waiting_for_user && <div className="onboard-ready-panel">
+            {running && status?.waiting_for_user && !status.instruction && <div className="onboard-ready-panel">
               <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
               <button type="button" onClick={confirmReady} disabled={acknowledging}>
                 <Check size={16}/> Estoy listo para responder
