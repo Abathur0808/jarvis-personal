@@ -1637,9 +1637,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if name.casefold() in ("como", "cómo", "que", "qué", "hola", "jarvis"):
                 raise HTTPException(status_code=422, detail="Confirme un nombre, no una frase de reconocimiento")
             current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
-            manager._state_manager.set_user_info(
-                name, current_user or manager.state.user_id or "default"
-            )
+            user_id = current_user or manager.state.user_id or "default"
+            # La identidad confirmada también debe verse en conversaciones.
+            # Actualizar SOLO el display_name de un perfil existente.
+            # No cambiar permisos, voice_prefs, user_id ni recuerdos.
+            profile = app.state.profiles.get(user_id)
+            profile_updated = False
+            if profile is not None:
+                app.state.profiles.update_display_name(user_id, name)
+                profile_updated = True
+            manager._state_manager.set_user_info(name, user_id)
             manager._state_manager.set_test_result(
                 "identity_input", {"method": "typed_confirmed", "voice_verified": False}
             )
@@ -1648,7 +1655,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 **previous, "confirmed": True, "confirmed_name": name,
             })
             manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
-            return {"success": True, "status": manager.get_status()}
+            return {
+                "success": True,
+                "status": manager.get_status(),
+                "profile_updated": profile_updated,
+            }
 
         @app.post("/onboarding/skip/{step_name}")
         async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
