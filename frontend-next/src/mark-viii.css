@@ -130,3 +130,12 @@
  .m8-orbit,.m8-outer-dial,.m8-ring-two,.m8-ripple{animation:none!important}
  .m8-control{transition:none}
 }
+
+/* Pantalla principal a tamaño completo. No toca chat/memoria/agente/ajustes. */
+.universe.m8-mode .topbar,.universe.m8-mode .bottomline{display:none}
+.universe.m8-mode .workspace{inset:0 0 0 76px}
+.universe.m8-mode .rail{top:0;bottom:0;border-right:1px solid #1f69b25c;background:linear-gradient(90deg,#020711ee,#041125da);padding-top:28px;box-shadow:7px 0 36px #0009}
+.universe.m8-mode .rail-button{border-radius:4px;color:#5d91be}
+.universe.m8-mode .rail-button.selected,.universe.m8-mode .rail-button:hover{background:linear-gradient(90deg,#082448,#061831);border-color:#248de97f;color:#8ed7ff;box-shadow:inset 2px 0 #1fbfff,0 0 20px #0d65ce20}
+.universe.m8-mode .rail-bottom{color:#4188cb}
+@media(max-width:760px){.universe.m8-mode .workspace{inset:0 0 0 56px}.universe.m8-mode .rail{width:56px;top:0}}
