@@ -1270,6 +1270,15 @@ class OnboardingManager:
                     error="unknown_step",
                 )
             
+            failed = step in self._state_manager.state.failed_steps
+            completed = step in self._state_manager.state.completed_steps
+            if failed or not completed:
+                return OnboardingResult(
+                    success=False,
+                    message=f"Etapa {step.value} no completada",
+                    error=self._last_setup_error or "La etapa no terminó correctamente.",
+                    data={"state": self._state_manager.state.to_dict()},
+                )
             return OnboardingResult(
                 success=True,
                 message=f"Step {step.value} completed",
