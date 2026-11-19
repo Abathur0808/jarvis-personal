@@ -178,6 +178,7 @@ class OnboardingManager:
             "requested_seconds": float(duration),
             "sample_rate": int(sample_rate),
             "require_voice": bool(require_voice),
+            "phase": "preparing",
         }
         if manager is None:
             self._last_capture_info["error"] = "audio_manager_unavailable"
@@ -189,6 +190,9 @@ class OnboardingManager:
             self._last_capture_info["device_index"] = getattr(manager, "input_device", None)
             self._last_capture_info["source"] = "active_stream" if active else "native_capture"
             if active:
+                # Captura compartida: no competir con VoiceManager por
+                # la misma interfaz WASAPI/PortAudio.
+                self._last_capture_info["phase"] = "recording"
                 audio = await asyncio.to_thread(
                     manager.record_from_active_capture, duration
                 )
@@ -202,19 +206,35 @@ class OnboardingManager:
                 if native_sr < 8000:
                     raise RuntimeError("Frecuencia nativa de micrófono inválida")
 
-                def capture() -> np.ndarray:
-                    recording = sd.rec(
-                        max(1, int(native_sr * duration)),
-                        samplerate=native_sr,
-                        channels=1,
-                        dtype="float32",
-                        device=device,
-                    )
-                    sd.wait()
-                    return np.asarray(recording, dtype=np.float32).reshape(-1)
+                def capture() -> tuple[np.ndarray, int]:
+                    # Restaurar primero la ruta mono/16k que el onboarding
+                    # utilizaba cuando SÍ capturaba. Dispositivos que solo
+                    # soportan 48k pasan a su frecuencia nativa una vez.
+                    rates = [sample_rate]
+                    if native_sr != sample_rate:
+                        rates.append(native_sr)
+                    errors: list[str] = []
+                    for rate in rates:
+                        try:
+                            recording = sd.rec(
+                                max(1, int(rate * duration)),
+                                samplerate=rate,
+                                channels=1,
+                                dtype="float32",
+                                device=device,
+                            )
+                            sd.wait()
+                            return np.asarray(recording, dtype=np.float32).reshape(-1), rate
+                        except Exception as exc:
+                            errors.append(f"{rate} Hz: {type(exc).__name__} {str(exc)[:140]}")
+                            try:
+                                sd.stop()
+                            except Exception:
+                                pass
+                    raise RuntimeError("No se pudo grabar en mono: " + "; ".join(errors))
 
-                audio = await asyncio.to_thread(capture)
-                input_rate = native_sr
+                self._last_capture_info["phase"] = "recording"
+                audio, input_rate = await asyncio.to_thread(capture)
 
             if input_rate != sample_rate:
                 audio = manager._resample(audio, input_rate, sample_rate)
@@ -237,6 +257,7 @@ class OnboardingManager:
                     if finite else "El micrófono no entregó muestras válidas"
                 )
                 self._last_capture_info["error"] = "invalid_signal"
+                self._last_capture_info["phase"] = "invalid"
                 self._show_error(
                     f"{reason} del dispositivo {getattr(manager, 'input_device', 'predeterminado')}: "
                     f"RMS {rms:.5f}, pico {peak:.5f}, muestras {audio.size}, "
@@ -245,9 +266,11 @@ class OnboardingManager:
                 )
                 return None
             self._last_capture_info["valid"] = True
+            self._last_capture_info["phase"] = "completed"
             return audio
         except Exception as exc:
             self._last_capture_info["error"] = type(exc).__name__
+            self._last_capture_info["phase"] = "error"
             self._last_capture_info["detail"] = str(exc)[:240]
             self._show_error(
                 f"No se pudo capturar desde el micrófono seleccionado: {exc}"
