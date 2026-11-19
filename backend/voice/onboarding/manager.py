@@ -1271,14 +1271,8 @@ class OnboardingManager:
         # Hacer que JARVIS hable el mensaje final
         await self._speak(speak_message)
         
-        # Limpiar el historial de conversación del onboarding para evitar
-        # que el contexto del onboarding contamine las conversaciones normales
-        try:
-            if hasattr(self, '_conversation_manager') and self._conversation_manager:
-                user_id = self._state_manager.state.user_id or "default"
-                self._conversation_manager.clear_conversation_history(user_id)
-        except Exception as exc:  # noqa: BLE001
-            print(f"Warning: Failed to clear conversation history: {exc}")
+        # Conservamos las conversaciones normales después de configurar voz:
+        # no deben eliminarse en la finalización del onboarding.
         
         # TODO: Implementar notificación de finalización
         await asyncio.sleep(3)
