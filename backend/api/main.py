@@ -1605,24 +1605,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=503, detail="onboarding_not_available")
             if manager._is_running:
                 raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
-            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+            already_completed = OnboardingStep.IDENTITY in manager.state.completed_steps
+            if manager.state.status not in (OnboardingStatus.IN_PROGRESS, OnboardingStatus.COMPLETED):
                 raise HTTPException(status_code=409, detail="onboarding_not_started")
             expected = next(
                 (step for step in OnboardingStep if step not in manager.state.completed_steps),
                 None,
             )
-            if expected != OnboardingStep.IDENTITY:
+            # Un perfil de identidad importado de un onboarding viejo puede
+            # corregirse incluso si esa etapa está completada.
+            if not already_completed and expected != OnboardingStep.IDENTITY:
                 raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
             name = str(payload.get("name", "")).strip()
-            if not 2 <= len(name) <= 80 or any(ord(c) < 32 for c in name):
-                raise HTTPException(status_code=422, detail="Nombre inválido (2-80 caracteres)")
+            import re
+            if (not 2 <= len(name) <= 80 or
+                not re.fullmatch(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?:[ -][A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+){0,3}", name)):
+                raise HTTPException(status_code=422, detail="Escriba un nombre válido (solo letras y espacios)")
+            if name.casefold() in ("como", "cómo", "que", "qué", "hola", "jarvis"):
+                raise HTTPException(status_code=422, detail="Confirme un nombre, no una frase de reconocimiento")
             current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
             manager._state_manager.set_user_info(
                 name, current_user or manager.state.user_id or "default"
             )
             manager._state_manager.set_test_result(
-                "identity_input", {"method": "typed", "voice_verified": False}
+                "identity_input", {"method": "typed_confirmed", "voice_verified": False}
             )
+            previous = manager.state.test_results.get("identity_capture", {})
+            manager._state_manager.set_test_result("identity_capture", {
+                **previous, "confirmed": True, "confirmed_name": name,
+            })
             manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
             return {"success": True, "status": manager.get_status()}
 
