@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -82,11 +83,56 @@ class BackendManager:
             time.sleep(0.5)
         return False
 
+    @staticmethod
+    def local_ui_build() -> str | None:
+        index = PROJECT_ROOT / "frontend-next" / "dist" / "index.html"
+        return hashlib.sha256(index.read_bytes()).hexdigest()[:16] if index.is_file() else None
+
+    def verify_running_revision(self) -> bool:
+        """No conectar una ventana nueva a un backend viejo o ajeno.
+
+        Un /health 200 NO garantiza que esté sirviendo nuestro React:
+        el proceso pudo arrancar antes de actualizar Git, o desde otro
+        proyecto que utiliza el mismo puerto. No se elimina ese proceso.
+        """
+        expected = self.local_ui_build()
+        if expected is None:
+            print("JARVIS: falta frontend-next/dist/index.html; ejecute npm run build.")
+            return False
+        try:
+            req = urllib.request.Request(
+                f"{self.base_url}/health",
+                headers={"Cache-Control": "no-cache"},
+            )
+            with urllib.request.urlopen(req, timeout=3) as res:
+                health = json.loads(res.read().decode("utf-8"))
+            if health.get("runtime_build") != "mark-viii-identity-confirm-v1":
+                print("JARVIS: otro backend o una versión antigua ocupa el puerto 47821.")
+                print("Cierre JARVIS por completo y compruebe el PID del servidor.")
+                return False
+            if health.get("ui_build") != expected:
+                print("JARVIS: el backend carga un frontend distinto al dist compilado.")
+                print(f"  Local: {expected} | Servidor: {health.get('ui_build')}")
+                return False
+            root_req = urllib.request.Request(
+                f"{self.base_url}/?jarvis_ui_check={expected}",
+                headers={"Cache-Control": "no-cache, no-store"},
+            )
+            with urllib.request.urlopen(root_req, timeout=3) as res:
+                served = res.read()
+            if hashlib.sha256(served).hexdigest()[:16] != expected:
+                print("JARVIS: la página servida en / no coincide con React MARK VIII.")
+                return False
+            return True
+        except Exception as exc:
+            print(f"JARVIS: error comprobando el frontend activo: {exc}")
+            return False
+
     def start(self) -> bool:
-        """Inicia el backend si no está corriendo. Devuelve True si está listo."""
+        """Inicia o verifica un backend de ESTA versión del proyecto."""
         if self.is_running():
             self.started_by_us = False
-            return True
+            return self.verify_running_revision()
         python = sys.executable
         cmd = [
             python, "-m", "uvicorn", "backend.api.main:app",
@@ -103,7 +149,13 @@ class BackendManager:
             creationflags=creationflags,
         )
         self.started_by_us = True
-        return self.wait_ready(timeout=45.0)
+        if not self.wait_ready(timeout=45.0):
+            self.stop()
+            return False
+        if not self.verify_running_revision():
+            self.stop()
+            return False
+        return True
 
     def stop(self) -> None:
         """Detiene el backend SOLO si esta app lo inició."""
