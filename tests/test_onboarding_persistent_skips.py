@@ -80,3 +80,30 @@ def test_manager_exposes_instructions_without_starting_audio(tmp_path):
     assert manager.get_status()["instruction"] == "Bienvenido, señor."
     assert manager.get_status()["is_running"] is False
     assert OnboardingStep.WELCOME in states.state.completed_steps
+
+
+def test_recover_failed_onboarding_preserves_progress_and_devices(tmp_path):
+    state_file = tmp_path / "onboarding.json"
+    states = OnboardingStateManager(state_file)
+    states.start_onboarding()
+    states.mark_step_completed(OnboardingStep.WELCOME)
+    states.mark_step_completed(OnboardingStep.IDENTITY)
+    states.skip_step(OnboardingStep.BIOMETRIC_TRAINING)
+    states.mark_step_failed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
+    states.set_user_info("Alberto", "default")
+    states.set_devices("selected_mic", "selected_speaker")
+    states.fail_onboarding()
+
+    original = states.state.to_dict()
+    assert states.recover_failed_onboarding() is True
+    reopened = OnboardingStateManager(state_file)
+    current = reopened.state.to_dict()
+
+    assert current["status"] == "in_progress"
+    for key in ("completed_steps", "failed_steps", "skipped_steps"):
+        assert set(current[key]) == set(original[key])
+    assert current["selected_input_device"] == "selected_mic"
+    assert current["selected_output_device"] == "selected_speaker"
+    assert current["user_name"] == "Alberto"
+    assert current["progress_percent"] == original["progress_percent"]
+    assert reopened.recover_failed_onboarding() is False
