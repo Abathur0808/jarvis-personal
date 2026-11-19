@@ -93,6 +93,9 @@ class AudioManager:
         # opening a conflicting PortAudio/WASAPI stream or changing devices.
         self._sample_tap: queue.Queue[np.ndarray] | None = None
         self._sample_tap_lock = threading.Lock()
+        # El callback PortAudio no debe ocultar sus fallos a las
+        # comprobaciones físicas; se guarda solo el error, jamás PCM.
+        self._last_capture_callback_error: str | None = None
         # E6-M1 barge-in: referencia de reproducción para AEC.
         # Búfer circular con el audio EXACTO que sale por el altavoz,
         # escrito desde el callback de salida (alineación real, no
@@ -326,7 +329,7 @@ class AudioManager:
         # callback ≈ fin de la captura del bloque) y el status para que el
         # consumidor decida.
         cb = self._callback
-        if cb is not None:
+        if cb is not None or self._sample_tap is not None:
             try:
                 # MARK 7.10.4.2: convertir estéreo a mono con detección de fase.
                 # indata shape: (frames, channels). Canales=2 capturado.
@@ -354,13 +357,17 @@ class AudioManager:
                     # Entregar cada bloque al consumidor.
                     for block in blocks:
                         self._send_capture_tap(block)
-                        cb(block, time.monotonic(), status)
+                        if cb is not None:
+                            cb(block, time.monotonic(), status)
                 else:
                     # Sin remuestreo: entregar bloque directo.
                     self._send_capture_tap(block_native)
-                    cb(block_native, time.monotonic(), status)
-            except Exception:  # noqa: BLE001 - un callback no mata el stream
-                pass
+                    if cb is not None:
+                        cb(block_native, time.monotonic(), status)
+            except Exception as exc:  # noqa: BLE001 - callback no mata el stream
+                self._last_capture_callback_error = (
+                    f"{type(exc).__name__}: {str(exc)[:200]}"
+                )
 
     def _send_capture_tap(self, block: np.ndarray) -> None:
         """Entrega bloques a una prueba explícita sin bloquear PortAudio."""
@@ -385,6 +392,7 @@ class AudioManager:
             raise AudioError("otra prueba de micrófono está en curso")
         tap: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
         try:
+            self._last_capture_callback_error = None
             self._sample_tap = tap
             required = max(1, int(duration * self.sample_rate))
             chunks: list[np.ndarray] = []
@@ -393,7 +401,17 @@ class AudioManager:
             while total < required:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise AudioError("no se recibieron suficientes muestras del micrófono")
+                    detail = self._last_capture_callback_error
+                    if detail:
+                        raise AudioError(
+                            "No llegaron muestras desde el stream activo. "
+                            f"El callback de captura falló: {detail}"
+                        )
+                    raise AudioError(
+                        "No llegaron suficientes muestras del micrófono "
+                        "aunque el stream figura activo. Revise la entrada "
+                        "seleccionada y cualquier aplicación que use el dispositivo."
+                    )
                 try:
                     chunk = tap.get(timeout=min(remaining, 0.5))
                 except queue.Empty:
