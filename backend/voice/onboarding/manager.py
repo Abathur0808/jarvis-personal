@@ -72,6 +72,8 @@ class OnboardingManager:
         self._waiting_for_user = False
         self._last_instruction: str = ""
         self._last_setup_error: str = ""
+        # Diagnóstico no sensible de captura (sin guardar PCM).
+        self._last_capture_info: dict[str, Any] = {}
     
     async def _speak(self, text: str) -> None:
         """Hace que JARVIS hable usando el VoiceManager."""
@@ -172,12 +174,21 @@ class OnboardingManager:
         remuestreando después. Nunca cambia dispositivos ni AEC.
         """
         manager = self._audio_manager
+        self._last_capture_info = {
+            "requested_seconds": float(duration),
+            "sample_rate": int(sample_rate),
+            "require_voice": bool(require_voice),
+        }
         if manager is None:
+            self._last_capture_info["error"] = "audio_manager_unavailable"
             self._show_error("El motor de audio no está disponible.")
             return None
         try:
             stream = getattr(manager, "_stream", None)
-            if stream is not None and bool(getattr(stream, "active", False)):
+            active = stream is not None and bool(getattr(stream, "active", False))
+            self._last_capture_info["device_index"] = getattr(manager, "input_device", None)
+            self._last_capture_info["source"] = "active_stream" if active else "native_capture"
+            if active:
                 audio = await asyncio.to_thread(
                     manager.record_from_active_capture, duration
                 )
@@ -208,20 +219,38 @@ class OnboardingManager:
             if input_rate != sample_rate:
                 audio = manager._resample(audio, input_rate, sample_rate)
             audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+            finite = bool(audio.size and np.all(np.isfinite(audio)))
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if finite else 0.0
+            peak = float(np.max(np.abs(audio))) if finite else 0.0
+            self._last_capture_info.update({
+                "source_sample_rate": int(input_rate),
+                "samples": int(audio.size),
+                "rms": round(rms, 6),
+                "peak": round(peak, 6),
+                "valid": False,
+            })
             if not self._validate_audio_quality(
                 audio, sample_rate, require_voice=require_voice
             ):
-                rms = float(np.sqrt(np.mean(audio.astype(np.float64)**2))) if audio.size else 0.0
+                reason = (
+                    "Se recibió audio sin voz suficiente"
+                    if finite else "El micrófono no entregó muestras válidas"
+                )
+                self._last_capture_info["error"] = "invalid_signal"
                 self._show_error(
-                    f"Captura recibida, pero sin voz suficiente (RMS {rms:.4f}). "
-                    "Compruebe el micrófono activo y hable durante la grabación."
-                    if require_voice else "No se recibieron muestras de micrófono válidas."
+                    f"{reason} del dispositivo {getattr(manager, 'input_device', 'predeterminado')}: "
+                    f"RMS {rms:.5f}, pico {peak:.5f}, muestras {audio.size}, "
+                    f"fuente {self._last_capture_info['source']}. "
+                    "Hable mientras la pantalla muestre GRABANDO."
                 )
                 return None
+            self._last_capture_info["valid"] = True
             return audio
         except Exception as exc:
+            self._last_capture_info["error"] = type(exc).__name__
+            self._last_capture_info["detail"] = str(exc)[:240]
             self._show_error(
-                f"Fallo al capturar audio del micrófono seleccionado: {exc}"
+                f"No se pudo capturar desde el micrófono seleccionado: {exc}"
             )
             return None
 
@@ -341,15 +370,21 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        # Capturar audio del usuario diciendo su nombre
-        self._show_instruction("Perfecto, ahora di tu nombre...")
-        await self._speak("Perfecto, ahora di tu nombre.")
-        
-        # Capturar audio real
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        
+        # Tras pulsar «Estoy listo», grabar SIN otra frase TTS.
+        # Antes, JARVIS decía «Perfecto, ahora di tu nombre», y el
+        # usuario hablaba durante el TTS, antes de que se abriera la
+        # grabación. Mostrar GRABANDO sin bloquear con reproducción.
+        self._show_instruction(
+            "GRABANDO · Diga su nombre ahora, señor. "
+            "Dispone de 7 segundos; no hay ninguna voz de JARVIS sonando."
+        )
+        audio = await self._capture_audio_sample(duration=7.0, sample_rate=16000)
+
         if audio is None:
-            self._show_error("No pude capturar tu voz. Por favor, inténtalo de nuevo.")
+            # No sobrescribir el error real (RMS, dispositivo o PortAudio)
+            # con el antiguo mensaje genérico «No pude capturar tu voz».
+            if not self._last_setup_error:
+                self._show_error("La captura no entregó una muestra válida.")
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
@@ -1321,6 +1356,7 @@ class OnboardingManager:
             "skipped_steps": [s.value for s in state.skipped_steps],
             "user_name": state.user_name,
             "identity_capture": state.test_results.get("identity_capture"),
+            "capture_diagnostics": dict(self._last_capture_info),
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
