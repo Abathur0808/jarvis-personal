@@ -79,6 +79,20 @@ class ProfileStore:
             return profile
         return self.create(user_id, display_name or user_id)
 
+    def update_display_name(self, user_id: str, display_name: str) -> UserProfile | None:
+        """Actualiza solo el nombre visible de un perfil que ya existe.
+
+        Los permisos, estado de menor, identidad, preferencias y recuerdos
+        deben mantenerse exactamente como estaban.
+        """
+        if self.get(user_id) is None:
+            return None
+        self._db.execute(
+            "UPDATE profiles SET display_name=? WHERE user_id=?",
+            (display_name, user_id),
+        )
+        return self.get(user_id)
+
     def list(self) -> list[UserProfile]:
         rows = self._db.query("SELECT * FROM profiles ORDER BY user_id")
         return [
