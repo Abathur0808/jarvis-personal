@@ -1,0 +1,157 @@
+"""Regresiones del onboarding: audio nativo, silencio y orden seguro.
+
+No abre micrófonos reales, no habla ni altera el perfil de Windows/Fish.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import numpy as np
+
+from backend.voice.audio import AudioManager
+from backend.voice.onboarding.manager import OnboardingManager
+from backend.voice.onboarding.state import OnboardingStateManager, OnboardingStep
+
+
+def test_first_real_step_is_microphone_before_identity():
+    sequence = list(OnboardingStep)
+    assert sequence[:4] == [
+        OnboardingStep.WELCOME,
+        OnboardingStep.MICROPHONE_SETUP,
+        OnboardingStep.IDENTITY,
+        OnboardingStep.BIOMETRIC_TRAINING,
+    ]
+
+
+def test_silence_is_valid_for_ambient_measurement(tmp_path):
+    manager = OnboardingManager(state_manager=OnboardingStateManager(tmp_path / "state.json"))
+    quiet = np.zeros(16000 * 3, dtype=np.float32)
+    assert manager._validate_audio_quality(quiet, 16000, require_voice=False)
+    assert not manager._validate_audio_quality(quiet, 16000, require_voice=True)
+    human = np.ones(16000, dtype=np.float32) * 0.003
+    assert manager._validate_audio_quality(human, 16000, require_voice=True)
+
+
+def test_existing_audio_stream_can_feed_onboarding_without_second_stream():
+    audio = AudioManager.__new__(AudioManager)
+    audio.sample_rate = 16000
+    audio._stream = SimpleNamespace(active=True)
+    audio._sample_tap = None
+    audio._sample_tap_lock = threading.Lock()
+
+    def existing_audio_callback():
+        while audio._sample_tap is None:
+            time.sleep(.003)
+        for _ in range(6):
+            audio._send_capture_tap(np.full(512, .003, dtype=np.float32))
+            time.sleep(.003)
+
+    worker = threading.Thread(target=existing_audio_callback, daemon=True)
+    worker.start()
+    captured = audio.record_from_active_capture(.12)
+    worker.join(timeout=2)
+    assert captured.size == int(.12 * 16000)
+    assert np.allclose(captured, .003)
+    assert audio._sample_tap is None
+
+
+def test_capture_reuses_active_stream_and_accepts_quiet_voice(tmp_path):
+    class Audio:
+        sample_rate = 16000
+        _stream = SimpleNamespace(active=True)
+        input_device = 17
+
+        def record_from_active_capture(self, duration):
+            return np.full(int(duration * 16000), .003, dtype=np.float32)
+
+    manager = OnboardingManager(audio_manager=Audio(), state_manager=OnboardingStateManager(tmp_path / "state.json"))
+    result = asyncio.run(manager._capture_audio_sample(duration=1.0))
+    assert result is not None and result.size == 16000
+
+
+def test_capture_native_samplerate_resamples_instead_of_forcing_16k(monkeypatch, tmp_path):
+    import sounddevice
+
+    seen = {}
+
+    def record(n, *, samplerate, channels, dtype, device):
+        seen.update(n=n, sr=samplerate, channels=channels, device=device)
+        return np.full((n, 1), .003, dtype=np.float32)
+
+    monkeypatch.setattr(sounddevice, "rec", record)
+    monkeypatch.setattr(sounddevice, "wait", lambda: None)
+
+    class Audio:
+        _stream = None
+        input_device = 67
+        _input_device_samplerate = staticmethod(lambda d: 48000)
+        _resample = staticmethod(AudioManager._resample)
+
+    manager = OnboardingManager(audio_manager=Audio(), state_manager=OnboardingStateManager(tmp_path / "state.json"))
+    result = asyncio.run(manager._capture_audio_sample(duration=1, sample_rate=16000))
+    assert result is not None
+    assert result.size == 16000
+    assert seen == {"n": 48000, "sr": 48000, "channels": 1, "device": 67}
+
+
+def test_microphone_setup_does_not_select_first_device(tmp_path):
+    selected = SimpleNamespace(
+        index=67, name="AVerMedia AM310",
+        max_input_channels=1, default_samplerate=48000,
+        stable_id="Windows WASAPI|AVerMedia AM310",
+    )
+    first = SimpleNamespace(
+        index=0, name="HDMI display",
+        max_input_channels=1, default_samplerate=44100,
+        stable_id="MME|HDMI display",
+    )
+
+    class Audio:
+        input_device = 67
+        output_device = 13
+        list_devices = staticmethod(lambda: [first, selected])
+
+        def set_devices(self, **kwargs):
+            raise AssertionError("onboarding must never select a device implicitly")
+
+    states = OnboardingStateManager(tmp_path / "state.json")
+    manager = OnboardingManager(audio_manager=Audio(), state_manager=states)
+    manager._speak = AsyncMock()
+    manager._capture_audio_sample = AsyncMock(return_value=np.full(16000 * 3, .003, dtype=np.float32))
+    asyncio.run(manager._run_microphone_setup_step())
+    assert OnboardingStep.MICROPHONE_SETUP in states.state.completed_steps
+    assert states.state.selected_input_device == selected.stable_id
+    assert states.state.test_results["microphone_test"]["device_index"] == 67
+
+
+def test_wake_word_is_transcribed_not_inferred_from_rms(tmp_path):
+    states = OnboardingStateManager(tmp_path / "state.json")
+    manager = OnboardingManager(
+        state_manager=states, audio_manager=object(), stt_engine=object(),
+        voice_manager=SimpleNamespace(config=SimpleNamespace(wake_mode="whisper")),
+    )
+    manager._speak = AsyncMock()
+    manager._capture_audio_sample = AsyncMock(return_value=np.full(16000, .6, dtype=np.float32))
+    manager._transcribe_audio = AsyncMock(side_effect=["Hola", "Mucho ruido"])
+    asyncio.run(manager._run_wake_word_setup_step())
+    assert OnboardingStep.WAKE_WORD_SETUP in states.state.failed_steps
+    result = states.state.test_results["wake_word_setup"]
+    assert result["successful_detections"] == 0
+    assert result["wake_engine_verified"] is False
+
+    manager._transcribe_audio = AsyncMock(side_effect=["Jarvis", "hola"])
+    asyncio.run(manager._run_wake_word_setup_step())
+    assert OnboardingStep.WAKE_WORD_SETUP in states.state.completed_steps
+    assert not states.state.test_results["wake_word_setup"]["wake_engine_verified"]
+
+
+def test_resistance_without_biometrics_is_skipped_honestly(tmp_path):
+    states = OnboardingStateManager(tmp_path / "state.json")
+    manager = OnboardingManager(state_manager=states)
+    asyncio.run(manager._run_resistance_tests_step())
+    assert OnboardingStep.RESISTANCE_TESTS in states.state.skipped_steps
+    assert OnboardingStep.RESISTANCE_TESTS in states.state.completed_steps
