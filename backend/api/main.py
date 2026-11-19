@@ -1428,7 +1428,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Onboarding de voz ----------
     try:
         from backend.voice.onboarding.manager import OnboardingManager
-        from backend.voice.onboarding.state import OnboardingStep
+        from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
         from backend.voice.speaker.verification import SpeakerVerifier
         from backend.voice.speaker.profiles import SpeakerProfileManager
         from backend.voice.vad.silero import SileroVAD
@@ -1513,6 +1513,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "data": result.data,
             }
         
+        @app.post("/onboarding/begin")
+        async def onboarding_begin() -> dict[str, Any]:
+            """Inicia el recorrido guiado sin ejecutar audio ni pruebas."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            state_manager = manager._state_manager
+            status = manager.state.status
+            if status == OnboardingStatus.COMPLETED:
+                return {"success": False, "error": "already_completed"}
+            if status == OnboardingStatus.FAILED:
+                return {"success": False, "error": "reset_required"}
+            if status == OnboardingStatus.PAUSED:
+                state_manager.resume_onboarding()
+            else:
+                state_manager.start_onboarding()
+            return {"success": True, "status": manager.state.status.value}
+
+        @app.post("/onboarding/finish")
+        async def onboarding_finish() -> dict[str, Any]:
+            """Finaliza solo cuando todas las etapas quedaron completadas."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager.state.status == OnboardingStatus.COMPLETED:
+                return {"success": True, "status": "completed"}
+            missing = [
+                step.value for step in OnboardingStep
+                if step not in manager.state.completed_steps
+            ]
+            if missing or manager.state.failed_steps:
+                return {
+                    "success": False,
+                    "error": "incomplete_steps",
+                    "missing": missing,
+                    "failed": [s.value for s in manager.state.failed_steps],
+                }
+            manager._state_manager.complete_onboarding()
+            return {"success": True, "status": "completed"}
+
         @app.post("/onboarding/step/{step_name}")
         async def onboarding_run_step(step_name: str) -> dict[str, Any]:
             """Ejecuta un solo paso del onboarding."""
@@ -1526,10 +1568,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=f"Invalid step: {step_name}")
             
             result = await app.state.onboarding_manager.run_single_step(step)
+            # El manager puede registrar un paso fallido sin lanzar una
+            # excepción. No reportarlo como exitoso a la interfaz.
+            failed = step in app.state.onboarding_manager.state.failed_steps
             return {
-                "success": result.success,
+                "success": result.success and not failed,
                 "message": result.message,
-                "error": result.error,
+                "error": result.error or ("step_failed" if failed else None),
                 "data": result.data,
             }
         
