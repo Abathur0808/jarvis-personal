@@ -155,3 +155,29 @@ def test_resistance_without_biometrics_is_skipped_honestly(tmp_path):
     asyncio.run(manager._run_resistance_tests_step())
     assert OnboardingStep.RESISTANCE_TESTS in states.state.skipped_steps
     assert OnboardingStep.RESISTANCE_TESTS in states.state.completed_steps
+
+
+def test_failed_step_returns_real_diagnostic_instead_of_success(tmp_path):
+    states = OnboardingStateManager(tmp_path / "state.json")
+    manager = OnboardingManager(state_manager=states)
+
+    async def failing_microphone():
+        states.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
+        manager._show_error("No se puede abrir micrófono WASAPI 67")
+
+    manager._run_microphone_setup_step = failing_microphone
+    result = asyncio.run(manager.run_single_step(OnboardingStep.MICROPHONE_SETUP))
+    assert result.success is False
+    assert "WASAPI 67" in result.error
+
+
+def test_device_selection_in_react_is_explicit():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    onboarding = (root / "frontend-next/src/Onboarding.tsx").read_text(encoding="utf-8")
+    assert onboarding.index('{ id: "microphone_setup"') < onboarding.index('{ id: "identity"')
+    assert '"/voice/devices"' in onboarding
+    assert '"/voice/config", "POST", {input_device:micChoice}' in onboarding
+    assert '"/onboarding/identity/text"' in onboarding
+    assert "Aplicar elección" in onboarding
