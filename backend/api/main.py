@@ -1429,9 +1429,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     try:
         from backend.voice.onboarding.manager import OnboardingManager
         from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
-        from backend.voice.speaker.verification import SpeakerVerifier
-        from backend.voice.speaker.profiles import SpeakerProfileManager
-        from backend.voice.vad.silero import SileroVAD
         
         # Inicializar componentes de onboarding
         app.state.onboarding_manager = None
@@ -1472,6 +1469,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if manager is None:
                 raise HTTPException(status_code=503, detail="onboarding_not_available")
             try:
+                from backend.voice.speaker.verification import SpeakerVerifier
+                from backend.voice.speaker.profiles import SpeakerProfileManager
+
                 if app.state.speaker_profile_manager is None:
                     app.state.speaker_profile_manager = SpeakerProfileManager(
                         profiles_dir=Path("data/speaker_profiles")
@@ -1649,6 +1649,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _init_onboarding_components()
             if app.state.speaker_profile_manager is None:
                 try:
+                    from backend.voice.speaker.profiles import SpeakerProfileManager
                     app.state.speaker_profile_manager = SpeakerProfileManager(
                         profiles_dir=Path("data/speaker_profiles")
                     )
