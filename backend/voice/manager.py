@@ -250,7 +250,8 @@ class VoiceManager:
         # Si es None se usa el camino bloqueante clásico (chat_fn).
         self._chat_stream_fn = chat_stream_fn
         self._conversation_manager = None  # Se asignará externamente si está disponible
-        self._current_voice_thread_id = None  # Thread ID de la sesión de voz actual
+        self._current_voice_thread_id = None  # Reutilizado entre turnos de una misma conversación
+        self._voice_thread_user_id = None  # Evita reutilizar un thread entre usuarios
         # E2: motor TTS WebSocket de Fish Audio (opcional). Si está
         # disponible y tts_provider=='fish', el turno streaming usa una
         # sesión WS por respuesta en lugar de HTTP por fragmento.
@@ -2433,6 +2434,22 @@ class VoiceManager:
         
         return None
 
+    def _get_voice_thread_id(self) -> str:
+        """Mantiene el contexto de voz entre turnos, aislado por usuario.
+
+        Nunca borra mensajes: la limpieza del historial corresponde solo a
+        una acción explícita (p. ej. reinicio de onboarding).
+        """
+        user_id = self.config.user_id
+        if (
+            self._current_voice_thread_id is None
+            or self._voice_thread_user_id != user_id
+        ):
+            import uuid
+            self._current_voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+            self._voice_thread_user_id = user_id
+        return self._current_voice_thread_id
+
     def _run_query(self, text: str) -> None:
         """Envía la consulta al cerebro y reproduce la respuesta.
 
@@ -2491,9 +2508,7 @@ class VoiceManager:
         t0 = time.perf_counter()
         self._cycle_event("chat_started")
         try:
-            # Generar thread_id único para esta sesión de voz
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+            voice_thread_id = self._get_voice_thread_id()
             result = asyncio.run(self._chat_fn(self.config.user_id, text, voice_thread_id))
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro: {exc}"
@@ -2567,25 +2582,7 @@ class VoiceManager:
         self._cycle_event("chat_started")
 
         try:
-            # Generar thread_id único para esta sesión de voz
-            # Esto aísla la conversación de voz de otras conversaciones
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
-            
-            # Limpiar el historial de conversación anterior para evitar contaminación
-            # Solo limpiar si es una nueva sesión (no si es continuación)
-            if not hasattr(self, '_current_voice_thread_id') or self._current_voice_thread_id != voice_thread_id:
-                try:
-                    # Limpiar historial del usuario para esta sesión
-                    if hasattr(self, '_conversation_manager') and self._conversation_manager:
-                        self._conversation_manager.clear_conversation_history(
-                            self.config.user_id, thread_id=self._current_voice_thread_id
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Warning: Failed to clear conversation history: {exc}")
-                
-                self._current_voice_thread_id = voice_thread_id
-            
+            voice_thread_id = self._get_voice_thread_id()
             stream = self._chat_stream_fn(self.config.user_id, text, voice_thread_id)
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro(stream): {exc}"
