@@ -13,6 +13,7 @@ type Status = {
   progress_percent?: number;
   user_name?: string | null;
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
+  capture_diagnostics?: {source?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -115,7 +116,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     if (!running) return;
     const timer = window.setInterval(() => {
       request<Status>("/onboarding/status").then(value => setStatus(value)).catch(() => {});
-    }, 900);
+    }, 350);
     return () => window.clearInterval(timer);
   }, [running]);
 
@@ -188,9 +189,9 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const confirmReady = async () => {
     if (acknowledging || !status?.waiting_for_user) return;
     setAcknowledging(true);
+    setInfo("Diga su nombre AHORA, señor. JARVIS no reproducirá otra frase; grabación de 7 segundos.");
     try {
       await request("/onboarding/user_response", "POST");
-      setInfo("Confirmación enviada. Escuche la indicación de JARVIS y diga su nombre al comenzar la captura.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo confirmar.");
     } finally {
@@ -375,6 +376,16 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
+            {selected === "identity" && status?.capture_diagnostics?.error && <div className="onboard-alert error" role="status">
+              <AlertTriangle size={17}/>
+              <span>
+                Diagnóstico de micrófono: {status.capture_diagnostics.source || "sin fuente"} ·
+                dispositivo {status.capture_diagnostics.device_index ?? "Windows"} ·
+                RMS {status.capture_diagnostics.rms ?? "sin audio"} ·
+                pico {status.capture_diagnostics.peak ?? "sin audio"}.
+                {status.capture_diagnostics.detail && " " + status.capture_diagnostics.detail}
+              </span>
+            </div>}
             {selected === "identity" && <div className="onboard-device-panel">
               <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>CONFIRMACIÓN DE IDENTIDAD</strong></div>
               {status?.user_name && <p>Nombre guardado actualmente: <strong>{status.user_name}</strong>. Puede corregirlo aquí sin reiniciar el resto de la configuración.</p>}
@@ -397,7 +408,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             {running && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
               <span><Radio size={13}/> INSTRUCCIÓN EN CURSO</span>
               <p>{status.instruction}</p>
-              {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Estoy listo para responder <Check size={14}/></button>}
+              {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Empezar grabación de nombre (7 s) <Mic size={14}/></button>}
             </div>}
             {status?.status === "failed" && <div className="onboard-alert onboard-recover-note" role="status">
               <ShieldCheck size={17}/><span>JARVIS conserva {completed.size} etapas de una configuración anterior que se interrumpió. Puede recuperarlas sin reiniciar el asistente ni volver a calibrar sus dispositivos.</span>
@@ -409,7 +420,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             {running && status?.waiting_for_user && !status.instruction && <div className="onboard-ready-panel">
               <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
               <button type="button" onClick={confirmReady} disabled={acknowledging}>
-                <Check size={16}/> Estoy listo para responder
+                <Mic size={16}/> Empezar grabación de nombre (7 s)
               </button>
             </div>}
             {!loading && <div className="onboard-actions">
