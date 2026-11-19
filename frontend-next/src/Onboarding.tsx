@@ -293,7 +293,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const active = stages.find(stage => stage.id === selected) ?? stages[0];
   const stageIndex = stages.findIndex(stage => stage.id === active.id) + 1;
   const blocked = Boolean(nextStage && nextStage.id !== selected && !completed.has(selected));
-  const canExecute = status?.available && status?.status !== "failed" && !status?.is_completed && !blocked && !running && !loading;
+  const canExecute = status?.available && status?.status !== "failed" && !status?.is_completed && !blocked && !running && !micTesting && !loading;
 
   return <div className="onboard-shell" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
     <div className="onboard-backdrop-grid" aria-hidden="true" />
