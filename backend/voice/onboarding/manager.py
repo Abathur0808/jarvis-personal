@@ -508,7 +508,11 @@ class OnboardingManager:
         # Registrar hablante
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
-            self._speaker_verifier.register_speaker(
+            # SpeechBrain puede tardar en cargar ECAPA-TDNN. Evitar
+            # bloquear el event loop del backend mientras inscribe las
+            # muestras (React seguirá mostrando progreso).
+            speaker_embedding = await asyncio.to_thread(
+                self._speaker_verifier.register_speaker,
                 speaker_id=speaker_id,
                 audio_samples=audio_samples,
                 sample_rate=sample_rate,
@@ -527,7 +531,7 @@ class OnboardingManager:
             
             success_message = (
                 f"¡Excelente trabajo! He aprendido a reconocer tu voz con "
-                f"{len(audio_samples)} muestras. Tu perfil biométrico está listo y seguro.\n\n"
+                f"{speaker_embedding.sample_count} muestras válidas. Su perfil biométrico ha sido registrado.\n\n"
                 "Ahora puedo identificarte y responder solo a ti."
             )
             self._show_instruction(success_message)
