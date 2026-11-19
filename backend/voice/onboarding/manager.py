@@ -371,14 +371,19 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        user_id = f"user_{int(time.time())}"
-        
+        # La identidad de onboarding NO debe crear otro user_id y perder
+        # contexto/permisos: conservar el perfil local usado por VoiceManager.
+        voice_config = getattr(self._voice_manager, "config", None)
+        user_id = (
+            self._state_manager.state.user_id
+            or getattr(voice_config, "user_id", None)
+            or "default"
+        )
         self._state_manager.set_user_info(user_name, user_id)
         
         greeting_message = (
-            f"Mucho gusto, {user_name}. Es un placer trabajar contigo. "
-            "Ahora vamos a registrar tu voz para que pueda reconocerte "
-            "y responder solo a ti."
+            f"Es un placer, señor {user_name}. Su identidad ha quedado registrada. "
+            "El reconocimiento biométrico es opcional y puede realizarlo cuando prefiera."
         )
         self._show_instruction(greeting_message)
         await self._speak(greeting_message)
@@ -1326,13 +1331,10 @@ class OnboardingManager:
                         if hasattr(self._voice_manager.state, 'STANDBY'):
                             self._voice_manager.state.set(self._voice_manager.state.STANDBY)
             
-            # 5. Restaurar el perfil de identidad válido
-            if hasattr(self._state_manager.state, 'user_id') and self._state_manager.state.user_id:
-                # Asegurar que el usuario esté configurado correctamente
-                user_id = self._state_manager.state.user_id
-                if hasattr(self._voice_manager.config, 'user_id'):
-                    self._voice_manager.config.user_id = user_id
-            
+            # Nunca cambiar VoiceConfig.user_id a partir del onboarding.
+            # Ese ID controla conversaciones, memoria y permisos: pertenece
+            # a la configuración real del usuario, no a la captura del nombre.
+
             print("Voice state restored to STANDBY after onboarding")
             
         except Exception as exc:
