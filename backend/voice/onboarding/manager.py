@@ -66,6 +66,8 @@ class OnboardingManager:
         self._current_task: asyncio.Task | None = None
         self._user_response_received = False
         self._waiting_for_user = False
+        self._last_instruction: str = ""
+        self._last_setup_error: str = ""
     
     async def _speak(self, text: str) -> None:
         """Hace que JARVIS hable usando el VoiceManager."""
@@ -141,11 +143,13 @@ class OnboardingManager:
     
     def _show_instruction(self, instruction: str) -> None:
         """Muestra una instrucción al usuario."""
+        self._last_instruction = instruction
         if self._instruction_callback:
             self._instruction_callback(instruction)
     
     def _show_error(self, error: str) -> None:
         """Muestra un error al usuario."""
+        self._last_setup_error = error
         if self._error_callback:
             self._error_callback(error)
     
@@ -1376,6 +1380,8 @@ class OnboardingManager:
             )
         
         self._is_running = True
+        self._last_setup_error = ""
+        self._last_instruction = ""
         
         try:
             if step == OnboardingStep.WELCOME:
@@ -1410,6 +1416,7 @@ class OnboardingManager:
             )
         
         except Exception as exc:
+            self._last_setup_error = str(exc)
             return OnboardingResult(
                 success=False,
                 message=f"Step {step.value} failed",
@@ -1434,6 +1441,8 @@ class OnboardingManager:
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
             "is_running": self._is_running,
+            "instruction": self._last_instruction,
+            "last_error": self._last_setup_error,
         }
     
     def reset_onboarding(self) -> None:
