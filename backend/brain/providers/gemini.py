@@ -46,17 +46,10 @@ class GeminiProvider:
 
     def _convert_messages(self, messages: list[dict[str, str]], system: str = "") -> list[types.Content]:
         """Convierte mensajes de JARVIS al formato de Gemini."""
+        # Las instrucciones se envían con GenerateContentConfig.system_instruction,
+        # NUNCA como un mensaje "user": eso altera el orden de conversación.
         contents = []
-        
-        # Agregar system prompt como primer mensaje si existe
-        if system:
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part(text=system)],
-                )
-            )
-        
+
         # Convertir mensajes del historial
         for msg in messages:
             role = msg.get("role", "user")
@@ -91,25 +84,25 @@ class GeminiProvider:
                 model=self._model,
                 contents=contents,
                 config=types.GenerateContentConfig(
+                    system_instruction=system or None,
                     max_output_tokens=max_tokens,
                     temperature=0.7,
                     top_p=0.9,
                 ),
             )
             
-            # Extraer texto de la respuesta
-            if response.candidates and response.candidates[0].content:
-                text = response.candidates[0].content.parts[0].text
-                # Guardar estadísticas de uso
-                if response.usage_metadata:
-                    self.last_stats = {
-                        "prompt_tokens": response.usage_metadata.prompt_token_count or 0,
-                        "completion_tokens": response.usage_metadata.candidates_token_count or 0,
-                        "total_tokens": response.usage_metadata.total_token_count or 0,
-                    }
-                return text
-            else:
+            # response.text reúne las partes textuales visibles (no solo
+            # parts[0], que puede ser razonamiento u otra parte sin texto).
+            text = (response.text or "").strip()
+            if not text:
                 raise ProviderError("gemini: respuesta vacía")
+            if response.usage_metadata:
+                self.last_stats = {
+                    "prompt_tokens": response.usage_metadata.prompt_token_count or 0,
+                    "completion_tokens": response.usage_metadata.candidates_token_count or 0,
+                    "total_tokens": response.usage_metadata.total_token_count or 0,
+                }
+            return text
                 
         except Exception as exc:
             raise ProviderError(f"gemini: {exc}") from exc
@@ -136,6 +129,7 @@ class GeminiProvider:
                 model=self._model,
                 contents=contents,
                 config=types.GenerateContentConfig(
+                    system_instruction=system or None,
                     max_output_tokens=max_tokens,
                     temperature=0.7,
                     top_p=0.9,
