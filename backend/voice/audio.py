@@ -268,17 +268,46 @@ class AudioManager:
                 else:
                     self._capture_resampler = None
                 
-                # Abrir stream a frecuencia nativa.
-                # channels=2 para capturar estéreo y convertir a mono después.
-                self._stream = sd.InputStream(
-                    samplerate=self.capture_sample_rate,
-                    blocksize=self.block_size,
-                    device=self.input_device,
-                    channels=2,  # Capturar estéreo para flexibilidad
-                    dtype="float32",
-                    callback=self._on_audio,
-                )
-                self._stream.start()
+                # No todos los micrófonos admiten 2 canales: WASAPI y
+                # AVerMedia AM310 pueden exponer únicamente uno. El antiguo
+                # onboarding grababa mono; no debemos romper el stream de
+                # JARVIS por solicitar estéreo de forma incondicional.
+                try:
+                    input_info = sd.query_devices(self.input_device, "input")
+                    supported = int(input_info.get("max_input_channels", 1))
+                except Exception:
+                    supported = 1
+                channels = 2 if supported >= 2 else 1
+                try:
+                    self._stream = sd.InputStream(
+                        samplerate=self.capture_sample_rate,
+                        blocksize=self.block_size,
+                        device=self.input_device,
+                        channels=channels,
+                        dtype="float32",
+                        callback=self._on_audio,
+                    )
+                    self._stream.start()
+                except Exception:
+                    # Único fallback controlado a mono: no bucles ni
+                    # cambios de dispositivo, samplerate o calibración.
+                    if self._stream is not None:
+                        try:
+                            self._stream.close()
+                        except Exception:
+                            pass
+                        self._stream = None
+                    if channels == 1:
+                        raise
+                    self._stream = sd.InputStream(
+                        samplerate=self.capture_sample_rate,
+                        blocksize=self.block_size,
+                        device=self.input_device,
+                        channels=1,
+                        dtype="float32",
+                        callback=self._on_audio,
+                    )
+                    self._stream.start()
             except Exception as exc:  # noqa: BLE001
                 self._stream = None
                 self._callback = None
