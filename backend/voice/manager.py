@@ -3158,16 +3158,15 @@ class VoiceManager:
             self._finish_speech()
             return
 
-        # Sin done: error de stream o cancelación.
-        if stream_error and played == 0 and state_box["fragments"] == 0:
-            self._last_error = f"cerebro(stream): {stream_error}"
-            self._cycle_event("brain_failed", error=str(stream_error)[:200])
-            self._cycle_end(ok=False, error=str(stream_error))
-            self.state.set(VoiceState.ERROR)
-            time.sleep(0.5)
-            self.state.set(self._idle_state())
+        # Sin done: diferenciar cancelación voluntaria de un fallo real.
+        # Un error del cerebro ya no debe dejar al usuario escuchando solo
+        # la frase de progreso ("un segundo") sin explicación posterior.
+        if self._speak_cancel.is_set():
+            self._cycle_end(ok=False, error="cancelled")
+            self._finish_speech()
             return
-        if synth_errors and played == 0:
+
+        if synth_errors and played == 0 and not stream_error:
             self._last_error = "; ".join(synth_errors[:3])
             self._cycle_event("tts_failed", error=self._last_error[:200])
             self._cycle_end(ok=False, error=self._last_error)
@@ -3175,8 +3174,29 @@ class VoiceManager:
             time.sleep(0.5)
             self.state.set(self._idle_state())
             return
-        # Cancelación (barge-in/stop) o stream cortado: cerrar turno.
-        self._cycle_end(ok=False, error=stream_error or "cancelled")
+
+        reason = stream_error or "el generador terminó sin evento done"
+        self._last_error = f"cerebro(stream): {reason}"
+        self._cycle_event(
+            "brain_failed", error=str(reason)[:200],
+            partial=bool(state_box["fragments"]),
+        )
+        # Un solo aviso, con la voz configurada: sin reintentar la
+        # generación ni activar motores TTS alternativos.
+        notice = (
+            "La respuesta se interrumpió, señor. No tengo el resto completo."
+            if state_box["fragments"]
+            else "Señor, el cerebro no pudo completar la respuesta. Inténtelo de nuevo."
+        )
+        self._transcript_log.append(
+            {"ts": time.time(), "direction": "assistant", "text": notice,
+             "provider": "error"}
+        )
+        try:
+            self._speak_streaming(notice)
+        except (TTSError, AudioError) as exc:
+            self._cycle_event("tts_failed", error=str(exc)[:200])
+        self._cycle_end(ok=False, error=str(reason))
         self._finish_speech()
 
     def _finish_speech(self) -> None:
