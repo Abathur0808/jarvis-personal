@@ -795,160 +795,68 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(step)
 
     async def _run_resistance_tests_step(self) -> None:
-        """Paso 7: Pruebas de resistencia con verificación real y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.RESISTANCE_TESTS)
-        resistance_message = (
-            "Excelente. Ahora voy a realizar algunas pruebas para verificar que puedo "
-            "distinguir tu voz de otras fuentes de audio.\n\n"
-            "Esto es importante para asegurar que solo responda a ti y no a otras personas "
-            "o sonidos en tu entorno."
-        )
-        self._show_instruction(resistance_message)
-        self._update_progress(90, "Pruebas de resistencia")
-        
-        # Hacer que JARVIS hable
-        await self._speak(resistance_message)
-        
+        """Autentica la voz registrada; no simula hablantes desconocidos."""
+        step = OnboardingStep.RESISTANCE_TESTS
+        self._state_manager.update_step(step)
+        speaker_id = self._state_manager.state.primary_speaker_id
+        if not speaker_id:
+            self._show_instruction(
+                "Señor, el reconocimiento biométrico no está configurado. "
+                "La verificación de resistencia es opcional y se omitirá. "
+                "Esto no significa que se haya comprobado su identidad."
+            )
+            self._state_manager.skip_step(step)
+            return
         if self._speaker_verifier is None or self._audio_manager is None:
-            self._show_error("Speaker verification or audio manager not available")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
+            self._show_error("No están disponibles los componentes de verificación de hablante.")
+            self._state_manager.mark_step_failed(step)
             return
-        
-        # Obtener el hablante primario registrado
-        primary_speaker_id = self._state_manager.state.primary_speaker_id
-        if not primary_speaker_id:
-            self._show_error("No primary speaker registered")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
-            return
-        
-        resistance_results = {}
-        
-        # Prueba 1: Usuario hablando solo
-        test1_message = (
-            "Prueba 1 de 4: Por favor, habla normalmente durante 5 segundos. "
-            "Puedes decir cualquier cosa."
+
+        self._show_instruction(
+            "Señor, comprobaré dos muestras de su voz registrada. "
+            "Esta prueba no confirma rechazo de voces desconocidas."
         )
-        self._show_instruction(test1_message)
-        await self._speak(test1_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_only"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 2: Usuario con ruido de fondo (simulado)
-        test2_message = (
-            "Prueba 2 de 4: Por favor, habla mientras hay ruido de fondo. "
-            "Puedes decir cualquier cosa."
-        )
-        self._show_instruction(test2_message)
-        await self._speak(test2_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_with_noise"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 3: Intentar con audio diferente (voz desconocida)
-        test3_message = (
-            "Prueba 3 de 4: Por favor, intenta hablar de manera diferente o usa otra voz. "
-            "Esto nos ayudará a verificar que puedo distinguir voces."
-        )
-        self._show_instruction(test3_message)
-        await self._speak(test3_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["different_voice"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 4: Audio con JARVIS hablando (simulado)
-        test4_message = (
-            "Prueba 4 de 4: Por favor, escucha mientras JARVIS habla y luego habla tú. "
-            "Esto nos ayudará a verificar que no confundo mi propia voz con la tuya."
-        )
-        self._show_instruction(test4_message)
-        await self._speak(test4_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["jarvis_speaking"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Analizar resultados
-        verified_count = sum(1 for r in resistance_results.values() if r.get("is_verified", False))
-        total_tests = len(resistance_results)
-        success_rate = verified_count / total_tests if total_tests > 0 else 0
-        
-        # Determinar si las pruebas fueron exitosas
-        # Esperamos que user_only y user_with_noise sean verificados
-        # different_voice y jarvis_speaking pueden no serlo
-        expected_verified = ["user_only", "user_with_noise"]
-        expected_not_verified = ["different_voice", "jarvis_speaking"]
-        
-        tests_passed = True
-        for test_name in expected_verified:
-            if test_name in resistance_results:
-                if not resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
-        
-        for test_name in expected_not_verified:
-            if test_name in resistance_results:
-                if resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
-        
-        self._state_manager.set_test_result("resistance_tests", resistance_results)
-        
-        if tests_passed:
-            success_message = (
-                f"¡Excelente! Las pruebas de resistencia se completaron exitosamente. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}).\n\n"
-                "Puedo distinguir tu voz de otras fuentes de audio con precisión."
+        results: dict[str, dict[str, Any]] = {}
+        for i in range(2):
+            self._show_instruction(
+                f"Muestra {i+1}/2: cuando termine la indicación, hable "
+                "normalmente durante cinco segundos."
             )
-            self._show_instruction(success_message)
-            await self._speak("Las pruebas de resistencia se completaron exitosamente. Puedo distinguir tu voz con precisión.")
-            self._state_manager.mark_step_completed(OnboardingStep.RESISTANCE_TESTS)
+            await self._speak(
+                "Señor, hable cuando termine mi indicación."
+            )
+            audio = await self._capture_audio_sample(duration=5.0)
+            if audio is None:
+                continue
+            try:
+                result = await asyncio.to_thread(
+                    self._speaker_verifier.verify_speaker,
+                    audio, sample_rate=16000
+                )
+                results[f"sample_{i+1}"] = {
+                    "is_verified": bool(result.is_verified),
+                    "confidence": float(result.confidence),
+                    "speaker_id": result.speaker_id,
+                }
+            except Exception as exc:
+                self._show_error(f"Falló la verificación biométrica: {exc}")
+                self._state_manager.mark_step_failed(step)
+                return
+
+        self._state_manager.set_test_result("resistance_tests", results)
+        # No inventar un PASS cuando no se capturó ningún audio.
+        if results and all(r["is_verified"] for r in results.values()):
+            self._show_instruction(
+                "Las muestras capturadas corresponden al perfil registrado. "
+                "La prueba no ha evaluado voces de terceros."
+            )
+            self._state_manager.mark_step_completed(step)
         else:
-            fail_message = (
-                f"Algunas pruebas de resistencia fallaron. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}). "
-                "El sistema puede tener dificultades para distinguir voces. "
-                "Puedes intentarlo de nuevo más tarde."
+            self._show_error(
+                "No se pudo confirmar el perfil de voz con las muestras capturadas."
             )
-            self._show_instruction(fail_message)
-            await self._speak("Algunas pruebas de resistencia fallaron. El sistema puede tener dificultades para distinguir voces.")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
-    
+            self._state_manager.mark_step_failed(step)
+
     async def _run_diagnostics_step(self) -> None:
         """Paso 8: Diagnóstico final con resultados reales y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.DIAGNOSTICS)
