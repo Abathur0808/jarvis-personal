@@ -361,67 +361,75 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        # Extraer nombre del texto transcrito
-        # Buscar patrones como "me llamo X", "soy X", "mi nombre es X", o simplemente "X"
+        # IMPORTANTE: un resultado de STT nunca es identidad confirmada.
+        # Guardar solo la propuesta, para que el usuario pueda corregirla
+        # desde React antes de incorporar un nombre al estado persistente.
         user_name = self._extract_name_from_text(transcribed_text)
-        
-        if not user_name:
-            self._show_error(f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo.")
-            self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
-            return
-        
-        # La identidad de onboarding NO debe crear otro user_id y perder
-        # contexto/permisos: conservar el perfil local usado por VoiceManager.
-        voice_config = getattr(self._voice_manager, "config", None)
-        user_id = (
-            getattr(voice_config, "user_id", None)
-            or self._state_manager.state.user_id
-            or "default"
-        )
-        self._state_manager.set_user_info(user_name, user_id)
-        
-        greeting_message = (
-            f"Es un placer, señor {user_name}. Su identidad ha quedado registrada. "
-            "El reconocimiento biométrico es opcional y puede realizarlo cuando prefiera."
-        )
-        self._show_instruction(greeting_message)
-        await self._speak(greeting_message)
-        
-        self._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
-    
+        self._state_manager.set_test_result("identity_capture", {
+            "transcription": transcribed_text[:200],
+            "candidate": user_name,
+            "confirmed": False,
+            "source": "stt",
+        })
+        if user_name:
+            self._show_instruction(
+                f"Señor, entendí «{user_name}». Confirme o corrija "
+                "el nombre desde la pantalla. No lo guardaré automáticamente."
+            )
+            self._show_error(
+                f"Nombre provisional: {user_name}. "
+                "Debe confirmarlo desde «Guardar identidad»."
+            )
+        else:
+            self._show_instruction(
+                f"Señor, el reconocimiento transcribió «{transcribed_text[:120]}». "
+                "No parece un nombre. Escríbalo en la pantalla para continuar."
+            )
+            self._show_error(
+                "La transcripción no contiene un nombre fiable. "
+                "Escriba y confirme su nombre; no se guardará texto ambiguo."
+            )
+        self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
+
     def _extract_name_from_text(self, text: str) -> str | None:
-        """Extrae el nombre del usuario del texto transcrito."""
-        text = text.strip()
-        text_lower = text.lower()
-        
-        # Patrones comunes para extraer nombres
-        patterns = [
-            r"me llamo\s+([a-záéíóúñ]+)",
-            r"soy\s+([a-záéíóúñ]+)",
-            r"mi nombre es\s+([a-záéíóúñ]+)",
-            r"me dice\s+([a-záéíóúñ]+)",
-            r"soy el\s+([a-záéíóúñ]+)",
-            r"soy la\s+([a-záéíóúñ]+)",
-        ]
-        
+        """Extrae una propuesta de nombre, nunca la confirma.
+
+        Solo acepta 1-3 palabras o expresiones de identidad reconocibles;
+        descarta interrogaciones/palabras de relleno, p. ej. «como¿».
+        """
         import re
-        for pattern in patterns:
-            match = re.search(pattern, text_lower)
-            if match:
-                name = match.group(1).capitalize()
-                return name
-        
-        # Si no hay patrón, asumir que el texto es el nombre
-        # Filtrar palabras comunes que no son nombres
-        common_words = {"hola", "buenos", "buenas", "días", "tardes", "noches", "jarvis", "por", "favor"}
-        words = text.split()
-        for word in words:
-            word_clean = word.strip(".,!?;:").lower()
-            if word_clean not in common_words and len(word_clean) > 1:
-                return word_clean.capitalize()
-        
-        return None
-    
+        import unicodedata
+
+        clean = text.strip().strip("¡!¿?.,:; ").strip()
+        normalized = "".join(
+            c for c in unicodedata.normalize("NFKD", clean.casefold())
+            if not unicodedata.combining(c)
+        )
+        if not normalized:
+            return None
+
+        stop = {
+            "como", "que", "quien", "cuando", "donde", "porque", "por",
+            "favor", "hola", "jarvis", "oye", "si", "no", "bueno",
+            "listo", "gracias", "perdon", "escucha", "escuchame",
+            "nombre", "llamo", "dime", "digo", "soy", "yo", "aqui",
+            "esta", "estas", "me", "de", "el", "la", "un", "una",
+        }
+        prefix = re.match(
+            r"^(?:(?:me llamo|mi nombre es|me dicen|me dice|soy)\s+)(.+)$",
+            normalized,
+        )
+        if prefix:
+            normalized = prefix.group(1).strip()
+        words = normalized.split()
+        if not 1 <= len(words) <= 3:
+            return None
+        if any(word in stop or not re.fullmatch(r"[a-z]+", word) for word in words):
+            return None
+        if len(words[0]) < 2:
+            return None
+        return " ".join(word.capitalize() for word in words)
+
     async def _run_biometric_training_step(self) -> None:
         """Paso 3: Entrenamiento biométrico con audio real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.BIOMETRIC_TRAINING)
@@ -1308,6 +1316,7 @@ class OnboardingManager:
             "failed_steps": [s.value for s in state.failed_steps],
             "skipped_steps": [s.value for s in state.skipped_steps],
             "user_name": state.user_name,
+            "identity_capture": state.test_results.get("identity_capture"),
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
