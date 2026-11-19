@@ -290,12 +290,12 @@ class OnboardingManager:
         """Paso 1: Bienvenida con voz y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.WELCOME)
         welcome_message = (
-            "¡Hola! Soy JARVIS, tu asistente personal de inteligencia artificial. "
-            "Es un placer conocerte. Estoy aquí para simplificar tu vida, "
-            "ayudarte con tareas diarias y estar siempre disponible cuando me necesites.\n\n"
-            "Para comenzar nuestra colaboración, necesito configurarte de manera óptima. "
-            "Este proceso es rápido y te guiaré en cada paso.\n\n"
-            "¿Estás listo para comenzar? Solo dime 'sí' o 'adelante' cuando estés preparado."
+            "Bienvenido, señor. Soy JARVIS, su asistente personal. "
+            "Mis sistemas están preparados para asistirle. "
+            "Este protocolo le permitirá revisar su identidad, voz y dispositivos "
+            "sin perder las preferencias que ya tenga guardadas.\n\n"
+            "Usted controla cada etapa. No iniciaré grabaciones ni calibraciones "
+            "sin una acción explícita. Cuando esté listo, continúe desde la pantalla."
         )
         self._show_instruction(welcome_message)
         self._update_progress(10, "Bienvenida")
@@ -311,11 +311,11 @@ class OnboardingManager:
         """Paso 2: Registro de identidad con captura real de voz."""
         self._state_manager.update_step(OnboardingStep.IDENTITY)
         identity_message = (
-            "Perfecto. Ahora necesito saber cómo llamarte. "
-            "Por favor, dime tu nombre. Esto me ayudará a personalizar nuestra interacción "
-            "y hacer que JARVIS sea más cercano y útil para ti.\n\n"
-            "Puedes decirme tu nombre completo o el que prefieras que use. "
-            "Por ejemplo: 'Me llamo Diego' o simplemente 'Diego'."
+            "Señor, necesito confirmar cómo prefiere que me dirija a usted. "
+            "Puede decir su nombre completo o el nombre que desee utilizar.\n\n"
+            "Cuando aparezca la indicación, confirme que está listo y responda "
+            "por el micrófono seleccionado. Si ya configuró su identidad, "
+            "puede omitir este paso desde la pantalla."
         )
         self._show_instruction(identity_message)
         self._update_progress(20, "Registro de identidad")
@@ -324,8 +324,8 @@ class OnboardingManager:
         await self._speak(identity_message)
         
         # Esperar a que el usuario esté listo para responder
-        self._show_instruction("Por favor, di tu nombre cuando estés listo...")
-        await self._speak("Por favor, di tu nombre cuando estés listo.")
+        self._show_instruction("Señor, confirme en pantalla cuando esté listo para decir su nombre.")
+        await self._speak("Señor, confirme en pantalla cuando esté listo para decir su nombre.")
         
         # Esperar respuesta del usuario (máximo 30 segundos)
         response_received = await self._wait_for_user_response(timeout=30.0)
