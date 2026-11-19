@@ -124,4 +124,5 @@ def test_react_shows_capture_diagnostics_and_corrected_recording_instructions():
 
     assert "capture_diagnostics" in react and "capture_diagnostics" in backend
     assert "Empezar grabación de nombre (7 s)" in react
-    assert "Diga su nombre AHORA" in react
+    assert "Espere a que aparezca GRABANDO" in react
+    assert "GRABANDO · DIGA SU NOMBRE AHORA" in react
