@@ -1440,52 +1440,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.vad = None
         
         def _init_onboarding_components():
-            """Inicializa los componentes de onboarding si no están inicializados."""
+            """Estado accesible sin cargar modelos, grabar ni tocar hardware."""
             if app.state.onboarding_manager is not None:
                 return
-            
+
             try:
-                # Inicializar VAD
-                app.state.vad = SileroVAD(sample_rate=16000, threshold=0.5)
-                
-                # Inicializar speaker verification
-                app.state.speaker_verifier = SpeakerVerifier(
-                    device="auto",
-                    threshold=0.5,
-                    model_cache_dir=Path("data/speaker_models"),
-                )
-                
-                # Inicializar speaker profiles
-                app.state.speaker_profile_manager = SpeakerProfileManager(
-                    profiles_dir=Path("data/speaker_profiles")
-                )
-                
-                # Inicializar onboarding manager
-                # Obtener el conversation_manager para el usuario por defecto
                 conv_manager = None
-                if hasattr(app.state, 'conversations') and app.state.conversations:
-                    # Usar el primer conversation_manager disponible o crear uno para "default"
-                    if "default" in app.state.conversations:
-                        conv_manager = app.state.conversations["default"]
-                    elif app.state.conversations:
-                        conv_manager = next(iter(app.state.conversations.values()))
-                
+                if getattr(app.state, "conversations", None):
+                    conv_manager = (
+                        app.state.conversations.get("default")
+                        or next(iter(app.state.conversations.values()))
+                    )
+                voice = app.state.voice
+                # NO crear SileroVAD en GET /status: su constructor carga
+                # un modelo físico y podía bloquear u ocultar el onboarding.
                 app.state.onboarding_manager = OnboardingManager(
-                    audio_manager=app.state.voice._audio if app.state.voice else None,
-                    speaker_verifier=app.state.speaker_verifier,
-                    speaker_profile_manager=app.state.speaker_profile_manager,
-                    vad=app.state.vad,
-                    voice_manager=app.state.voice if app.state.voice else None,
-                    stt_engine=app.state.voice._stt if app.state.voice else None,
+                    audio_manager=voice._audio if voice else None,
+                    speaker_verifier=None,
+                    speaker_profile_manager=None,
+                    vad=None,
+                    voice_manager=voice,
+                    stt_engine=voice._stt if voice else None,
                 )
-                # Asignar el conversation_manager al onboarding manager
-                if conv_manager:
-                    app.state.onboarding_manager._conversation_manager = conv_manager
-                
+                app.state.onboarding_manager._conversation_manager = conv_manager
             except Exception as exc:
-                # Si falla la inicialización, registrar error pero no bloquear
-                print(f"Warning: Failed to initialize onboarding components: {exc}")
-        
+                print(f"Warning: Failed to initialize onboarding state: {exc}")
+
+        def _ensure_onboarding_speakers():
+            """Cargar biometría solo al solicitar una prueba expresamente."""
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            try:
+                if app.state.speaker_profile_manager is None:
+                    app.state.speaker_profile_manager = SpeakerProfileManager(
+                        profiles_dir=Path("data/speaker_profiles")
+                    )
+                if app.state.speaker_verifier is None:
+                    app.state.speaker_verifier = SpeakerVerifier(
+                        device="auto", threshold=0.5,
+                        model_cache_dir=Path("data/speaker_models"),
+                    )
+                manager._speaker_profile_manager = app.state.speaker_profile_manager
+                manager._speaker_verifier = app.state.speaker_verifier
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"biometric_unavailable: {exc}"
+                ) from exc
+
         @app.get("/onboarding/status")
         async def onboarding_status() -> dict[str, Any]:
             """Obtiene el estado actual del onboarding."""
@@ -1606,6 +1608,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     detail=f"onboarding_step_out_of_order: {expected.value if expected else 'finished'}",
                 )
 
+            if step in (OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS):
+                _ensure_onboarding_speakers()
             result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
             # excepción. No reportarlo como exitoso a la interfaz.
@@ -1644,7 +1648,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             """Lista los hablantes registrados."""
             _init_onboarding_components()
             if app.state.speaker_profile_manager is None:
-                return {"speakers": [], "count": 0}
+                try:
+                    app.state.speaker_profile_manager = SpeakerProfileManager(
+                        profiles_dir=Path("data/speaker_profiles")
+                    )
+                except Exception:
+                    return {"speakers": [], "count": 0}
             
             profiles = app.state.speaker_profile_manager.list_profiles()
             return {
