@@ -29,10 +29,14 @@ class _FakeTTS:
     name = "fake"
     sample_rate = 16000
 
+    def __init__(self):
+        self.texts = []
+
     def is_ready(self):
         return True
 
     def synthesize(self, text):
+        self.texts.append(text)
         return np.zeros(1600, dtype=np.float32)
 
 
@@ -95,6 +99,33 @@ def test_voice_reuses_thread_for_followup_without_clearing_history():
     assert seen[0][2] is not None
     assert seen[0][2] == seen[1][2]
     assert guard.cleared == 0
+
+
+def test_voice_partial_stream_error_is_explained_and_not_marked_successful():
+    spoken = _FakeTTS()
+
+    async def chat(user_id, text, thread_id=None):
+        return {"reply": "no usado", "provider": "fake"}
+
+    async def stream(user_id, text, thread_id=None):
+        yield {"type": "fragment", "text": "Estoy revisando."}
+        yield {"type": "error", "error": "Gemini interrumpió la conexión"}
+
+    manager = VoiceManager(
+        audio=_FakeAudio(), stt=_FakeSTT(), tts=spoken, chat_fn=chat,
+        chat_stream_fn=stream,
+        config=VoiceConfig(wake_mode="manual", echo_tail_ms=1),
+    )
+    manager.state.set(VoiceState.LISTENING)
+    manager._cycle_begin()
+    manager._run_query("Una consulta de prueba")
+
+    assert any("se interrumpió" in t for t in spoken.texts)
+    assert manager._last_error and "Gemini" in manager._last_error
+    assert any(
+        e["event"] == "brain_failed" for e in manager._cycle_log
+    )
+    assert manager.state.state == VoiceState.LISTENING
 
 
 def test_voice_thread_isolated_on_user_change():
