@@ -725,96 +725,75 @@ class OnboardingManager:
         self._state_manager.mark_step_completed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
     
     async def _run_wake_word_setup_step(self) -> None:
-        """Paso 6: Configuración de wake word con pruebas reales y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.WAKE_WORD_SETUP)
-        wake_message = (
-            "Excelente. Ahora voy a configurar la palabra de activación 'JARVIS'. "
-            "Esta es la palabra que usarás para activarme en el futuro.\n\n"
-            "Te pediré que la pronuncies varias veces para que pueda reconocerla "
-            "con precisión. No te preocupes, te guiaré en cada intento."
-        )
-        self._show_instruction(wake_message)
-        self._update_progress(80, "Configuración de wake word")
-        
-        # Hacer que JARVIS hable
-        await self._speak(wake_message)
-        
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available for wake word testing")
-            self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
+        """Comprueba pronunciación transcrita; no finge wake engine probado."""
+        import re
+        import unicodedata
+
+        step = OnboardingStep.WAKE_WORD_SETUP
+        self._state_manager.update_step(step)
+        voice_config = getattr(self._voice_manager, "config", None)
+        if getattr(voice_config, "wake_mode", None) == "manual":
+            self._show_instruction(
+                "La activación por palabra no está habilitada en el modo manual. "
+                "Esta comprobación se registra como omitida, sin cambiar su configuración."
+            )
+            self._state_manager.skip_step(step)
             return
-        
-        # Pruebas de wake word
-        wake_word_phrases = [
-            "JARVIS",
-            "Hola JARVIS",
-            "JARVIS, necesito ayuda",
-            "Oye JARVIS",
-        ]
-        
-        successful_detections = 0
-        total_attempts = len(wake_word_phrases)
-        
-        for i, phrase in enumerate(wake_word_phrases):
-            instruction = (
-                f"Prueba {i+1} de {total_attempts}: Por favor, di claramente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+        if self._audio_manager is None or self._stt_engine is None:
+            self._show_error(
+                "Falta micrófono o motor de transcripción para comprobar la palabra JARVIS."
             )
-            self._show_instruction(instruction)
-            self._update_progress(80 + (i / total_attempts) * 10, f"Prueba {i+1}/{total_attempts}")
-            
-            # Hacer que JARVIS diga la frase
-            await self._speak(f"Di: {phrase}")
-            
-            # Capturar audio
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-            
+            self._state_manager.mark_step_failed(step)
+            return
+
+        successful = 0
+        attempts = 2
+        transcriptions: list[str] = []
+        for i in range(attempts):
+            self._show_instruction(
+                f"Prueba {i+1}/{attempts}: cuando termine la indicación de voz, "
+                "diga claramente 'JARVIS'. Se transcribirá el audio realmente capturado."
+            )
+            await self._speak(
+                "Señor, diga JARVIS cuando termine de escuchar esta indicación."
+            )
+            audio = await self._capture_audio_sample(duration=4.0)
             if audio is None:
-                self._show_error(f"No pude capturar la prueba {i+1}")
+                transcriptions.append("")
                 continue
-            
-            # TODO: Implementar detección real de wake word
-            # Por ahora, simulamos detección exitosa si el audio tiene suficiente energía
-            rms = np.sqrt(np.mean(audio ** 2))
-            if rms > 0.01:  # Si hay suficiente señal, consideramos que se detectó
-                successful_detections += 1
-                self._show_instruction(f"✓ Detección exitosa ({successful_detections}/{total_attempts})")
-            else:
-                self._show_instruction(f"✗ No se detectó la palabra de activación")
-        
-        # Calcular métricas
-        detection_rate = successful_detections / total_attempts if total_attempts > 0 else 0
-        
-        wake_word_results = {
+            recognized = await self._transcribe_audio(audio, sample_rate=16000)
+            transcriptions.append(recognized)
+            simplified = "".join(
+                c for c in unicodedata.normalize("NFKD", recognized.lower())
+                if not unicodedata.combining(c)
+            )
+            if re.search(r"\b(?:jarvis|yarvis)\b", simplified):
+                successful += 1
+
+        detection_rate = successful / attempts
+        self._state_manager.set_test_result("wake_word_setup", {
+            "check_type": "stt_transcription",
+            "wake_engine_verified": False,
             "detection_rate": detection_rate,
-            "successful_detections": successful_detections,
-            "total_attempts": total_attempts,
-            "recommended_threshold": 0.7 if detection_rate > 0.8 else 0.8,
-            "tests_passed": detection_rate >= 0.75,  # Al menos 75% de detección
-        }
-        
-        self._state_manager.set_test_result("wake_word_setup", wake_word_results)
-        
-        if detection_rate >= 0.75:
-            success_message = (
-                f"¡Excelente! La detección de 'JARVIS' funciona correctamente. "
-                f"Tasa de detección: {detection_rate:.1%} ({successful_detections}/{total_attempts}).\n\n"
-                "Ahora puedes activarme diciendo 'JARVIS' en cualquier momento."
+            "successful_detections": successful,
+            "total_attempts": attempts,
+            "transcriptions": transcriptions,
+            "tests_passed": successful >= 1,
+        })
+        if successful:
+            self._show_instruction(
+                "El micrófono y STT transcribieron 'JARVIS'. "
+                "Esto NO certifica el detector de activación; ese componente "
+                "debe validarse aparte durante el uso normal."
             )
-            self._show_instruction(success_message)
-            await self._speak("La detección de JARVIS funciona correctamente. Ya puedes activarme diciendo JARVIS.")
-            self._state_manager.mark_step_completed(OnboardingStep.WAKE_WORD_SETUP)
+            self._state_manager.mark_step_completed(step)
         else:
-            fail_message = (
-                f"La detección de 'JARVIS' es baja ({detection_rate:.1%}). "
-                "Considera ajustar el micrófono o hablar más claramente. "
-                "Puedes intentarlo de nuevo más tarde."
+            self._show_error(
+                "Whisper no transcribió la palabra 'JARVIS'. "
+                f"Resultado: {transcriptions!r}. Compruebe entrada y STT."
             )
-            self._show_instruction(fail_message)
-            await self._speak("La detección de JARVIS necesita mejora. Puedes intentarlo de nuevo más tarde.")
-            self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
-    
+            self._state_manager.mark_step_failed(step)
+
     async def _run_resistance_tests_step(self) -> None:
         """Paso 7: Pruebas de resistencia con verificación real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.RESISTANCE_TESTS)
