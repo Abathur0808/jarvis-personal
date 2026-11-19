@@ -231,7 +231,7 @@ class FakeAudio:
 
 
 def _stream_fn(events):
-    async def gen(user_id, text):
+    async def gen(user_id, text, thread_id=None):
         for ev in events:
             yield ev
     return gen
@@ -263,7 +263,8 @@ def test_voice_stream_path_speaks_fragments_in_order():
     # TTS recibió los fragmentos en orden
     assert tts.texts == ["Primera frase.", "Segunda frase."]
     # Se reprodujo audio y el turno cerró bien
-    assert len(audio.played) == 2
+    # Una reproducción puede contener ambos fragmentos agrupados.
+    assert sum(audio.played) == 3200
     names = [e["event"] for e in mgr._cycle_log]
     assert "mark_llm_first_token" in names
     assert "fragment_to_tts" in names
@@ -306,7 +307,7 @@ def test_voice_stream_cancel_stops_playback():
     async def chat_fn(user_id, text):
         return {"reply": "x", "provider": "x"}
 
-    async def slow_stream(user_id, text):
+    async def slow_stream(user_id, text, thread_id=None):
         yield {"type": "fragment", "text": "Uno."}
         mgr._speak_cancel.set()  # simula barge-in
         yield {"type": "fragment", "text": "Dos."}
