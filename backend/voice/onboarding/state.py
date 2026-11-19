@@ -217,6 +217,20 @@ class OnboardingStateManager:
             self._state.status = OnboardingStatus.IN_PROGRESS
             self._save_state()
     
+    def recover_failed_onboarding(self) -> bool:
+        """Reanuda un intento fallido sin borrar etapas, identidad ni perfiles.
+
+        El fallo es un estado del recorrido, no prueba de que todo el
+        hardware haya dejado de funcionar. Las etapas fallidas siguen
+        marcadas como tales hasta reintentarlas u omitirlas explícitamente.
+        """
+        if self._state.status != OnboardingStatus.FAILED:
+            return False
+        self._state.status = OnboardingStatus.IN_PROGRESS
+        self._state.last_updated = time.time()
+        self._save_state()
+        return True
+
     def complete_onboarding(self) -> None:
         """Marca el onboarding como completado."""
         self._state.status = OnboardingStatus.COMPLETED
