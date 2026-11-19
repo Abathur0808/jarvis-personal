@@ -1549,6 +1549,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manager._state_manager.complete_onboarding()
             return {"success": True, "status": "completed"}
 
+        @app.post("/onboarding/skip/{step_name}")
+        async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
+            """Omisión explícita y persistente de una etapa no esencial.
+
+            No toca los dispositivos, perfiles biométricos ni calibración.
+            Una etapa omitida se informa como omitida, no como verificada.
+            """
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            try:
+                step = OnboardingStep(step_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid_step") from exc
+            if step in (OnboardingStep.WELCOME, OnboardingStep.COMPLETION):
+                raise HTTPException(status_code=400, detail="required_step")
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            expected = next(
+                (s for s in OnboardingStep if s not in manager.state.completed_steps),
+                None,
+            )
+            if step != expected:
+                raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
+            manager._state_manager.skip_step(step)
+            return {"success": True, "skipped": step.value, "status": manager.get_status()}
+
         @app.post("/onboarding/step/{step_name}")
         async def onboarding_run_step(step_name: str) -> dict[str, Any]:
             """Ejecuta un solo paso del onboarding."""
