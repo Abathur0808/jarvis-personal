@@ -1572,6 +1572,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manager._state_manager.complete_onboarding()
             return {"success": True, "status": "completed"}
 
+        @app.post("/onboarding/identity/text")
+        async def onboarding_identity_text(payload: dict[str, str] = Body(...)) -> dict[str, Any]:
+            """Alternativa explícita cuando el reconocimiento de voz no funciona.
+
+            Identidad escrita != voz verificada. No modifica usuario activo,
+            permisos, perfiles biométricos ni configuración de audio.
+            """
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            expected = next(
+                (step for step in OnboardingStep if step not in manager.state.completed_steps),
+                None,
+            )
+            if expected != OnboardingStep.IDENTITY:
+                raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
+            name = str(payload.get("name", "")).strip()
+            if not 2 <= len(name) <= 80 or any(ord(c) < 32 for c in name):
+                raise HTTPException(status_code=422, detail="Nombre inválido (2-80 caracteres)")
+            current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
+            manager._state_manager.set_user_info(
+                name, manager.state.user_id or current_user or "default"
+            )
+            manager._state_manager.set_test_result(
+                "identity_input", {"method": "typed", "voice_verified": False}
+            )
+            manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
+            return {"success": True, "status": manager.get_status()}
+
         @app.post("/onboarding/skip/{step_name}")
         async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
             """Omisión explícita y persistente de una etapa no esencial.
