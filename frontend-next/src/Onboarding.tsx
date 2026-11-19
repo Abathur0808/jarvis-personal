@@ -12,6 +12,7 @@ type Status = {
   skipped_steps?: string[];
   progress_percent?: number;
   user_name?: string | null;
+  identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -372,12 +373,18 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
-            {selected === "identity" && !completed.has("identity") && !status?.is_completed && <div className="onboard-device-panel">
-              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>IDENTIDAD SIN MICRÓFONO</strong></div>
-              <p>Si JARVIS no entiende su voz, escriba su nombre. La identidad escrita no confirma biometría.</p>
+            {selected === "identity" && <div className="onboard-device-panel">
+              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>CONFIRMACIÓN DE IDENTIDAD</strong></div>
+              {status?.user_name && <p>Nombre guardado actualmente: <strong>{status.user_name}</strong>. Puede corregirlo aquí sin reiniciar el resto de la configuración.</p>}
+              {status?.identity_capture && !status.identity_capture.confirmed && <p>
+                Reconocimiento anterior: «{status.identity_capture.transcription||"Sin transcripción"}».
+                {status.identity_capture.candidate ? " Propuesta: "+status.identity_capture.candidate+"." : " No fue reconocido un nombre fiable."}
+                {" "}No se guardará hasta que usted lo confirme.
+              </p>}
+              <p>Escriba y confirme el nombre con el que JARVIS debe dirigirse a usted. No implica registro biométrico.</p>
               <div className="onboard-device-controls">
-                <input type="text" maxLength={80} value={typedName} placeholder="Nombre para JARVIS" onChange={e=>setTypedName(e.target.value)} disabled={running}/>
-                <button type="button" onClick={saveTypedIdentity} disabled={running||blocked||typedName.trim().length<2||status?.status==="failed"}>Guardar identidad</button>
+                <input type="text" maxLength={80} value={typedName} placeholder="Escriba aquí su nombre correcto" onChange={e=>setTypedName(e.target.value)} disabled={running}/>
+                <button type="button" onClick={saveTypedIdentity} disabled={running||blocked||typedName.trim().length<2||status?.status==="failed"}>{completed.has("identity")?"Corregir nombre":"Confirmar nombre"}</button>
               </div>
             </div>}
             {!status?.is_completed && <div className="onboard-safety">
