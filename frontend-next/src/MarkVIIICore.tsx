@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, type CSSProperties } from "react";
 import { Activity, AudioLines, Cpu, Globe2, Mic, Pause, Play, Radio, ShieldCheck, Volume2, Waves } from "lucide-react";
 import Orb from "./Orb";
 import "./mark-viii.css";
@@ -42,7 +42,7 @@ export default function MarkVIIICore({
   const label = stateLabels[state] || state.toUpperCase();
 
   return <div className={"m8-screen m8-state-" + state + (showChat ? " m8-chat-open" : "")}
-    style={{ "--m8-energy": activity, "--m8-voice": level } as React.CSSProperties}>
+    style={{ "--m8-energy": activity, "--m8-voice": level } as CSSProperties}>
     <div className="m8-nebula" aria-hidden="true" />
     <div className="m8-top-caption">
       <div><span className="m8-line-glow" /><span className="m8-superlabel">J.A.R.V.I.S</span><small>PERSONAL INTELLIGENCE SYSTEM</small></div>
