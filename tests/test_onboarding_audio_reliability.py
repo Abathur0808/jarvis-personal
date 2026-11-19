@@ -80,6 +80,8 @@ def test_capture_native_samplerate_resamples_instead_of_forcing_16k(monkeypatch,
 
     def record(n, *, samplerate, channels, dtype, device):
         seen.update(n=n, sr=samplerate, channels=channels, device=device)
+        if samplerate == 16000:
+            raise RuntimeError("Unsupported sample rate")
         return np.full((n, 1), .003, dtype=np.float32)
 
     monkeypatch.setattr(sounddevice, "rec", record)
@@ -181,3 +183,31 @@ def test_device_selection_in_react_is_explicit():
     assert '"/voice/config", "POST", {input_device:micChoice}' in onboarding
     assert '"/onboarding/identity/text"' in onboarding
     assert "Aplicar elección" in onboarding
+
+
+def test_onboarding_restores_original_16k_mono_capture_when_supported(monkeypatch, tmp_path):
+    import sounddevice
+
+    calls = []
+
+    def record(n, *, samplerate, channels, dtype, device):
+        calls.append((n, samplerate, channels, device))
+        return np.full((n, channels), .006, dtype=np.float32)
+
+    monkeypatch.setattr(sounddevice, "rec", record)
+    monkeypatch.setattr(sounddevice, "wait", lambda: None)
+
+    class Audio:
+        _stream = None
+        input_device = 67
+        _input_device_samplerate = staticmethod(lambda _: 48000)
+        _resample = staticmethod(AudioManager._resample)
+
+    manager = OnboardingManager(
+        audio_manager=Audio(),
+        state_manager=OnboardingStateManager(tmp_path / "state.json")
+    )
+    audio = asyncio.run(manager._capture_audio_sample(duration=1.0))
+    assert audio is not None and audio.size == 16000
+    assert calls == [(16000, 16000, 1, 67)]
+    assert manager.get_status()["capture_diagnostics"]["phase"] == "completed"
