@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, Check, ChevronLeft, CircleDot, LoaderCircle, RefreshCw, ShieldCheck, Volume2, X } from "lucide-react";
+import { Activity, AlertTriangle, ArrowRight, Check, ChevronLeft, CircleDot, Cpu, Fingerprint, Gauge, LoaderCircle, Mic, Radio, RefreshCw, ShieldCheck, Sparkles, Volume2, Waves, X } from "lucide-react";
+import Orb from "./Orb";
 import "./Onboarding.css";
 
 type Status = {
@@ -14,6 +15,11 @@ type Status = {
   waiting_for_user?: boolean;
   is_running?: boolean;
   error?: string;
+  current_step_progress?: number;
+  instruction?: string;
+  last_error?: string;
+  waiting_for_user?: boolean;
+  is_running?: boolean;
 };
 type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
 type Props = { onClose: () => void; onComplete: () => void };
@@ -58,6 +64,8 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const failed = useMemo(() => new Set(status?.failed_steps ?? []), [status?.failed_steps]);
   const nextStage = stages.find(stage => !completed.has(stage.id));
   const allDone = stages.every(stage => completed.has(stage.id));
+  const stageIcons = [Sparkles, Fingerprint, Waves, Mic, Radio, Activity, ShieldCheck, Gauge, Cpu] as const;
+  const riskStages = new Set<StageId>(["biometric_training","microphone_setup","environmental_calibration","wake_word_setup","resistance_tests"]);
 
   const refresh = useCallback(async (chooseNext = false) => {
     const value = await request<Status>("/onboarding/status");
@@ -110,6 +118,24 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       setError(e instanceof Error ? e.message : "No se pudo confirmar.");
     } finally {
       setAcknowledging(false);
+    }
+  };
+
+  // Solo se consulta el estado: el sondeo JAMÁS ejecuta acciones de audio.
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      request<Status>("/onboarding/status").then(setStatus).catch(() => {});
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  const confirmVoiceResponse = async () => {
+    try {
+      await request("/onboarding/user_response", "POST");
+      setInfo("Respuesta recibida. JARVIS continúa con la etapa actual.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo registrar su respuesta.");
     }
   };
 
@@ -178,12 +204,13 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     <div className="onboard-backdrop-grid" aria-hidden="true" />
     <div className="onboard-frame">
       <header className="onboard-header">
-        <div className="onboard-mark"><span className="onboard-led" /> J.A.R.V.I.S <small>/ INITIALIZATION PROTOCOL</small></div>
-        <button className="onboard-close" type="button" onClick={onClose} disabled={running} title="Entrar a JARVIS sin ejecutar pruebas"><X size={18} /></button>
+        <div className="onboard-mark"><span className="onboard-led" /><span>J.A.R.V.I.S</span><small>/ PERSONAL INITIALIZATION</small></div>
+        <div className="onboard-header-actions"><span className="onboard-version"><span/> INTERFAZ REACT · NÚCLEO ACTIVO</span><button className="onboard-close" type="button" onClick={onClose} disabled={running} title="Volver al núcleo sin ejecutar pruebas" aria-label="Cerrar onboarding"><X size={18} /></button></div>
       </header>
       <div className="onboard-body">
         <aside className="onboard-steps" aria-label="Etapas de configuración">
-          <div className="onboard-steps-caption">SECUENCIA / 09</div>
+          <div className="onboard-steps-caption">PROTOCOLO DE ARRANQUE <span>01 — 09</span></div>
+          <div className="onboard-steps-intro">Una sola configuración. Su sistema conserva cada avance.</div>
           {stages.map((stage, index) => {
             const done = completed.has(stage.id);
             const isFailed = failed.has(stage.id);
@@ -194,7 +221,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               disabled={running || (locked && !done)}
               aria-current={selected === stage.id ? "step" : undefined}>
               <span className="onboard-step-num">{done ? <Check size={14}/> : isFailed ? "!" : String(index + 1).padStart(2,"0")}</span>
-              <span>{stage.title}</span>
+              <span className="onboard-step-label"><span>{stage.title}</span><small>{done ? "VERIFICADO" : selected===stage.id ? "MÓDULO ACTIVO" : isFailed ? "REVISIÓN REQUERIDA" : "EN ESPERA"}</small></span>
               {selected === stage.id && <CircleDot size={12} className="onboard-step-active"/>}
             </button>;
           })}
@@ -204,21 +231,45 @@ export default function Onboarding({ onClose, onComplete }: Props) {
           </div>
         </aside>
         <section className="onboard-main">
-          <div className="onboard-breadcrumb">PROTOCOLO DE INICIO <span>/</span> {String(stageIndex).padStart(2,"0")}</div>
-          <div className="onboard-emblem" aria-hidden="true"><div className="onboard-emblem-inner"><span>J</span></div><i/><i/></div>
+          <div className="onboard-breadcrumb"><span>JARVIS / SETUP</span><span>/</span> PROTOCOLO {String(stageIndex).padStart(2,"0")} <span className="onboard-breadcrumb-status">{running ? "· PROCESANDO" : "· SISTEMA PREPARADO"}</span></div>
+          <div className="onboard-visual">
+            <div className="onboard-hud-axis top"><span>INTELLIGENCE CORE</span><span>J.A.R.V.I.S / 0{stageIndex}</span></div>
+            <div className={"onboard-reactor" + (running ? " running" : "")} aria-hidden="true">
+              <div className="onboard-reactor-sweep"/>
+              <div className="onboard-reactor-ring r1"/>
+              <div className="onboard-reactor-ring r2"/>
+              <div className="onboard-reactor-ring r3"/>
+              <div className="onboard-reactor-canvas"><Orb state={running ? "thinking" : "standby"} amplitude={running ? 0.24 : 0.04}/></div>
+              <div className="onboard-reactor-node n1"/><div className="onboard-reactor-node n2"/>
+            </div>
+            <div className="onboard-hud-axis bottom"><span><i/> CORE SYNC {running ? "IN PROGRESS" : "READY"}</span><span>{Math.round(status?.progress_percent ?? 0)}% // CONFIGURATION</span></div>
+          </div>
           <div className="onboard-content">
-            <p className="onboard-kicker">CONFIGURACIÓN PERSONAL · ETAPA {String(stageIndex).padStart(2,"0")}</p>
+            <p className="onboard-kicker"><span className="onboard-kicker-icon">{(() => {const Icon = stageIcons[stageIndex - 1]; return <Icon size={13}/>})()}</span> CONFIGURACIÓN PERSONAL · ETAPA {String(stageIndex).padStart(2,"0")}</p>
             <h1 id="onboard-title">{status?.is_completed ? "Sistema configurado" : stageIndex === 1 ? "Bienvenido a JARVIS." : active.title}</h1>
             <p className="onboard-description">{status?.is_completed
               ? "La configuración inicial ya está completada. Puede entrar al núcleo o reiniciar voluntariamente el asistente de configuración."
               : active.detail}</p>
             {stageIndex === 1 && !status?.is_completed &&
-              <p className="onboard-subtext">Esta bienvenida precede a la interfaz principal. Su progreso se conserva aunque cierre la ventana o reinicie JARVIS.</p>}
+              <p className="onboard-subtext">No necesita configurar todo de nuevo. JARVIS consultará sus preferencias guardadas y solo realizará acciones cuando usted lo autorice.</p>}
+            <div className="onboard-status-strip" aria-label="Estado de la configuración">
+              <span><ShieldCheck size={13}/> PERFIL LOCAL</span>
+              <span><Activity size={13}/> {completed.size}/{stages.length} SISTEMAS LISTOS</span>
+              <span><Cpu size={13}/> {status?.user_name ? "IDENTIDAD: "+status.user_name : "IDENTIDAD PENDIENTE"}</span>
+            </div>
             {!status?.is_completed && <div className="onboard-safety">
-              <Volume2 size={17}/><span>La ejecución de esta etapa puede reproducir la voz de JARVIS{stageIndex > 1 ? " y usar micrófono o dispositivos de audio" : ""}. Solo comienza cuando usted pulse el botón.</span>
+              <Volume2 size={17}/><span>{riskStages.has(selected)
+                ? "Esta etapa usa dispositivos de audio y puede capturar su voz. Solo comenzará al pulsar «Ejecutar esta etapa»."
+                : "El onboarding no modifica dispositivos al abrirse. Esta etapa puede reproducir la voz de JARVIS solamente al ejecutarla."}</span>
+            </div>}
+            {running && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
+              <span><Radio size={13}/> INSTRUCCIÓN EN CURSO</span>
+              <p>{status.instruction}</p>
+              {status.waiting_for_user && <button type="button" onClick={confirmVoiceResponse}>Ya he respondido <Check size={14}/></button>}
             </div>}
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
-            {!!error && <div className="onboard-alert error"><AlertTriangle size={17}/> <span>{error}</span></div>}
+            {!!error && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{error}</span></div>}
+            {!error && status?.last_error && running && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
             {!!info && !error && <div className="onboard-alert success"><ShieldCheck size={17}/><span>{info}</span></div>}
             {running && status?.waiting_for_user && <div className="onboard-ready-panel">
               <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
@@ -241,7 +292,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             </div>}
           </div>
           <div className="onboard-bottom-actions">
-            <span><ShieldCheck size={14}/> ESTADO PERSISTENTE / BACKEND LOCAL</span>
+            <span><ShieldCheck size={14}/> CONFIGURACIÓN PERSISTENTE · SIN CAMBIOS AUTOMÁTICOS</span>
             <div>
               <button type="button" onClick={() => {setError("");setInfo("");setLoading(true);refresh().catch(e=>setError(String(e))).finally(()=>setLoading(false));}} disabled={running || loading}><RefreshCw size={13}/> Actualizar</button>
               <button type="button" onClick={reset} disabled={running || loading}><ChevronLeft size={13}/> Reiniciar configuración</button>
@@ -249,7 +300,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
           </div>
         </section>
       </div>
-      <footer className="onboard-footer">JARVIS PERSONAL <span>CONFIGURATION INTERFACE // REACT</span> LOCAL / PRIVADO</footer>
+      <footer className="onboard-footer"><span>JARVIS PERSONAL · INITIALIZATION INTERFACE</span><span>POWERED BY REACT / WEBGL</span><span>LOCAL · PRIVADO</span></footer>
     </div>
   </div>;
 }
