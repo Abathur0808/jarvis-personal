@@ -7,7 +7,7 @@ import queue
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -17,10 +17,14 @@ from backend.voice.onboarding.state import (
     OnboardingStatus,
     OnboardingStep,
 )
-from backend.voice.speaker.verification import SpeakerVerifier
-from backend.voice.speaker.profiles import SpeakerProfileManager
-from backend.voice.vad.silero import SileroVAD
-from backend.voice.audio import AudioManager
+
+# No cargar bibliotecas ni modelos de audio al mostrar la bienvenida.
+# Los tipos se resuelven sin importar torch, torchaudio ni Silero en runtime.
+if TYPE_CHECKING:
+    from backend.voice.speaker.verification import SpeakerVerifier
+    from backend.voice.speaker.profiles import SpeakerProfileManager
+    from backend.voice.vad.silero import SileroVAD
+    from backend.voice.audio import AudioManager
 
 
 @dataclass
