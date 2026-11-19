@@ -121,6 +121,23 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     }
   };
 
+  const recover = async () => {
+    if (!status?.available || running || status.status !== "failed") return;
+    setRunning(true);
+    setError("");
+    setInfo("");
+    try {
+      const result = await request<Result>("/onboarding/recover", "POST");
+      if (!result.success) throw new Error(result.error || "No se pudo recuperar el progreso.");
+      await refresh(true);
+      setInfo("Progreso recuperado. Los pasos realizados y los ajustes de voz permanecen guardados.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo reanudar la configuración.");
+    } finally {
+      setRunning(false);
+    }
+  };
+
   const executeStep = async () => {
     if (!status?.available || running || status.is_completed) return;
     setRunning(true);
@@ -202,7 +219,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const active = stages.find(stage => stage.id === selected) ?? stages[0];
   const stageIndex = stages.findIndex(stage => stage.id === active.id) + 1;
   const blocked = Boolean(nextStage && nextStage.id !== selected && !completed.has(selected));
-  const canExecute = status?.available && !status?.is_completed && !blocked && !running && !loading;
+  const canExecute = status?.available && status?.status !== "failed" && !status?.is_completed && !blocked && !running && !loading;
 
   return <div className="onboard-shell" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
     <div className="onboard-backdrop-grid" aria-hidden="true" />
@@ -271,6 +288,9 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               <p>{status.instruction}</p>
               {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Estoy listo para responder <Check size={14}/></button>}
             </div>}
+            {status?.status === "failed" && <div className="onboard-alert onboard-recover-note" role="status">
+              <ShieldCheck size={17}/><span>JARVIS conserva {completed.size} etapas de una configuración anterior que se interrumpió. Puede recuperarlas sin reiniciar el asistente ni volver a calibrar sus dispositivos.</span>
+            </div>}
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
             {!!error && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{error}</span></div>}
             {!error && status?.last_error && running && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
@@ -284,6 +304,8 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             {!loading && <div className="onboard-actions">
               {status?.is_completed
                 ? <button type="button" className="onboard-primary" onClick={onClose}>Entrar al núcleo <ArrowRight size={16}/></button>
+                : status?.status === "failed"
+                  ? <button type="button" className="onboard-primary" onClick={recover} disabled={running}>{running ? <LoaderCircle size={16} className="onboard-spin"/> : <RefreshCw size={16}/>} Recuperar progreso guardado</button>
                 : allDone
                   ? <button type="button" className="onboard-primary" onClick={finish} disabled={running}>{running ? <LoaderCircle size={16} className="onboard-spin"/> : <Check size={16}/>} Confirmar finalización</button>
                   : completed.has(selected)
@@ -292,7 +314,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                       {running ? <LoaderCircle size={16} className="onboard-spin"/> : <ArrowRight size={16}/>}
                       {running ? "Ejecutando etapa…" : blocked ? "Complete las etapas anteriores" : "Ejecutar esta etapa"}
                     </button>}
-              {!status?.is_completed && !allDone && !completed.has(selected) && !blocked && selected !== "welcome" && selected !== "completion" &&
+              {!status?.is_completed && status?.status !== "failed" && !allDone && !completed.has(selected) && !blocked && selected !== "welcome" && selected !== "completion" &&
                 <button type="button" className="onboard-omit" onClick={skipStep} disabled={running}>Omitir sin modificar ajustes</button>}
               <button type="button" className="onboard-secondary" onClick={onClose} disabled={running}>Entrar a JARVIS</button>
             </div>}
