@@ -161,91 +161,94 @@ class OnboardingManager:
         self,
         duration: float = 3.0,
         sample_rate: int = 16000,
+        *,
+        require_voice: bool = True,
     ) -> np.ndarray | None:
-        """Captura una muestra de audio real usando el AudioManager.
-        
-        Args:
-            duration: Duración de la captura en segundos
-            sample_rate: Tasa de muestreo
-            
-        Returns:
-            Array numpy con el audio capturado o None si falla
+        """Captura desde el dispositivo YA seleccionado, a frecuencia válida.
+
+        Cuando JARVIS ya escucha, toma el PCM de su mismo stream (16k);
+        no abre un segundo micrófono concurrente. Cuando no hay captura
+        continua, graba explícitamente a la frecuencia NATIVA del equipo,
+        remuestreando después. Nunca cambia dispositivos ni AEC.
         """
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available")
+        manager = self._audio_manager
+        if manager is None:
+            self._show_error("El motor de audio no está disponible.")
             return None
-        
         try:
-            # Usar sounddevice directamente para captura simple
-            import sounddevice as sd
-            
-            # Obtener dispositivo de entrada configurado
-            device = self._audio_manager.input_device
-            if device is None:
-                device = sd.default.device[0]
-            
-            # Capturar audio
-            num_samples = int(sample_rate * duration)
-            audio_data = sd.rec(
-                num_samples,
-                samplerate=sample_rate,
-                channels=1,
-                dtype='float32',
-                device=device
-            )
-            sd.wait()  # Esperar a que termine la grabación
-            
-            audio_array = audio_data.flatten()
-            
-            # Validar calidad del audio
-            if not self._validate_audio_quality(audio_array, sample_rate):
-                self._show_error("Audio quality too low. Please speak louder and clearer.")
+            stream = getattr(manager, "_stream", None)
+            if stream is not None and bool(getattr(stream, "active", False)):
+                audio = await asyncio.to_thread(
+                    manager.record_from_active_capture, duration
+                )
+                input_rate = int(getattr(manager, "sample_rate", sample_rate))
+            else:
+                import sounddevice as sd
+
+                device = manager.input_device
+                native = manager._input_device_samplerate(device)
+                native_sr = int(round(native or sample_rate))
+                if native_sr < 8000:
+                    raise RuntimeError("Frecuencia nativa de micrófono inválida")
+
+                def capture() -> np.ndarray:
+                    recording = sd.rec(
+                        max(1, int(native_sr * duration)),
+                        samplerate=native_sr,
+                        channels=1,
+                        dtype="float32",
+                        device=device,
+                    )
+                    sd.wait()
+                    return np.asarray(recording, dtype=np.float32).reshape(-1)
+
+                audio = await asyncio.to_thread(capture)
+                input_rate = native_sr
+
+            if input_rate != sample_rate:
+                audio = manager._resample(audio, input_rate, sample_rate)
+            audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if not self._validate_audio_quality(
+                audio, sample_rate, require_voice=require_voice
+            ):
+                rms = float(np.sqrt(np.mean(audio.astype(np.float64)**2))) if audio.size else 0.0
+                self._show_error(
+                    f"Captura recibida, pero sin voz suficiente (RMS {rms:.4f}). "
+                    "Compruebe el micrófono activo y hable durante la grabación."
+                    if require_voice else "No se recibieron muestras de micrófono válidas."
+                )
                 return None
-            
-            return audio_array
-        
+            return audio
         except Exception as exc:
-            self._show_error(f"Audio capture failed: {exc}")
+            self._show_error(
+                f"Fallo al capturar audio del micrófono seleccionado: {exc}"
+            )
             return None
-    
+
     def _validate_audio_quality(
         self,
         audio: np.ndarray,
         sample_rate: int,
+        *,
+        require_voice: bool = True,
     ) -> bool:
-        """Valida la calidad del audio capturado.
-        
-        Args:
-            audio: Array numpy con el audio
-            sample_rate: Tasa de muestreo
-            
-        Returns:
-            True si el audio es de calidad suficiente
+        """Distingue silencio ambiental válido de muestra hablada.
+
+        El micrófono del usuario puede generar voz ~0.003 RMS; el límite
+        anterior 0.01 descartaba voz audible real.
         """
-        if audio is None or len(audio) == 0:
+        if audio is None or audio.size < sample_rate // 2:
             return False
-        
-        # Verificar duración mínima (0.5 segundos)
-        duration = len(audio) / sample_rate
-        if duration < 0.5:
+        if not np.all(np.isfinite(audio)):
             return False
-        
-        # Verificar nivel de señal (RMS)
-        rms = np.sqrt(np.mean(audio ** 2))
-        if rms < 0.01:  # Muy bajo
+        peak = float(np.max(np.abs(audio)))
+        if peak > 1.05:
             return False
-        
-        # Verificar clipping (valores fuera de [-1, 1])
-        peak = np.max(np.abs(audio))
-        if peak > 1.0:
-            return False
-        
-        # Verificar que no sea silencio puro
-        if np.all(audio == 0):
-            return False
-        
-        return True
-    
+        if not require_voice:
+            return True  # Silencio real es el resultado esperado en entorno.
+        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+        return rms >= 0.0007 and peak >= 0.003
+
     async def start_onboarding(self) -> OnboardingResult:
         """Inicia el proceso de onboarding completo."""
         if self._is_running:
@@ -663,7 +666,9 @@ class OnboardingManager:
             return
         
         # Capturar audio ambiental (silencio)
-        ambient_audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        ambient_audio = await self._capture_audio_sample(
+            duration=5.0, sample_rate=16000, require_voice=False
+        )
         
         if ambient_audio is None:
             self._show_error("No pude capturar el audio ambiental")
