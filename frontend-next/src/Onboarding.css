@@ -220,3 +220,9 @@
 }
 .onboard-device-controls button:disabled{opacity:.38;cursor:not-allowed}
 @media(max-width:540px){.onboard-device-controls{flex-direction:column}.onboard-device-heading{letter-spacing:.4px;flex-wrap:wrap}}
+
+.onboard-device-test{display:flex;align-items:center;gap:12px;margin-top:11px;flex-wrap:wrap}
+.onboard-device-test button{padding:9px 12px;color:#d5f2ff;border:1px solid #2aa8e8;background:linear-gradient(90deg,#093e74,#0b234e);border-radius:3px;font:10px 'DM Mono',monospace}
+.onboard-device-test button:hover:not(:disabled){border-color:#4fdbff;box-shadow:0 0 12px #0b83d555}
+.onboard-device-test button:disabled{opacity:.45}
+.onboard-device-test small{flex:1;min-width:150px;margin-top:0}
