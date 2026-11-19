@@ -1663,7 +1663,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     detail=f"onboarding_step_out_of_order: {expected.value if expected else 'finished'}",
                 )
 
-            if step in (OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS):
+            if (step == OnboardingStep.BIOMETRIC_TRAINING or
+                (step == OnboardingStep.RESISTANCE_TESTS and manager.state.primary_speaker_id)):
                 _ensure_onboarding_speakers()
             result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
