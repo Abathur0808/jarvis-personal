@@ -1528,6 +1528,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 state_manager.start_onboarding()
             return {"success": True, "status": manager.state.status.value}
 
+        @app.post("/onboarding/recover")
+        async def onboarding_recover() -> dict[str, Any]:
+            """Retoma un onboarding fallido sin borrar progreso ni tocar audio."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            if manager.state.status == OnboardingStatus.COMPLETED:
+                return {"success": False, "error": "already_completed"}
+            if manager.state.status == OnboardingStatus.FAILED:
+                manager._state_manager.recover_failed_onboarding()
+            elif manager.state.status == OnboardingStatus.PAUSED:
+                manager._state_manager.resume_onboarding()
+            elif manager.state.status == OnboardingStatus.NOT_STARTED:
+                manager._state_manager.start_onboarding()
+            return {"success": True, "status": manager.get_status()}
+
         @app.post("/onboarding/finish")
         async def onboarding_finish() -> dict[str, Any]:
             """Finaliza solo cuando todas las etapas quedaron completadas."""
