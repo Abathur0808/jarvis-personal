@@ -1500,18 +1500,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         
         @app.post("/onboarding/start")
         async def onboarding_start() -> dict[str, Any]:
-            """Inicia el proceso de onboarding."""
-            _init_onboarding_components()
-            if app.state.onboarding_manager is None:
-                raise HTTPException(status_code=503, detail="onboarding_not_available")
-            
-            result = await app.state.onboarding_manager.start_onboarding()
-            return {
-                "success": result.success,
-                "message": result.message,
-                "error": result.error,
-                "data": result.data,
-            }
+            """Alias seguro de /begin (compatibilidad).
+
+            La ruta antigua ejecutaba TODAS las pruebas de voz en serie.
+            Iniciar la interfaz nunca debe arrancar grabaciones/calibración.
+            """
+            return await onboarding_begin()
         
         @app.post("/onboarding/begin")
         async def onboarding_begin() -> dict[str, Any]:
@@ -1567,7 +1561,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 raise HTTPException(status_code=400, detail=f"Invalid step: {step_name}")
             
-            result = await app.state.onboarding_manager.run_single_step(step)
+            manager = app.state.onboarding_manager
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            expected = next(
+                (s for s in OnboardingStep if s not in manager.state.completed_steps),
+                None,
+            )
+            if expected != step:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"onboarding_step_out_of_order: {expected.value if expected else 'finished'}",
+                )
+
+            result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
             # excepción. No reportarlo como exitoso a la interfaz.
             state = app.state.onboarding_manager.state
