@@ -105,6 +105,10 @@ class AudioManager:
         # justo antes de stream.start(), cerrando la carrera entre la
         # asignación de _play_stream y el inicio efectivo del stream.
         self._play_abort = threading.Event()
+        # Telemetría visual MARK VIII: amplitud del PCM realmente emitido.
+        # Solo datos escalares, sin audio ni cambio de ruta del hardware.
+        self._output_level = 0.0
+        self._output_last_ts = 0.0
         # MARK 7.10.3-B: detección de clipping para monitoreo.
         self._clipping_detected = False
         self._clipping_count = 0
@@ -502,6 +506,11 @@ class AudioManager:
                                 chunk, (0, frames - chunk.size)
                             )
                         outdata[:, 0] = chunk
+                        # Suavizado a ritmo del callback físico de salida.
+                        # 1024 muestras @48k -> ~21 ms; coste pequeño y constante.
+                        rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2))) if chunk.size else 0.0
+                        self._output_level = 0.48 * self._output_level + 0.52 * min(1.0, rms * 12.0)
+                        self._output_last_ts = time.monotonic()
                         state["pos"] = start + frames
                         # Avanzar la referencia al mismo ritmo que la salida.
                         end = state["pos"] * ratio
@@ -561,6 +570,16 @@ class AudioManager:
                     if self._play_stream is stream:
                         self._play_stream = None
                 raise AudioError(f"error al reproducir audio: {exc}") from exc
+
+    @property
+    def output_level(self) -> float:
+        """Nivel visual normalizado del audio realmente emitido (0..1).
+
+        Silencio y pausas entre chunks devuelven 0; no exponer PCM.
+        """
+        if time.monotonic() - self._output_last_ts > 0.16:
+            return 0.0
+        return max(0.0, min(1.0, self._output_level))
 
     def is_playing(self) -> bool:
         """True si hay un OutputStream de reproducción activo.
