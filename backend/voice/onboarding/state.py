@@ -42,6 +42,7 @@ class OnboardingState:
     current_step: OnboardingStep = OnboardingStep.WELCOME
     completed_steps: set[OnboardingStep] = field(default_factory=set)
     failed_steps: set[OnboardingStep] = field(default_factory=set)
+    skipped_steps: set[OnboardingStep] = field(default_factory=set)
     
     # Datos del usuario
     user_name: str | None = None
@@ -75,6 +76,7 @@ class OnboardingState:
             "current_step": self.current_step.value,
             "completed_steps": [s.value for s in self.completed_steps],
             "failed_steps": [s.value for s in self.failed_steps],
+            "skipped_steps": [s.value for s in self.skipped_steps],
             "user_name": self.user_name,
             "user_id": self.user_id,
             "selected_input_device": self.selected_input_device,
@@ -98,6 +100,7 @@ class OnboardingState:
             current_step=OnboardingStep(data.get("current_step", "welcome")),
             completed_steps=set(OnboardingStep(s) for s in data.get("completed_steps", [])),
             failed_steps=set(OnboardingStep(s) for s in data.get("failed_steps", [])),
+            skipped_steps=set(OnboardingStep(s) for s in data.get("skipped_steps", [])),
             user_name=data.get("user_name"),
             user_id=data.get("user_id"),
             selected_input_device=data.get("selected_input_device"),
@@ -117,6 +120,7 @@ class OnboardingState:
         """Marca un paso como completado."""
         self.completed_steps.add(step)
         self.failed_steps.discard(step)
+        self.skipped_steps.discard(step)
         self.last_updated = time.time()
         self._update_progress()
     
@@ -124,6 +128,7 @@ class OnboardingState:
         """Marca un paso como fallido."""
         self.failed_steps.add(step)
         self.completed_steps.discard(step)
+        self.skipped_steps.discard(step)
         self.last_updated = time.time()
     
     def _update_progress(self) -> None:
@@ -147,6 +152,7 @@ class OnboardingState:
         self.current_step = OnboardingStep.WELCOME
         self.completed_steps.clear()
         self.failed_steps.clear()
+        self.skipped_steps.clear()
         self.user_name = None
         self.user_id = None
         self.selected_input_device = None
@@ -244,6 +250,15 @@ class OnboardingStateManager:
         self._state.mark_step_failed(step)
         self._save_state()
     
+    def skip_step(self, step: OnboardingStep) -> None:
+        """Registra una omisión voluntaria sin certificar pruebas físicas."""
+        self._state.completed_steps.add(step)
+        self._state.failed_steps.discard(step)
+        self._state.skipped_steps.add(step)
+        self._state.last_updated = time.time()
+        self._state._update_progress()
+        self._save_state()
+
     def set_user_info(self, name: str, user_id: str) -> None:
         """Establece información del usuario."""
         self._state.user_name = name
