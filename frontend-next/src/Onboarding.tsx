@@ -9,6 +9,7 @@ type Status = {
   current_step?: string;
   completed_steps?: string[];
   failed_steps?: string[];
+  skipped_steps?: string[];
   progress_percent?: number;
   user_name?: string | null;
   is_completed?: boolean;
@@ -60,6 +61,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [acknowledging, setAcknowledging] = useState(false);
   const completed = useMemo(() => new Set(status?.completed_steps ?? []), [status?.completed_steps]);
   const failed = useMemo(() => new Set(status?.failed_steps ?? []), [status?.failed_steps]);
+  const skipped = useMemo(() => new Set(status?.skipped_steps ?? []), [status?.skipped_steps]);
   const nextStage = stages.find(stage => !completed.has(stage.id));
   const allDone = stages.every(stage => completed.has(stage.id));
   const stageIcons = [Sparkles, Fingerprint, Waves, Mic, Radio, Activity, ShieldCheck, Gauge, Cpu] as const;
@@ -143,6 +145,28 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     }
   };
 
+  const skipStep = async () => {
+    if (!status?.available || running || status.is_completed || blocked || selected === "welcome" || selected === "completion") return;
+    if (!window.confirm("¿Omitir esta etapa sin realizar sus pruebas? Se conservarán las configuraciones existentes y la etapa quedará registrada como OMITIDA, no verificada.")) return;
+    setRunning(true);
+    setError("");
+    setInfo("");
+    try {
+      if (status.status === "not_started" || status.status === "paused") {
+        const begun = await request<Result>("/onboarding/begin", "POST");
+        if (!begun.success) throw new Error(begun.error || "No se pudo iniciar la configuración.");
+      }
+      const result = await request<Result>("/onboarding/skip/" + selected, "POST");
+      if (!result.success) throw new Error(result.error || "No se pudo omitir esta etapa.");
+      await refresh(true);
+      setInfo("Etapa omitida sin cambiar su configuración actual.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo omitir la etapa.");
+    } finally {
+      setRunning(false);
+    }
+  };
+
   const finish = async () => {
     if (running || !status?.available || !allDone) return;
     setRunning(true);
@@ -196,12 +220,12 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             const isFailed = failed.has(stage.id);
             const locked = Boolean(nextStage && index > stages.findIndex(s => s.id === nextStage.id));
             return <button type="button" key={stage.id}
-              className={"onboard-step" + (selected === stage.id ? " current" : "") + (done ? " done" : "")}
+              className={"onboard-step" + (selected === stage.id ? " current" : "") + (done ? " done" : "") + (skipped.has(stage.id) ? " skipped" : "")}
               onClick={() => { setSelected(stage.id); setError(""); setInfo(""); }}
               disabled={running || (locked && !done)}
               aria-current={selected === stage.id ? "step" : undefined}>
-              <span className="onboard-step-num">{done ? <Check size={14}/> : isFailed ? "!" : String(index + 1).padStart(2,"0")}</span>
-              <span className="onboard-step-label"><span>{stage.title}</span><small>{done ? "VERIFICADO" : selected===stage.id ? "MÓDULO ACTIVO" : isFailed ? "REVISIÓN REQUERIDA" : "EN ESPERA"}</small></span>
+              <span className="onboard-step-num">{skipped.has(stage.id) ? "—" : done ? <Check size={14}/> : isFailed ? "!" : String(index + 1).padStart(2,"0")}</span>
+              <span className="onboard-step-label"><span>{stage.title}</span><small>{skipped.has(stage.id) ? "OMITIDO" : done ? "VERIFICADO" : selected===stage.id ? "MÓDULO ACTIVO" : isFailed ? "REVISIÓN REQUERIDA" : "EN ESPERA"}</small></span>
               {selected === stage.id && <CircleDot size={12} className="onboard-step-active"/>}
             </button>;
           })}
@@ -234,7 +258,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               <p className="onboard-subtext">No necesita configurar todo de nuevo. JARVIS consultará sus preferencias guardadas y solo realizará acciones cuando usted lo autorice.</p>}
             <div className="onboard-status-strip" aria-label="Estado de la configuración">
               <span><ShieldCheck size={13}/> PERFIL LOCAL</span>
-              <span><Activity size={13}/> {completed.size}/{stages.length} SISTEMAS LISTOS</span>
+              <span><Activity size={13}/> {completed.size}/{stages.length} ETAPAS RESUELTAS</span>
               <span><Cpu size={13}/> {status?.user_name ? "IDENTIDAD: "+status.user_name : "IDENTIDAD PENDIENTE"}</span>
             </div>
             {!status?.is_completed && <div className="onboard-safety">
@@ -268,6 +292,8 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                       {running ? <LoaderCircle size={16} className="onboard-spin"/> : <ArrowRight size={16}/>}
                       {running ? "Ejecutando etapa…" : blocked ? "Complete las etapas anteriores" : "Ejecutar esta etapa"}
                     </button>}
+              {!status?.is_completed && !allDone && !completed.has(selected) && !blocked && selected !== "welcome" && selected !== "completion" &&
+                <button type="button" className="onboard-omit" onClick={skipStep} disabled={running}>Omitir sin modificar ajustes</button>}
               <button type="button" className="onboard-secondary" onClick={onClose} disabled={running}>Entrar a JARVIS</button>
             </div>}
           </div>
