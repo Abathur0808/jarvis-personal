@@ -408,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         thread_id=thread_id,
                         is_minor=profile.is_minor,
                         allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name(user_id),
                     )
 
                 def _voice_chat_stream(user_id: str, text: str, thread_id: str | None = None):
@@ -425,6 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         thread_id=thread_id,
                         is_minor=profile.is_minor,
                         allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name(user_id),
                     )
 
                 voice_cfg.tts_provider = tts_provider
