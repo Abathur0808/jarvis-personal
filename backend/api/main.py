@@ -1094,33 +1094,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/voice/test/mic")
     async def voice_test_mic(duration_s: float = 1.5) -> dict[str, Any]:
-        """Prueba de entrada: captura breve del micrófono configurado y
-        devuelve nivel pico/RMS. No almacena audio."""
+        """Prueba de entrada sin alterar dispositivos ni duplicar el stream.
+
+        Utiliza el mismo micrófono y remuestreo que JARVIS; cuando la
+        captura continua no está activa abre temporalmente a frecuencia
+        nativa del dispositivo. No guarda audio.
+        """
         voice = _voice()
         import numpy as _np
         import sounddevice as _sd
 
-        device = voice.config.input_device
-        sr = voice.config.sample_rate
-        try:
+        duration_s = max(0.5, min(float(duration_s), 8.0))
+        audio_manager = voice._audio
+
+        def _record() -> _np.ndarray:
+            stream = getattr(audio_manager, "_stream", None)
+            if stream is not None and bool(getattr(stream, "active", False)):
+                return audio_manager.record_from_active_capture(duration_s)
+            device = audio_manager.input_device
+            native = audio_manager._input_device_samplerate(device)
+            native_sr = int(round(native or voice.config.sample_rate))
             rec = _sd.rec(
-                int(duration_s * sr), samplerate=sr, channels=1,
-                dtype="float32", device=device,
+                int(duration_s * native_sr),
+                samplerate=native_sr,
+                channels=1,
+                dtype="float32",
+                device=device,
             )
             _sd.wait()
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"fallo al capturar: {exc}") from exc
-        data = _np.asarray(rec, dtype=_np.float32).ravel()
-        peak = float(_np.abs(data).max()) if data.size else 0.0
+            return _np.asarray(rec, dtype=_np.float32).reshape(-1)
+
+        try:
+            data = await asyncio.to_thread(_record)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Fallo de captura con micrófono activo: {exc}"
+            ) from exc
+        peak = float(_np.max(_np.abs(data))) if data.size else 0.0
         rms = float(_np.sqrt(_np.mean(data.astype(_np.float64) ** 2))) if data.size else 0.0
         return {
             "ok": True,
-            "device_index": device,
+            "device_index": audio_manager.input_device,
             "duration_s": duration_s,
             "samples": int(data.size),
-            "peak": round(peak, 4),
-            "rms": round(rms, 4),
-            "heard": peak > 0.01,
+            "peak": round(peak, 5),
+            "rms": round(rms, 5),
+            "heard": rms >= 0.0007 and peak >= 0.003,
+            "source": "active_stream" if getattr(audio_manager, "_stream", None) is not None else "native_capture",
         }
 
     @app.post("/voice/test/speaker")
