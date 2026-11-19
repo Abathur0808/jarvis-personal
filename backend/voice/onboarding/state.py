@@ -14,9 +14,9 @@ class OnboardingStep(Enum):
     """Pasos del proceso de onboarding."""
     
     WELCOME = "welcome"
+    MICROPHONE_SETUP = "microphone_setup"
     IDENTITY = "identity"
     BIOMETRIC_TRAINING = "biometric_training"
-    MICROPHONE_SETUP = "microphone_setup"
     ENVIRONMENTAL_CALIBRATION = "environmental_calibration"
     WAKE_WORD_SETUP = "wake_word_setup"
     RESISTANCE_TESTS = "resistance_tests"
