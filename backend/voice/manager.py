@@ -3482,6 +3482,12 @@ class VoiceManager:
             "metrics": dict(self.metrics),
             "last_stage_ms": dict(self.last_stage_ms),
             "mic_level": round(self._mic_level, 4),
+            # Audio realmente reproducido por el altavoz: silencio=0,
+            # independiente de Fish/Edge/Piper y sin retornar muestras PCM.
+            "output_level": round(
+                float(getattr(self._audio, "output_level", 0.0))
+                if self.state.state.value == "speaking" else 0.0, 4
+            ),
             "cycle_log": list(self._cycle_log[-50:]),
         }
 
