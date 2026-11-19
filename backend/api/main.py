@@ -1570,11 +1570,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             result = await app.state.onboarding_manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
             # excepción. No reportarlo como exitoso a la interfaz.
-            failed = step in app.state.onboarding_manager.state.failed_steps
+            state = app.state.onboarding_manager.state
+            failed = step in state.failed_steps
+            completed = step in state.completed_steps
             return {
-                "success": result.success and not failed,
+                "success": result.success and completed and not failed,
                 "message": result.message,
-                "error": result.error or ("step_failed" if failed else None),
+                "error": result.error or ("step_failed" if failed else "step_incomplete" if not completed else None),
                 "data": result.data,
             }
         
