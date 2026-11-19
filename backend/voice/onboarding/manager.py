@@ -1234,7 +1234,11 @@ class OnboardingManager:
         overall_score = diagnostics.get("overall_score", 0.0)
         
         # Determinar si el onboarding fue exitoso
-        completed_steps = len(self._state_manager.state.completed_steps)
+        # Las omisiones son progreso del asistente, no certificaciones.
+        completed_steps = len(
+            self._state_manager.state.completed_steps
+            - self._state_manager.state.skipped_steps
+        )
         total_steps = len(OnboardingStep)
         success_rate = completed_steps / total_steps
         
@@ -1436,6 +1440,7 @@ class OnboardingManager:
             "current_step_progress": state.current_step_progress,
             "completed_steps": [s.value for s in state.completed_steps],
             "failed_steps": [s.value for s in state.failed_steps],
+            "skipped_steps": [s.value for s in state.skipped_steps],
             "user_name": state.user_name,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
@@ -1446,5 +1451,7 @@ class OnboardingManager:
         }
     
     def reset_onboarding(self) -> None:
-        """Reinicia el onboarding."""
+        """Reinicia el onboarding (sin tocar perfiles ni audio existentes)."""
+        self._last_instruction = ""
+        self._last_setup_error = ""
         self._state_manager.reset_onboarding()
