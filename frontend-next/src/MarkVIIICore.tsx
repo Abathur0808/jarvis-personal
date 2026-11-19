@@ -16,6 +16,7 @@ type Props = {
   onToggleVoice: () => void;
   onPushToTalk: () => void;
   onToggleChat: () => void;
+  onOpenOnboarding: () => void;
   children?: ReactNode;
 };
 
@@ -29,7 +30,7 @@ const clamp = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 
 
 export default function MarkVIIICore({
   state, amplitude, micLevel, provider, ttsProvider, connected, voiceAvailable,
-  listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, children,
+  listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, children,
 }: Props) {
   const speaking = state === "speaking";
   const hearing = state === "listening";
@@ -46,7 +47,7 @@ export default function MarkVIIICore({
     <div className="m8-nebula" aria-hidden="true" />
     <div className="m8-top-caption">
       <div><span className="m8-line-glow" /><span className="m8-superlabel">J.A.R.V.I.S</span><small>PERSONAL INTELLIGENCE SYSTEM</small></div>
-      <div className="m8-revision">NÚCLEO <i/> <strong>MARK VIII</strong></div>
+      <div className="m8-revision">NÚCLEO <i/> <strong>MARK VIII</strong><button className="m8-onboarding-shortcut" onClick={onOpenOnboarding}>CONFIGURACIÓN INICIAL</button></div>
     </div>
 
     <div className="m8-center">
