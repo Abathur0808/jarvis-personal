@@ -2934,10 +2934,14 @@ class VoiceManager:
         first_play_t: float | None = None
         last_fragment_t: float | None = None
         fragment_gaps: list[float] = []
+        carry_item = None  # chunk con otra frecuencia, preservado fuera de la cola
         try:
             while True:
                 try:
-                    item = synth_q.get(timeout=0.2)
+                    if carry_item is not None:
+                        item, carry_item = carry_item, None
+                    else:
+                        item = synth_q.get(timeout=0.2)
                 except queue.Empty:
                     if self._speak_cancel.is_set():
                         break
@@ -2992,55 +2996,31 @@ class VoiceManager:
                     fragment_gaps.append(gap_ms)
                     self.metrics["fragment_gap_ms"] = gap_ms
                 last_fragment_t = current_t
-                # Batch de reproducción mejorado: esperar un tiempo
-                # razonable por chunks adicionales antes de reproducir.
-                # Esto reduce las pausas entre fragmentos TTS.
+                # Agrupar sin pérdida: TODO fragmento consumido debe sonar.
+                # El código anterior podía consumir un EOS y descartar audio
+                # pequeño al intentar reinsertarlo en una cola limitada.
                 parts = [audio]
                 batch_samples = int(audio.size)
                 end_after = False
-                pending_item = None
-                max_batch_samples = int(sr * 4.0)  # 4 segundos de audio
-                max_parts = 20  # Aumentar límite de partes
-                batch_wait_ms = 200  # Esperar hasta 200ms por más chunks
-                min_batch_samples = int(sr * 0.5)  # Mínimo 0.5s para considerar batch
-                
-                # Intentar obtener más chunks con timeout
-                batch_start = time.perf_counter()
+                max_batch_samples = int(sr * 1.5)
+                max_parts = 8
                 while len(parts) < max_parts and batch_samples < max_batch_samples:
                     try:
-                        # Usar timeout en lugar de get_nowait para esperar chunks
-                        nxt = synth_q.get(timeout=batch_wait_ms / 1000.0)
+                        nxt = synth_q.get(timeout=0.05)
                     except queue.Empty:
-                        # Timeout: no hay más chunks disponibles, reproducir lo que tenemos
                         break
-                    
                     if nxt is None:
                         end_after = True
                         break
-                    
                     _f2, a2, sr2 = nxt
-                    if sr2 == sr and a2.size:
+                    if sr2 != sr:
+                        carry_item = nxt  # procesar en la próxima iteración
+                        break
+                    if a2.size:
                         parts.append(a2)
                         batch_samples += int(a2.size)
-                        # Resetear el timeout para el siguiente chunk
-                        batch_start = time.perf_counter()
-                    else:
-                        # Sample rate distinto: se reproduce después.
-                        pending_item = nxt
-                        break
-                
-                # Solo hacer batch si tenemos suficiente audio
-                if len(parts) > 1 and batch_samples >= min_batch_samples:
+                if len(parts) > 1:
                     audio = np.concatenate(parts)
-                else:
-                    # No hay suficiente audio para batch, reproducir individualmente
-                    if len(parts) > 1:
-                        # Devolver los chunks extra a la cola para el siguiente ciclo
-                        for part in parts[1:]:
-                            try:
-                                synth_q.put_nowait((None, part, sr))
-                            except queue.Full:
-                                pass
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event(
@@ -3092,14 +3072,6 @@ class VoiceManager:
                 )
                 if end_after:
                     break
-                if pending_item is not None:
-                    # Reinyectar el item de sr distinto al frente de la
-                    # cola para procesarlo en la siguiente iteración.
-                    try:
-                        synth_q.put_nowait(pending_item)
-                    except queue.Full:
-                        pass
-                    pending_item = None
         finally:
             # Cerrar el turno: los productores del turno anterior no
             # deben seguir sintetizando aunque `_speak_cancel` se
