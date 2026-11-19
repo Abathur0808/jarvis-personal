@@ -544,10 +544,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Salud ----------
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        import hashlib
+        import os
+
+        ui_file = Path(__file__).resolve().parents[2] / "frontend-next" / "dist" / "index.html"
+        ui_sha = (
+            hashlib.sha256(ui_file.read_bytes()).hexdigest()[:16]
+            if ui_file.is_file() else None
+        )
         return {
             "ok": True,
             "version": "0.2.0",
             "provider": app.state.brain.active_provider_name,
+            # Si el servidor antiguo sigue ocupando 47821, su /health no
+            # devuelve estas marcas y no debe hacerse pasar por MARK VIII.
+            "runtime_build": "mark-viii-identity-confirm-v1",
+            "ui_build": ui_sha,
+            "pid": os.getpid(),
         }
 
     @app.get("/chat/history")
