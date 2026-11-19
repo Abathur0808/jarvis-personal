@@ -264,9 +264,9 @@ class OnboardingManager:
         try:
             # Ejecutar pasos del onboarding
             await self._run_welcome_step()
+            await self._run_microphone_setup_step()
             await self._run_identity_step()
             await self._run_biometric_training_step()
-            await self._run_microphone_setup_step()
             await self._run_environmental_calibration_step()
             await self._run_wake_word_setup_step()
             await self._run_resistance_tests_step()
@@ -528,121 +528,77 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
     
     async def _run_microphone_setup_step(self) -> None:
-        """Paso 4: Configuración de micrófono con detección real y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.MICROPHONE_SETUP)
-        mic_message = (
-            "Perfecto. Ahora voy a configurar tu micrófono. "
-            "Detectaré los dispositivos disponibles y seleccionaré el mejor para ti.\n\n"
-            "Esto es importante porque un buen micrófono significa que podré escucharte "
-            "con claridad y responderte de manera más precisa."
+        """Primero verificar entrada actual, sin escoger el primer micrófono.
+
+        El dispositivo solo se cambia por acción explícita en la UI usando
+        /voice/config; esta etapa únicamente inspecciona y comprueba.
+        """
+        step = OnboardingStep.MICROPHONE_SETUP
+        self._state_manager.update_step(step)
+        self._show_instruction(
+            "Señor, primero comprobaré su micrófono seleccionado. "
+            "No cambiaré dispositivos ni recalibraré nada sin autorización. "
+            "Cuando JARVIS termine de hablar, diga 'Prueba de micrófono' "
+            "durante los siguientes tres segundos."
         )
-        self._show_instruction(mic_message)
-        self._update_progress(50, "Configuración de micrófono")
-        
-        # Hacer que JARVIS hable
-        await self._speak(mic_message)
-        
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
+        self._update_progress(15, "Comprobación de micrófono")
+        manager = self._audio_manager
+        if manager is None:
+            self._show_error("No está disponible el motor de audio.")
+            self._state_manager.mark_step_failed(step)
             return
-        
-        # Listar dispositivos disponibles
         try:
-            devices = self._audio_manager.list_devices()
-            input_devices = [d for d in devices if d.max_input_channels > 0]
-        
+            inputs = [d for d in manager.list_devices() if d.max_input_channels > 0]
+            current = manager.input_device
+            # None equivale al predeterminado del sistema, no al índice 0.
+            if current is None:
+                from backend.voice.audio import AudioManager
+                current = AudioManager.default_input_device()
+            selected = next((d for d in inputs if d.index == current), None)
+            if selected is None:
+                raise RuntimeError(
+                    "El micrófono activo no aparece entre los dispositivos. "
+                    "Seleccione uno desde el panel de audio y vuelva a probar."
+                )
+            self._show_instruction(
+                f"Micrófono actual: {selected.name} ({selected.default_samplerate:.0f} Hz). "
+                "Hable al terminar esta indicación. No se cambiará el dispositivo."
+            )
+            await self._speak(
+                "Señor, voy a comprobar su micrófono actual. "
+                "Hable normalmente cuando termine de escucharme."
+            )
+            audio = await self._capture_audio_sample(
+                duration=3.0, sample_rate=16000
+            )
+            if audio is None:
+                self._state_manager.mark_step_failed(step)
+                return
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+            peak = float(np.max(np.abs(audio)))
+            self._state_manager.set_devices(
+                input_device=selected.stable_id,
+                output_device=str(manager.output_device)
+                if manager.output_device is not None else "system",
+            )
+            self._state_manager.set_test_result("microphone_test", {
+                "rms": rms,
+                "peak": peak,
+                "duration": len(audio) / 16000,
+                "device_name": selected.name,
+                "device_id": selected.stable_id,
+                "device_index": selected.index,
+                "verified": True,
+            })
+            self._show_instruction(
+                f"Micrófono comprobado: {selected.name}. "
+                f"Señal recibida: {rms:.4f} RMS. Puede continuar con su identidad."
+            )
+            self._state_manager.mark_step_completed(step)
         except Exception as exc:
-            self._show_error(f"Failed to list audio devices: {exc}")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        if not input_devices:
-            self._show_error("No input devices found")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        # Mostrar dispositivos disponibles
-        device_list = "\n".join([
-            f"{i+1}. {d.name} ({d.max_input_channels} channels, {d.default_samplerate:.0f} Hz)"
-            for i, d in enumerate(input_devices[:5])  # Mostrar primeros 5
-        ])
-        
-        device_message = (
-            f"He detectado estos micrófonos disponibles:\n{device_list}\n\n"
-            "Voy a usar el primero que encontré, que suele ser el de mejor calidad. "
-            "Si prefieres otro, puedes cambiarlo después en los ajustes."
-        )
-        self._show_instruction(device_message)
-        await self._speak("He detectado varios micrófonos. Usaré el primero disponible.")
-        
-        # Seleccionar primer dispositivo disponible
-        selected_device = input_devices[0]
-        device_index = selected_device.index
-        
-        # Configurar el dispositivo en el AudioManager
-        self._audio_manager.set_devices(input_device=device_index)
-        
-        self._state_manager.set_devices(
-            input_device=str(device_index),
-            output_device=str(self._audio_manager.output_device or 0),
-        )
-        
-        selection_message = (
-            f"He seleccionado el micrófono: {selected_device.name}. "
-            "Ahora vamos a probarlo para asegurar que funciona correctamente."
-        )
-        self._show_instruction(selection_message)
-        await self._speak(selection_message)
-        self._update_progress(60, "Prueba de micrófono")
-        
-        # Probar captura real
-        test_message = (
-            "Por favor, habla durante 3 segundos para probar el micrófono. "
-            "Puedes decir cualquier cosa, por ejemplo: 'Hola JARVIS, esto es una prueba'."
-        )
-        self._show_instruction(test_message)
-        await self._speak(test_message)
-        
-        test_audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
-        
-        if test_audio is None:
-            self._show_error("No pude probar el micrófono. Por favor, verifica que esté conectado.")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        # Analizar calidad del audio de prueba
-        rms = np.sqrt(np.mean(test_audio ** 2))
-        peak = np.max(np.abs(test_audio))
-        
-        quality_assessment = {
-            "rms": float(rms),
-            "peak": float(peak),
-            "duration": len(test_audio) / 16000,
-            "device_name": selected_device.name,
-            "device_index": device_index,
-        }
-        
-        self._state_manager.set_test_result("microphone_test", quality_assessment)
-        
-        if rms < 0.005:
-            result_message = (
-                "El micrófono está funcionando pero el volumen es muy bajo. "
-                "Te recomiendo aumentar el volumen del micrófono en la configuración del sistema "
-                "o acercarte más al micrófono."
-            )
-        else:
-            result_message = (
-                f"¡Perfecto! El micrófono está funcionando correctamente. "
-                f"Nivel de señal: {rms:.3f} RMS. "
-                "Puedo escucharte con claridad."
-            )
-        
-        self._show_instruction(result_message)
-        await self._speak(result_message)
-        
-        self._state_manager.mark_step_completed(OnboardingStep.MICROPHONE_SETUP)
-    
+            self._show_error(f"Prueba de micrófono fallida: {exc}")
+            self._state_manager.mark_step_failed(step)
+
     async def _run_environmental_calibration_step(self) -> None:
         """Paso 5: Calibración ambiental con análisis real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
