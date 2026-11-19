@@ -21,7 +21,7 @@ type Status = {
   instruction?: string;
   last_error?: string;
 };
-type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
+type Result = { success?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean };
 type Props = { onClose: () => void; onComplete: () => void };
 type Device = { index: number; name: string; stable_id: string; hostapi_name: string; default_samplerate: number };
 type Devices = { inputs?: Device[]; outputs?: Device[]; default_input_id?: string | null };
@@ -177,7 +177,9 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       const result = await request<Result>("/onboarding/identity/text", "POST", {name});
       if (!result.success) throw new Error(result.error || "No se pudo guardar su nombre.");
       await refresh(true);
-      setInfo("Identidad escrita registrada. No se ha realizado reconocimiento biométrico.");
+      setInfo(result.profile_updated
+        ? "Nombre confirmado y actualizado en su perfil local. No se ha registrado biometría."
+        : "Nombre confirmado en el onboarding. No se encontró un perfil local existente para actualizar; compruebe el perfil del usuario activo.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo registrar su identidad.");
     } finally { setRunning(false); }
