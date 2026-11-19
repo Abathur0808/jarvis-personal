@@ -86,11 +86,10 @@ class OnboardingManager:
         try:
             # STT es síncrono, lo ejecutamos en un thread separado
             loop = asyncio.get_event_loop()
-            text = await loop.run_in_executor(
-                None, 
-                self._stt_engine.transcribe, 
-                audio, 
-                sample_rate=sample_rate
+            text = await asyncio.to_thread(
+                self._stt_engine.transcribe,
+                audio,
+                sample_rate=sample_rate,
             )
             return text.strip()
         except Exception as exc:
@@ -1433,6 +1432,8 @@ class OnboardingManager:
             "user_name": state.user_name,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
+            "waiting_for_user": self._waiting_for_user,
+            "is_running": self._is_running,
         }
     
     def reset_onboarding(self) -> None:
