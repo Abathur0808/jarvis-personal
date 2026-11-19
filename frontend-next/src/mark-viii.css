@@ -139,3 +139,8 @@
 .universe.m8-mode .rail-button.selected,.universe.m8-mode .rail-button:hover{background:linear-gradient(90deg,#082448,#061831);border-color:#248de97f;color:#8ed7ff;box-shadow:inset 2px 0 #1fbfff,0 0 20px #0d65ce20}
 .universe.m8-mode .rail-bottom{color:#4188cb}
 @media(max-width:760px){.universe.m8-mode .workspace{inset:0 0 0 56px}.universe.m8-mode .rail{width:56px;top:0}}
+
+/* Acceso visible a onboarding incluso cuando el estado antiguo dice completed. */
+.m8-onboarding-shortcut{pointer-events:auto;display:block;margin:12px 0 0 auto;padding:7px 11px;background:#071c38e6;border:1px solid #278ee99c;border-radius:3px;color:#90d7ff;font:9px 'DM Mono',monospace;letter-spacing:.9px;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.m8-onboarding-shortcut:hover{border-color:#54d9ff;color:#e0f9ff;box-shadow:0 0 14px #138aff55}
+@media(max-width:700px){.m8-onboarding-shortcut{font-size:7px;margin-top:7px;padding:5px 6px}}
