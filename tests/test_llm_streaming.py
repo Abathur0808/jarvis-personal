@@ -293,8 +293,9 @@ def test_voice_stream_error_before_fragments():
     mgr.state.set(VoiceState.LISTENING)
     mgr._cycle_begin()
     mgr._run_query("hola")
-    assert tts.texts == []
-    assert mgr.state.state == VoiceState.LISTENING  # ERROR -> idle
+    # El fallo del modelo se comunica al usuario en vez de dejar silencio.
+    assert any("no pudo completar" in t for t in tts.texts)
+    assert mgr.state.state == VoiceState.LISTENING
     assert mgr._last_error
 
 
