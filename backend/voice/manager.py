@@ -3164,6 +3164,27 @@ class VoiceManager:
         if done is not None:
             reply = done.get("reply", "")
             provider = done.get("provider", "?")
+            if reply and played == 0 and not self._speak_cancel.is_set():
+                # El LLM sí respondió, pero Fish WS/segmentador no entregó
+                # ni un chunk audible. Recuperar SOLO TTS con la MISMA
+                # respuesta, una vez, por el motor clásico existente.
+                # No llamar de nuevo al cerebro ni crear otra conversación.
+                self._cycle_event("tts_stream_empty_recovery", chars=len(reply))
+                try:
+                    self._speak_streaming(reply)
+                    played = 1
+                    self._cycle_event("tts_stream_audio_recovered")
+                except (TTSError, AudioError) as exc:
+                    self._last_error = f"tts_after_stream_empty: {exc}"
+                    self._cycle_event("tts_failed", error=str(exc)[:180])
+                    self._cycle_end(ok=False, error=self._last_error)
+                    self._finish_speech()
+                    return
+            if reply and played == 0 and not self._speak_cancel.is_set():
+                self._last_error = "La respuesta llegó, pero no se reprodujo audio."
+                self._cycle_end(ok=False, error=self._last_error)
+                self._finish_speech()
+                return
             stats = done.get("stats") or {}
             self._transcript_log.append(
                 {"ts": time.time(), "direction": "assistant",
