@@ -15,6 +15,7 @@ type Status = {
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
   training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string;retry_samples_available?:boolean};
+  resistance_results?: Record<string, {captured?:boolean;is_verified?:boolean;similarity?:number;threshold?:number;best_match_id?:string;reason?:string;rms?:number;peak?:number}>;
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -451,6 +452,19 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5{status.training_progress.voice_engine ? " · Voz utilizada: " + status.training_progress.voice_engine : ""}</small>
               {status.training_progress.retry_samples_available && <p>Las cinco grabaciones están conservadas temporalmente en la memoria de JARVIS. Si falla la inscripción, pulse «Ejecutar esta etapa» para reintentar solamente el registro, sin volver a grabar.</p>}
               {status.training_progress.detail && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/>{status.training_progress.detail}</div>}
+            </div>}
+            {selected === "resistance_tests" && status?.resistance_results && Object.keys(status.resistance_results).length > 0 && <div className="onboard-device-panel" role="status">
+              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>RESULTADO DE VERIFICACIÓN DE VOZ</strong></div>
+              {Object.entries(status.resistance_results).map(([key, sample]) =>
+                <p key={key}><strong>{key === "sample_1" ? "Muestra 1" : key === "sample_2" ? "Muestra 2" : key}</strong>{" · "}
+                  {sample.captured === false ? "Sin audio válido: " + (sample.reason ?? "no detectado")
+                    : sample.similarity != null && sample.threshold != null
+                      ? "Similitud " + sample.similarity.toFixed(3) + " / umbral " + sample.threshold.toFixed(3)
+                        + " · " + (sample.is_verified ? "Identidad confirmada" : "No confirmada")
+                      : sample.is_verified ? "Identidad confirmada" : "No confirmada"}
+                </p>
+              )}
+              <small>Estas cifras no son grabaciones de voz. El perfil biométrico original permanece guardado y no se modifica en esta prueba.</small>
             </div>}
             {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
             {selected === "identity" && status?.capture_diagnostics?.error && <div className="onboard-alert error" role="status">
