@@ -62,8 +62,10 @@ try:
     from backend.voice.tts.fish_ws import FishAudioWebSocketTTS
     from backend.voice.tts.local import PiperTTS
     _VOICE_AVAILABLE = True
-except Exception:  # noqa: BLE001
+    _VOICE_IMPORT_ERROR = None
+except Exception as exc:  # no ocultar dependencias fallidas
     _VOICE_AVAILABLE = False
+    _VOICE_IMPORT_ERROR = f"{type(exc).__name__}: {str(exc)[:260]}"
 
 
 class ChatRequest(BaseModel):
@@ -503,7 +505,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 import traceback
                 traceback.print_exc()
         else:
-            app.state.voice_init_error = "voice_dependencies_unavailable"
+            app.state.voice_init_error = (
+                _VOICE_IMPORT_ERROR or "voice_dependencies_unavailable"
+            )
         yield
         db.close()
 
