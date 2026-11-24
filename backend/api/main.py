@@ -1867,6 +1867,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 (step == OnboardingStep.RESISTANCE_TESTS and manager.state.primary_speaker_id)):
                 _ensure_onboarding_speakers()
             if background and step == OnboardingStep.BIOMETRIC_TRAINING:
+                # Una etapa antes fallida no debe disparar una falsa alarma
+                # de fallo mientras comienza el nuevo intento.
+                manager._state_manager.clear_step_failure(step)
                 # Sin duplicar operaciones: trabajo servidor único,
                 # estado del onboarding accesible mientras se registra.
                 manager._current_task = asyncio.create_task(
