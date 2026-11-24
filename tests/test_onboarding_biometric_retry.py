@@ -80,3 +80,35 @@ async def test_reset_does_not_persist_biometric_pcm(tmp_path):
     assert b"0.01" not in state_path.read_bytes()
     manager.reset_onboarding()
     assert manager._pending_biometric_samples is None
+
+
+@pytest.mark.asyncio
+async def test_ecapa_model_load_fails_before_five_recordings(tmp_path, monkeypatch):
+    state = OnboardingStateManager(tmp_path / "onboarding.json")
+    state.set_user_info("Diego", "default")
+
+    class BrokenModel:
+        def _load_model(self):
+            raise RuntimeError("SpeechBrain incompatible with runtime")
+
+    manager = OnboardingManager(
+        state_manager=state, speaker_verifier=BrokenModel(), audio_manager=object(),
+    )
+    captures = []
+
+    async def speak(_text):
+        return True
+
+    async def capture(**kwargs):
+        captures.append(kwargs)
+        return np.ones(16000, dtype=np.float32)
+
+    monkeypatch.setattr(manager, "_speak", speak)
+    monkeypatch.setattr(manager, "_capture_audio_sample", capture)
+
+    await manager._run_biometric_training_step()
+    assert captures == []
+    assert manager.state.user_name == "Diego"
+    assert manager.get_status()["training_progress"]["phase"] == "error"
+    assert "SpeechBrain incompatible" in manager.get_status()["last_error"]
+    assert OnboardingStep.BIOMETRIC_TRAINING in manager.state.failed_steps
