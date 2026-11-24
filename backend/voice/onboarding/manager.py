@@ -77,6 +77,10 @@ class OnboardingManager:
         # Progreso efímero de las cinco frases. Solo metadatos visibles;
         # nunca almacenar muestras PCM del entrenamiento en el estado UI.
         self._training_progress: dict[str, Any] = {}
+        # Reutilización SOLO en RAM durante el proceso actual: evita
+        # volver a pronunciar cinco frases si falla la inscripción del
+        # modelo tras una captura válida. Nunca se escribe PCM a disco.
+        self._pending_biometric_samples: tuple[str, list[np.ndarray]] | None = None
     
     async def _speak(self, text: str) -> bool:
         """Reproduce el TTS real sin bloquear el backend; comunica fallos."""
@@ -542,6 +546,21 @@ class OnboardingManager:
     async def _run_biometric_training_step(self) -> None:
         """Paso 3: Entrenamiento biométrico con audio real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.BIOMETRIC_TRAINING)
+
+        user_id = self._state_manager.state.user_id or "default"
+        pending = self._pending_biometric_samples
+        if pending is not None and pending[0] == user_id:
+            self._training_progress.update({
+                "phase": "enrolling", "valid_count": len(pending[1]),
+                "retry_samples_available": True,
+            })
+            self._show_instruction(
+                "Las cinco frases ya fueron capturadas. Reintentando solo "
+                "el registro biométrico, sin volver a abrir el micrófono."
+            )
+            await self._register_biometric_samples(pending[1], 16000)
+            return
+
         biometric_message = (
             "Excelente. Ahora viene la parte más importante: voy a aprender a reconocer tu voz.\n\n"
             "Te voy a pedir que repitas algunas frases que te diré. "
@@ -670,30 +689,49 @@ class OnboardingManager:
 
         self._training_progress.update({"phase": "enrolling"})
 
-        # Registrar hablante
+        # Guardar muestras únicamente en memoria hasta que el modelo
+        # confirme la inscripción, para poder reintentar esta operación.
+        self._pending_biometric_samples = (user_id, audio_samples)
+        await self._register_biometric_samples(audio_samples, sample_rate)
+
+    async def _register_biometric_samples(
+        self, audio_samples: list[np.ndarray], sample_rate: int
+    ) -> None:
+        """Inscripción ECAPA con muestras capturadas, sin nueva grabación."""
+        name = (self._state_manager.state.user_name or "").strip()
+        user_id = self._state_manager.state.user_id or "default"
+        self._training_progress.update({
+            "phase": "enrolling", "valid_count": len(audio_samples),
+            "retry_samples_available": True,
+        })
         try:
-            speaker_id = f"speaker_{self._state_manager.state.user_id}"
-            # SpeechBrain puede tardar en cargar ECAPA-TDNN. Evitar
-            # bloquear el event loop del backend mientras inscribe las
-            # muestras (React seguirá mostrando progreso).
+            speaker_id = f"speaker_{user_id}"
             speaker_embedding = await asyncio.to_thread(
                 self._speaker_verifier.register_speaker,
                 speaker_id=speaker_id,
                 audio_samples=audio_samples,
                 sample_rate=sample_rate,
             )
-            
-            # Crear perfil
+
             if self._speaker_profile_manager:
                 self._speaker_profile_manager.create_profile(
                     speaker_id=speaker_id,
-                    name=self._state_manager.state.user_name or "Usuario",
+                    name=name or "Usuario",
                     is_primary=True,
                 )
-            
+
             self._state_manager.set_primary_speaker(speaker_id)
             self._state_manager.add_registered_speaker(speaker_id)
-            
+            self._pending_biometric_samples = None
+            self._training_progress.update({
+                "phase": "completed", "retry_samples_available": False,
+            })
+            self._state_manager.set_test_result("biometric_training_result", {
+                "registered": True,
+                "samples": int(speaker_embedding.sample_count),
+            })
+            self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
+
             success_message = (
                 f"Excelente, {name or 'señor'}. He registrado su voz con "
                 f"{speaker_embedding.sample_count} muestras válidas. "
@@ -701,17 +739,26 @@ class OnboardingManager:
                 "de voz de JARVIS."
             )
             self._show_instruction(success_message)
+            # El registro ya se guardó: si el TTS de confirmación falla,
+            # mostrar la incidencia sin deshacer la inscripción.
             await self._speak(success_message)
-            
-            self._training_progress.update({"phase": "completed"})
-            self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
-        
         except Exception as exc:
-            detail = f"{type(exc).__name__}: {exc}"
-            self._training_progress.update({"phase": "error", "detail": detail})
-            self._show_error(f"Error durante el entrenamiento biométrico: {detail}")
+            detail = f"{type(exc).__name__}: {str(exc)[:350]}"
+            self._training_progress.update({
+                "phase": "error", "detail": detail,
+                "retry_samples_available": self._pending_biometric_samples is not None,
+            })
+            self._state_manager.set_test_result(
+                "biometric_training_last_error",
+                {"stage": "enrolling", "detail": detail[:350]},
+            )
+            self._show_error(
+                "Las cinco muestras llegaron, pero falló el registro ECAPA-TDNN: "
+                f"{detail}. Si JARVIS sigue abierto, puede reintentar "
+                "solo la inscripción sin repetir las frases."
+            )
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
-    
+
     async def _run_microphone_setup_step(self) -> None:
         """Primero verificar entrada actual, sin escoger el primer micrófono.
 
@@ -1458,7 +1505,14 @@ class OnboardingManager:
             "user_name": state.user_name,
             "identity_capture": state.test_results.get("identity_capture"),
             "capture_diagnostics": dict(self._last_capture_info),
-            "training_progress": dict(self._training_progress),
+            "training_progress": {
+                **self._training_progress,
+                "retry_samples_available": bool(
+                    self._pending_biometric_samples
+                    and self._pending_biometric_samples[0] ==
+                    (state.user_id or "default")
+                ),
+            },
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
@@ -1472,5 +1526,6 @@ class OnboardingManager:
         self._last_instruction = ""
         self._last_setup_error = ""
         self._training_progress = {}
+        self._pending_biometric_samples = None
         self._last_capture_info = {}
         self._state_manager.reset_onboarding()
