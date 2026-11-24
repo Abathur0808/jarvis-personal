@@ -594,6 +594,36 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
             return
         
+        # Verificar que ECAPA-TDNN puede cargar ANTES de pedir cinco
+        # grabaciones. La primera descarga/carga de SpeechBrain puede
+        # fallar por versiones, permisos de cache o memoria. Así el
+        # usuario no tiene que repetir cinco frases inútilmente.
+        load_model = getattr(self._speaker_verifier, "_load_model", None)
+        if callable(load_model):
+            self._training_progress = {
+                "phase": "preparing_model", "phrase_index": 0,
+                "phrase_total": 5, "valid_count": 0,
+            }
+            self._show_instruction(
+                "Preparando el modelo biométrico ECAPA-TDNN. "
+                "Todavía no hable; JARVIS avisará cuando comience la frase 1."
+            )
+            try:
+                await asyncio.to_thread(load_model)
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {str(exc)[:350]}"
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    "No pude preparar SpeechBrain para registrar su voz. "
+                    f"{detail}. No se solicitó ninguna grabación."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
         # Frases para entrenamiento
         phrases = [
             "Hola JARVIS, soy yo.",
