@@ -465,12 +465,15 @@ class OnboardingManager:
         })
         if user_name:
             self._show_instruction(
-                f"Señor, entendí «{user_name}». Confirme o corrija "
-                "el nombre desde la pantalla. No lo guardaré automáticamente."
+                f"He entendido «{user_name}». Por favor, confirme o corrija "
+                "su nombre en la pantalla para que pueda dirigirme a usted "
+                "correctamente."
             )
-            self._show_error(
-                f"Nombre provisional: {user_name}. "
-                "Debe confirmarlo desde «Guardar identidad»."
+            # Voz explícita de la PROPUESTA; solo la confirmación de UI
+            # tiene permiso de actualizar perfil y memoria conversacional.
+            await self._speak(
+                f"He entendido {user_name}. ¿Es correcto, señor? "
+                "Confirme el nombre en pantalla."
             )
         else:
             self._show_instruction(
@@ -481,7 +484,10 @@ class OnboardingManager:
                 "La transcripción no contiene un nombre fiable. "
                 "Escriba y confirme su nombre; no se guardará texto ambiguo."
             )
-        self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
+        # La propuesta reconocida es un paso PENDIENTE de confirmación,
+        # no una prueba STT fallida. No borrar nombre ni declarar completo.
+        if not user_name:
+            self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
 
     def _extract_name_from_text(self, text: str) -> str | None:
         """Extrae una propuesta de nombre, nunca la confirma.
@@ -1392,6 +1398,17 @@ class OnboardingManager:
             
             failed = step in self._state_manager.state.failed_steps
             completed = step in self._state_manager.state.completed_steps
+            if step == OnboardingStep.IDENTITY and not failed and not completed:
+                capture = self._state_manager.state.test_results.get(
+                    "identity_capture", {}
+                )
+                if capture.get("candidate") and not capture.get("confirmed"):
+                    return OnboardingResult(
+                        success=False,
+                        message="Nombre reconocido, pendiente de confirmación.",
+                        error="identity_confirmation_required",
+                        data={"state": self._state_manager.state.to_dict()},
+                    )
             if failed or not completed:
                 return OnboardingResult(
                     success=False,
