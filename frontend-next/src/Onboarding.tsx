@@ -131,7 +131,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       if (!active) return;
       setAudioDevices(devices);
       setAudioConfig(config);
-      setMicChoice(config.input_device_id || (config.input_device_mode === "auto" ? "auto" : "system"));
+      setMicChoice(config.input_device_mode === "auto" ? "auto" : config.input_device_mode === "system" ? "system" : (config.input_device_id || "auto"));
     }).catch(e => { if (active) setError(e instanceof Error ? e.message : "No se pudieron listar dispositivos."); })
       .finally(() => { if (active) setMicLoading(false); });
     return () => { active = false; };
@@ -358,19 +358,19 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             </div>
             {selected === "microphone_setup" && !status?.is_completed && <div className="onboard-device-panel">
               <div className="onboard-device-heading"><Mic size={15}/><strong>DISPOSITIVOS DE ENTRADA DETECTADOS</strong><span>{micLoading ? "CONSULTANDO" : audioDevices?.inputs?.length ?? 0} MICRÓFONOS</span></div>
-              <p>Seleccione su dispositivo real antes de la prueba. El sistema no escogerá el primero por usted.</p>
+              <p>JARVIS usa automáticamente la entrada predeterminada del sistema, sin preferir fabricantes. Puede escoger otro micrófono cuando lo necesite. La prueba confirma que llega señal y no modifica la voz ni el historial.</p>
               <div className="onboard-device-controls">
                 <select aria-label="Micrófono para JARVIS" value={micChoice} onChange={e => setMicChoice(e.target.value)} disabled={micLoading||running}>
                   <option value="" disabled>Seleccione un micrófono</option>
                   <option value="system">Predeterminado de Windows</option>
-                  <option value="auto">Selección automática actual</option>
+                  <option value="auto">Automático (predeterminado del sistema y recuperación)</option>
                   {(audioDevices?.inputs ?? []).map(d => <option key={d.stable_id} value={d.stable_id}>{d.name} · {d.hostapi_name} · {Math.round(d.default_samplerate)} Hz</option>)}
                 </select>
-                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_id || (audioConfig?.input_device_mode==="auto" ? "auto" : "system"))}>Aplicar elección</button>
+                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_mode === "auto" ? "auto" : audioConfig?.input_device_mode === "system" ? "system" : (audioConfig?.input_device_id || "auto"))}>Aplicar elección</button>
               </div>
               <div className="onboard-device-test">
                 <button type="button" onClick={testSelectedMicrophone} disabled={micLoading||running||micTesting}>
-                  {micTesting ? "Capturando señal…" : "Probar micrófono actual (3 s)"}
+                  {micTesting ? "Capturando señal…" : "Comprobar señal de la entrada activa (3 s)"}
                 </button>
                 <small>Prueba independiente: funciona aunque esta etapa figure completada anteriormente. Hable al pulsar. No guarda audio ni borra el progreso.</small>
               </div>
