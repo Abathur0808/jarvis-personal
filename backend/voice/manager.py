@@ -3355,7 +3355,7 @@ class VoiceManager:
         """
         chunks = split_for_tts(text)
         if not chunks:
-            return
+            raise TTSError("El texto no produjo fragmentos para sintetizar.")
         speak_t0 = time.perf_counter()
         self._speak_cancel.clear()
         # MARK 7.1: generación full-duplex de este turno (0 si el motor
@@ -3535,8 +3535,15 @@ class VoiceManager:
             self._cycle_event(
                 "tts_completed", chunks=played, synth_ms=round(synth_total_ms, 1),
             )
-            if synth_errors and played == 0:
-                raise TTSError("; ".join(synth_errors[:3]))
+            if played == 0 and not self._speak_cancel.is_set():
+                # Antes se devolvía éxito cuando Fish no emitía fragmentos
+                # pero tampoco lanzó excepción, dejando el onboarding
+                # grabando frases que nunca fueron pronunciadas.
+                raise TTSError(
+                    "; ".join(synth_errors[:3])
+                    if synth_errors else
+                    "El motor TTS no reprodujo ningún fragmento de audio."
+                )
 
     # ------------------------------------------------------------------
     # Estado / configuración
