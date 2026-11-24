@@ -662,6 +662,9 @@ class AudioManager:
                         and not self._play_abort.is_set()
                         and state["pos"] < data.size
                     ):
+                        if cancel_check is not None and cancel_check():
+                            stream.abort()
+                            break
                         time.sleep(0.02)
                 finally:
                     try:

@@ -116,7 +116,7 @@ def _events_of(vm, name):
 def test_progress_cache_miss_skipped_no_live_synth(tmp_path):
     vm, audio, tts = _manager(tmp_path, progress_delay_ms=30.0, tts_delay=0.5)
     # _progress_cache VACÍO a propósito
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(2))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(2))
     vm._run_query_stream("hola")
     assert _events_of(vm, "progress_skipped_cache_miss"), \
         "debió registrarse el miss de caché"
@@ -134,7 +134,7 @@ def test_progress_cache_miss_skipped_no_live_synth(tmp_path):
 def test_progress_lock_held_consumer_not_blocked(tmp_path):
     vm, audio, tts = _manager(tmp_path, progress_delay_ms=30.0, tts_delay=0.1)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(3))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(3))
     # El warmup retiene _progress_lock durante toda su síntesis
     vm._progress_lock.acquire()
     try:
@@ -152,7 +152,7 @@ def test_progress_lock_held_consumer_not_blocked(tmp_path):
 def test_warmup_concurrent_main_audio_continues(tmp_path):
     vm, audio, tts = _manager(tmp_path, progress_delay_ms=30.0, tts_delay=0.1)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(3))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(3))
     # Warmup real en segundo plano reteniendo el lock ~0.5 s
     def _fake_warmup():
         with vm._progress_lock:
@@ -172,7 +172,7 @@ def test_warmup_concurrent_main_audio_continues(tmp_path):
 def test_progress_cancelled_when_main_audio_started(tmp_path):
     vm, audio, tts = _manager(tmp_path, progress_delay_ms=40.0, tts_delay=0.02)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(2))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(2))
     vm._run_query_stream("hola")
     # El audio principal llegó antes del delay -> no debe haber progreso
     assert not _events_of(vm, "progress_played")
@@ -196,7 +196,7 @@ def test_progress_does_not_block_main_audio(tmp_path):
     vm, _, tts = _manager(tmp_path, progress_delay_ms=40.0,
                           tts_delay=0.12, audio=audio)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(3))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(3))
     # El audio real tarda ~0.36 s; el progreso dispara a los 40 ms.
     vm._run_query_stream("hola")
     # Los 3 fragmentos de respuesta se reprodujeron TODOS
@@ -212,7 +212,7 @@ def test_cancelled_turn_no_late_progress(tmp_path):
     vm, audio, tts = _manager(tmp_path, progress_delay_ms=30.0, tts_delay=0.2)
     _preload_progress(vm)
     # TTS muy lento: cancelamos a mitad
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(3))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(3))
     def _cancel_soon():
         time.sleep(0.08)
         vm._speak_cancel.set()
@@ -250,7 +250,7 @@ def test_progress_never_touches_queues(tmp_path):
     vm, _, tts = _manager(tmp_path, progress_delay_ms=30.0,
                           tts_delay=0.1, audio=audio)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(4))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(4))
     vm._run_query_stream("hola")
     # 4 fragmentos de respuesta; el progreso (si sonó) va por play directo
     # y NO añade items a synth_q -> los chunks de respuesta son exactamente 4
@@ -275,7 +275,7 @@ def test_progress_daemon_error_isolated(tmp_path):
     vm, _, tts = _manager(tmp_path, progress_delay_ms=30.0,
                           tts_delay=0.5, audio=audio)
     _preload_progress(vm)  # progreso = zeros(800)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(2))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(2))
     vm._run_query_stream("hola")
     time.sleep(0.2)
     assert _events_of(vm, "progress_failed"), "debió registrarse el fallo"
@@ -295,7 +295,7 @@ def test_regression_all_fragments_complete_with_progress(tmp_path):
     vm, _, tts = _manager(tmp_path, progress_delay_ms=40.0,
                           tts_delay=0.08, audio=audio)
     _preload_progress(vm)
-    vm._chat_stream_fn = lambda u, t: _stream_events(_reply_events(4))
+    vm._chat_stream_fn = lambda u, t, thread_id: _stream_events(_reply_events(4))
     vm._run_query_stream("hola")
     reply_chunks = [p for p in audio.played if p[0].size == 1600]
     assert len(reply_chunks) == 4, \
@@ -323,3 +323,56 @@ def test_cached_progress_never_synthesizes(tmp_path):
     vm._play_progress_cached("general", lambda: False)
     assert tts.calls == []
     assert _events_of(vm, "progress_skipped_cache_miss")
+
+def test_real_answer_preempts_a_running_notice(tmp_path, monkeypatch):
+    from backend.voice.audio import AudioManager
+    from backend.voice import audio as devices
+
+    started = threading.Event()
+    streams = []
+
+    class Output:
+        def __init__(self, **kwargs):
+            self.active = False
+            self.aborted = False
+            streams.append(self)
+
+        def start(self):
+            if len(streams) == 1:
+                self.active = True
+                started.set()
+
+        def abort(self):
+            self.aborted = True
+            self.active = False
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(devices.sd, "OutputStream", Output)
+    audio = AudioManager()
+    monkeypatch.setattr(audio, "_device_samplerate", lambda device: 16000)
+    vm, _, _ = _manager(tmp_path, progress_delay_ms=1, audio=audio)
+    _preload_progress(vm)
+
+    async def delayed_reply():
+        assert await asyncio.to_thread(started.wait, 2)
+        for event in _reply_events(1):
+            yield event
+
+    vm._chat_stream_fn = lambda user, text, thread_id: delayed_reply()
+    worker = threading.Thread(target=vm._run_query_stream, args=("Explique este código",),
+                              daemon=True)
+    worker.start()
+    worker.join(timeout=4)
+    try:
+        assert not worker.is_alive()
+        assert len(streams) == 2
+        assert streams[0].aborted
+        assert not streams[1].aborted
+    finally:
+        for stream in streams:
+            stream.active = False
