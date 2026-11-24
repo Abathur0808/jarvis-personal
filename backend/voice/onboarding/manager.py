@@ -99,26 +99,30 @@ class OnboardingManager:
                 else:
                     played = await asyncio.to_thread(voice.speak_text, text)
                 if played is False:
-                    self._show_error(
-                        "No se pudo reproducir la voz solicitada "
-                        + ("Fish Audio" if provider == "fish" else "de JARVIS")
-                        + ": " + str(getattr(voice, "_last_error", "TTS falló"))
-                        + ". No se cambió de voz automáticamente."
-                        if provider == "fish" else
-                        "No se pudo reproducir la voz de JARVIS: "
-                        + str(getattr(voice, "_last_error", "TTS falló"))
-                    )
-                    return False
-                # La voz Fish es primaria; si se utilizó Edge/Piper como
-                # respaldo, informar qué motor pronunció la instrucción.
-                pick = getattr(self._voice_manager, "_pick_tts", None)
-                if callable(pick):
-                    engine = pick()
-                    active = getattr(engine, "active", engine)
-                    if self._training_progress:
-                        self._training_progress["voice_engine"] = str(
-                            getattr(active, "name", type(active).__name__)
+                    reason = str(getattr(voice, "_last_error", "TTS falló"))
+                    if provider == "fish":
+                        self._show_error(
+                            "Fish Audio no pudo reproducir la indicación: "
+                            + reason + ". No se cambió a otra voz."
                         )
+                    else:
+                        self._show_error(
+                            "No se pudo reproducir la voz de JARVIS: " + reason
+                        )
+                    return False
+                if self._training_progress:
+                    if provider == "fish" and callable(fish_only):
+                        # Se reprodujo con motor estricto, no leer el
+                        # último motor (posiblemente Edge) del fallback.
+                        self._training_progress["voice_engine"] = "fish-audio"
+                    else:
+                        pick = getattr(voice, "_pick_tts", None)
+                        if callable(pick):
+                            engine = pick()
+                            active = getattr(engine, "active", engine)
+                            self._training_progress["voice_engine"] = str(
+                                getattr(active, "name", type(active).__name__)
+                            )
                 return True
             except Exception as exc:
                 self._show_error(f"TTS del onboarding falló: {exc}")
