@@ -1828,8 +1828,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"success": True, "skipped": step.value, "status": manager.get_status()}
 
         @app.post("/onboarding/step/{step_name}")
-        async def onboarding_run_step(step_name: str) -> dict[str, Any]:
-            """Ejecuta un solo paso del onboarding."""
+        async def onboarding_run_step(
+            step_name: str, background: bool = False
+        ) -> dict[str, Any]:
+            """Ejecuta etapa; biometría opcionalmente en tarea asincrónica.
+
+            Evita mantener un POST abierto durante captura y descarga ECAPA.
+            GET /onboarding/status comunica el progreso y el resultado.
+            """
             _init_onboarding_components()
             if app.state.onboarding_manager is None:
                 raise HTTPException(status_code=503, detail="onboarding_not_available")
@@ -1842,7 +1848,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manager = app.state.onboarding_manager
             if manager.state.status != OnboardingStatus.IN_PROGRESS:
                 raise HTTPException(status_code=409, detail="onboarding_not_started")
-            if manager._is_running:
+            active = getattr(manager, "_current_task", None)
+            if manager._is_running or (
+                active is not None and not active.done()
+            ):
                 raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
             expected = next(
                 (s for s in OnboardingStep if s not in manager.state.completed_steps),
@@ -1857,6 +1866,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if (step == OnboardingStep.BIOMETRIC_TRAINING or
                 (step == OnboardingStep.RESISTANCE_TESTS and manager.state.primary_speaker_id)):
                 _ensure_onboarding_speakers()
+            if background and step == OnboardingStep.BIOMETRIC_TRAINING:
+                # Sin duplicar operaciones: trabajo servidor único,
+                # estado del onboarding accesible mientras se registra.
+                manager._current_task = asyncio.create_task(
+                    manager.run_single_step(step),
+                    name="jarvis-voice-enrollment",
+                )
+                return {
+                    "success": True,
+                    "in_progress": True,
+                    "message": "Entrenamiento iniciado, consulte /onboarding/status",
+                }
             result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
             # excepción. No reportarlo como exitoso a la interfaz.
