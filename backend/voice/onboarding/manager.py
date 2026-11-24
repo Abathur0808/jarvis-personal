@@ -1457,7 +1457,17 @@ class OnboardingManager:
         self._is_running = True
         self._last_setup_error = ""
         self._last_instruction = ""
-        
+
+        # La captura guiada necesita el MISMO stream físico, pero el
+        # STT de wake/conversación no debe procesar simultáneamente las
+        # cinco frases del entrenamiento. AudioManager hace capture tap
+        # antes del callback VoiceManager: no interrumpe la grabación.
+        voice_paused = False
+        if step == OnboardingStep.BIOMETRIC_TRAINING:
+            voice = self._voice_manager
+            if voice is not None and hasattr(voice, "pause_for_onboarding"):
+                voice.pause_for_onboarding()
+                voice_paused = True
         try:
             if step == OnboardingStep.WELCOME:
                 await self._run_welcome_step()
@@ -1519,8 +1529,10 @@ class OnboardingManager:
             )
         
         finally:
+            if voice_paused and self._voice_manager is not None:
+                self._voice_manager.resume_after_onboarding()
             self._is_running = False
-    
+
     def get_status(self) -> dict[str, Any]:
         """Obtiene el estado actual del onboarding."""
         state = self._state_manager.state
