@@ -1662,8 +1662,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "missing": missing,
                     "failed": [s.value for s in manager.state.failed_steps],
                 }
+            # La verificación final debe mantener la misma garantía que
+            # la última etapa: escucha REAL, no estado visual STANDBY.
+            voice = app.state.voice
+            if voice is None:
+                return {"success": False, "error": "voice_engine_unavailable"}
+            try:
+                await asyncio.to_thread(voice.start)
+                if not bool(getattr(getattr(voice._audio, "_stream", None),
+                                    "active", False)):
+                    raise RuntimeError("capture_stream_not_active")
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "error": "voice_capture_unavailable",
+                    "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
+                }
             manager._state_manager.complete_onboarding()
-            return {"success": True, "status": "completed"}
+            app.state.voice_start_error = None
+            return {
+                "success": True, "status": "completed",
+                "stream_connected": True,
+            }
 
         @app.post("/onboarding/identity/text")
         async def onboarding_identity_text(payload: dict[str, str] = Body(...)) -> dict[str, Any]:
