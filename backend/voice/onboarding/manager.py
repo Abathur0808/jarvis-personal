@@ -112,7 +112,9 @@ class OnboardingManager:
             )
             return text.strip()
         except Exception as exc:
-            print(f"Warning: STT failed during onboarding: {exc}")
+            detail = f"{type(exc).__name__}: {str(exc)[:220]}"
+            self._last_capture_info["stt_error"] = detail
+            self._show_error(f"Whisper no pudo transcribir la muestra: {detail}")
             return ""
     
     async def _wait_for_user_response(self, timeout: float = 30.0) -> bool:
@@ -440,7 +442,11 @@ class OnboardingManager:
         transcribed_text = await self._transcribe_audio(audio, sample_rate=16000)
         
         if not transcribed_text:
-            self._show_error("No pude entender lo que dijiste. Por favor, inténtalo de nuevo.")
+            if not self._last_capture_info.get("stt_error"):
+                self._show_error(
+                    "No hubo una transcripción reconocible. "
+                    "Puede volver a decir su nombre o escribirlo en pantalla."
+                )
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
