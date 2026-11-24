@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -86,6 +87,30 @@ class BackendManager:
         self.base_url = f"http://{host}:{port}"
         self._proc: subprocess.Popen | None = None
         self.started_by_us = False
+        self._stopping = threading.Event()
+
+    def _monitor_backend_exit(self, proc: subprocess.Popen) -> None:
+        """Guardar código de salida incluso ante crash nativo de Torch/PortAudio.
+
+        Un Access Violation de Windows puede matar Python sin traceback:
+        este monitor corre en el proceso desktop y sigue vivo para
+        registrar el exit code y que podamos diferenciarlo de un cierre.
+        """
+        code = proc.wait()
+        intentional = self._stopping.is_set()
+        try:
+            with _open_backend_log() as out:
+                out.write(
+                    f"=== BACKEND EXIT {time.strftime('%Y-%m-%d %H:%M:%S')} "
+                    f"code={code} intentional={intentional} ===\n"
+                )
+        except OSError:
+            pass
+        if not intentional:
+            print(
+                "JARVIS: backend terminado inesperadamente "
+                f"(código {code}); detalles en {BACKEND_LOG}"
+            )
 
     def is_running(self, timeout: float = 2.0) -> bool:
         try:
@@ -179,6 +204,11 @@ class BackendManager:
             # mantiene archivos bloqueados innecesariamente en Windows.
             log_file.close()
         self.started_by_us = True
+        self._stopping.clear()
+        threading.Thread(
+            target=self._monitor_backend_exit, args=(self._proc,),
+            name="jarvis-backend-exit-monitor", daemon=True,
+        ).start()
         if not self.wait_ready(timeout=45.0):
             status = self._proc.poll() if self._proc else None
             print(
@@ -196,6 +226,7 @@ class BackendManager:
     def stop(self) -> None:
         """Detiene el backend SOLO si esta app lo inició."""
         if self.started_by_us and self._proc is not None:
+            self._stopping.set()
             try:
                 self._proc.terminate()
                 self._proc.wait(timeout=5)
