@@ -93,6 +93,16 @@ class OnboardingManager:
                         + str(getattr(self._voice_manager, "_last_error", "TTS falló"))
                     )
                     return False
+                # La voz Fish es primaria; si se utilizó Edge/Piper como
+                # respaldo, informar qué motor pronunció la instrucción.
+                pick = getattr(self._voice_manager, "_pick_tts", None)
+                if callable(pick):
+                    engine = pick()
+                    active = getattr(engine, "active", engine)
+                    if self._training_progress:
+                        self._training_progress["voice_engine"] = str(
+                            getattr(active, "name", type(active).__name__)
+                        )
                 return True
             except Exception as exc:
                 self._show_error(f"TTS del onboarding falló: {exc}")
