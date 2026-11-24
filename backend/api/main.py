@@ -1600,8 +1600,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         profiles_dir=Path("data/speaker_profiles")
                     )
                 if app.state.speaker_verifier is None:
+                    # Aislar ECAPA-TDNN de Whisper/otras tareas CUDA.
+                    # En Windows una segunda carga CUDA puede competir
+                    # por VRAM y terminar el proceso sin excepción Python.
+                    # CPU mantiene biometría local; no modifica la
+                    # selección del STT, TTS ni agente.
+                    # Opt-in avanzado: JARVIS_SPEAKER_DEVICE=cuda
+                    # (o auto) para revertir este aislamiento.
+                    import os
+                    speaker_device = os.getenv(
+                        "JARVIS_SPEAKER_DEVICE", "cpu"
+                    ).strip().lower() or "cpu"
+                    if speaker_device not in ("cpu", "cuda", "auto"):
+                        speaker_device = "cpu"
                     app.state.speaker_verifier = SpeakerVerifier(
-                        device="auto", threshold=0.5,
+                        device=speaker_device, threshold=0.5,
                         model_cache_dir=Path("data/speaker_models"),
                     )
                 manager._speaker_profile_manager = app.state.speaker_profile_manager
