@@ -74,6 +74,9 @@ class OnboardingManager:
         self._last_setup_error: str = ""
         # Diagnóstico no sensible de captura (sin guardar PCM).
         self._last_capture_info: dict[str, Any] = {}
+        # Progreso efímero de las cinco frases. Solo metadatos visibles;
+        # nunca almacenar muestras PCM del entrenamiento en el estado UI.
+        self._training_progress: dict[str, Any] = {}
     
     async def _speak(self, text: str) -> bool:
         """Reproduce el TTS real sin bloquear el backend; comunica fallos."""
@@ -533,8 +536,18 @@ class OnboardingManager:
         self._update_progress(30, "Entrenamiento biométrico")
         
         # Hacer que JARVIS hable
-        await self._speak(biometric_message)
-        
+        if not await self._speak(biometric_message):
+            self._show_instruction(
+                "No se pudo reproducir la explicación del entrenamiento. "
+                "Revise la salida de voz antes de empezar las cinco frases."
+            )
+            self._training_progress = {
+                "phase": "error", "phrase_index": 0, "phrase_total": 5,
+                "detail": self._last_setup_error,
+            }
+            self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+            return
+
         if self._speaker_verifier is None:
             self._show_error("Speaker verification not available")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
@@ -556,44 +569,90 @@ class OnboardingManager:
         
         audio_samples = []
         sample_rate = 16000
-        
+        name = (self._state_manager.state.user_name or "").strip()
+        address = f"{name}, " if name else "Señor, "
+
         for i, phrase in enumerate(phrases):
-            instruction = (
-                f"Frase {i+1} de {len(phrases)}: Por favor, repite exactamente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+            self._training_progress = {
+                "phase": "speaking", "phrase_index": i + 1,
+                "phrase_total": len(phrases), "phrase": phrase,
+                "valid_count": len(audio_samples),
+            }
+            self._show_instruction(
+                f"{address}frase {i+1} de {len(phrases)}. "
+                f"Escuche primero a JARVIS: «{phrase}». "
+                "Espere a que termine de hablar; después aparecerá GRABANDO."
             )
-            self._show_instruction(instruction)
-            self._update_progress(30 + (i / len(phrases)) * 20, f"Frase {i+1}/{len(phrases)}")
-            
-            # Hacer que JARVIS diga la frase
-            await self._speak(f"Repite: {phrase}")
-            
-            # Esperar un momento para que el usuario se prepare
-            await asyncio.sleep(2)
-            
-            # Capturar audio real
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
-            
+            self._update_progress(
+                30 + (i / len(phrases)) * 20,
+                f"Frase {i+1}/{len(phrases)}: anunciando",
+            )
+
+            # No grabar a ciegas: si no sonó la explicación, el usuario
+            # no sabe qué debe repetir. El fallo se muestra y la etapa
+            # se puede reintentar sin borrar identidad ni memoria.
+            spoken = await self._speak(
+                f"{address}repita después de escucharme. Frase {i+1}: {phrase}"
+            )
+            if not spoken:
+                detail = self._last_setup_error or "No se reprodujo audio."
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    f"No pude pronunciar la frase {i+1}/{len(phrases)}. "
+                    f"{detail} No se grabó nada; no tiene que adivinar la frase."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
+            self._training_progress["phase"] = "recording"
+            self._show_instruction(
+                f"GRABANDO · {name + ', ' if name else 'Señor, '}"
+                f"repita AHORA la frase {i+1}/{len(phrases)}: «{phrase}». "
+                "Tiene cinco segundos."
+            )
+            audio = await self._capture_audio_sample(
+                duration=5.0, sample_rate=sample_rate
+            )
             if audio is None:
-                self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
-                # Reintentar una vez
-                await asyncio.sleep(1)
-                audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
-                if audio is None:
-                    self._show_error(f"No pude capturar la frase {i+1} después de reintentar")
-                    continue
-            
+                detail = (
+                    self._last_setup_error or
+                    "No se recibió una señal de voz válida."
+                )
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    f"Falló la captura de la frase {i+1}/{len(phrases)}. "
+                    f"{detail} El entrenamiento se detuvo para que pueda "
+                    "corregir la entrada antes de reintentar."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
             audio_samples.append(audio)
-            self._show_instruction(f"✓ Frase {i+1} capturada correctamente. ¡Perfecto!")
-            await asyncio.sleep(1)
-        
-        # Verificar que tenemos suficientes muestras válidas
-        if len(audio_samples) < 3:
-            self._show_error("No pude capturar suficientes frases. Por favor, inténtalo de nuevo.")
+            self._training_progress.update({
+                "phase": "captured", "valid_count": len(audio_samples),
+            })
+            self._show_instruction(
+                f"Frase {i+1}/{len(phrases)} recibida, {name or 'señor'}. "
+                "JARVIS continuará con la siguiente frase."
+            )
+
+        # Se solicitaron cinco frases: no inscribir perfil parcial como
+        # si fuera el entrenamiento completo de cinco muestras.
+        if len(audio_samples) != len(phrases):
+            self._show_error("Entrenamiento incompleto: faltan frases de voz.")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
             return
-        
+
+        self._training_progress.update({"phase": "enrolling"})
+
         # Registrar hablante
         try:
             speaker_id = f"speaker_{self._state_manager.state.user_id}"
@@ -619,17 +678,21 @@ class OnboardingManager:
             self._state_manager.add_registered_speaker(speaker_id)
             
             success_message = (
-                f"¡Excelente trabajo! He aprendido a reconocer tu voz con "
-                f"{speaker_embedding.sample_count} muestras válidas. Su perfil biométrico ha sido registrado.\n\n"
-                "Ahora puedo identificarte y responder solo a ti."
+                f"Excelente, {name or 'señor'}. He registrado su voz con "
+                f"{speaker_embedding.sample_count} muestras válidas. "
+                "Su perfil biométrico quedó guardado para las verificaciones "
+                "de voz de JARVIS."
             )
             self._show_instruction(success_message)
             await self._speak(success_message)
             
+            self._training_progress.update({"phase": "completed"})
             self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
         
         except Exception as exc:
-            self._show_error(f"Error durante el entrenamiento biométrico: {exc}")
+            detail = f"{type(exc).__name__}: {exc}"
+            self._training_progress.update({"phase": "error", "detail": detail})
+            self._show_error(f"Error durante el entrenamiento biométrico: {detail}")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
     
     async def _run_microphone_setup_step(self) -> None:
@@ -1367,6 +1430,7 @@ class OnboardingManager:
             "user_name": state.user_name,
             "identity_capture": state.test_results.get("identity_capture"),
             "capture_diagnostics": dict(self._last_capture_info),
+            "training_progress": dict(self._training_progress),
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
