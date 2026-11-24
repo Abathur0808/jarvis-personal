@@ -2427,11 +2427,19 @@ class VoiceManager:
         self.state.set(self._conversation_idle_state())
 
     def speak_text(self, text: str) -> bool:
-        """Reproduce un mensaje y confirma si TTS + salida funcionaron.
+        """Reproduce TTS con la política de proveedores habitual."""
+        return self._speak_text_impl(text, strict_fish=False)
 
-        La API y el onboarding usan el resultado para NO fingir que
-        JARVIS habló cuando el motor de voz o el altavoz fallaron.
+    def speak_text_strict_fish(self, text: str) -> bool:
+        """Guías de voz: preferir silencio+error a cambiar Fish por otra voz.
+
+        No altera config.tts_provider ni desactiva los fallbacks normales
+        de conversaciones. El proveedor debe ser Fish explícitamente.
         """
+        return self._speak_text_impl(text, strict_fish=True)
+
+    def _speak_text_impl(self, text: str, *, strict_fish: bool) -> bool:
+        """Reproduce mensaje y confirma que realmente sonó audio."""
         text = (text or "").strip()
         if not text:
             return False
@@ -2439,7 +2447,10 @@ class VoiceManager:
         self.state.set(VoiceState.SPEAKING)
         self._fd_begin_speaking()
         try:
-            self._speak_streaming(text)
+            if strict_fish:
+                self._speak_streaming(text, strict_fish=True)
+            else:
+                self._speak_streaming(text)
             self._last_error = None
             return True
         except (TTSError, AudioError) as exc:
@@ -3352,7 +3363,9 @@ class VoiceManager:
         audio, _sr = self._synthesize_with_rate(text)
         return audio
 
-    def _synthesize_with_rate(self, text: str) -> tuple[np.ndarray, int]:
+    def _synthesize_with_rate(
+        self, text: str, *, strict_fish: bool = False
+    ) -> tuple[np.ndarray, int]:
         """Sintetiza un fragmento y devuelve (audio, sample_rate).
 
         Mantiene el fallback de motor (Edge -> Piper) y el modo privado.
@@ -3361,8 +3374,13 @@ class VoiceManager:
         # local de respaldo (Piper) si el TTS activo es un FallbackTTS.
         # EXCEPCIÓN (corrección 5F): con provider 'fish', Fish es
         # obligatorio y private_mode NO lo sustituye por Piper.
-        tts = self._pick_tts()
-        fish_strict = self.config.tts_provider == "fish"
+        if strict_fish:
+            tts = self._tts_engines.get("fish_strict")
+            if tts is None:
+                raise TTSError("Fish Audio no está configurado para la voz guiada.")
+        else:
+            tts = self._pick_tts()
+        fish_strict = strict_fish or self.config.tts_provider == "fish"
         if self.config.private_mode and not fish_strict:
             # Modo privado: ningún servicio externo (Edge/Fish). Preferir
             # Piper local si está registrado; si no, el secundario del
@@ -3390,7 +3408,9 @@ class VoiceManager:
         self.metrics["tts_ms_total"] += (time.perf_counter() - start) * 1000
         return audio, sr
 
-    def _speak_streaming(self, text: str) -> None:
+    def _speak_streaming(
+        self, text: str, *, strict_fish: bool = False
+    ) -> None:
         """Sintetiza y reproduce por chunks (oraciones agrupadas).
 
         Un hilo productor sintetiza el chunk i+1 mientras el hilo actual
@@ -3442,7 +3462,12 @@ class VoiceManager:
                         break
                     t0 = time.perf_counter()
                     try:
-                        audio, sr = self._synthesize_with_rate(chunk)
+                        if strict_fish:
+                            audio, sr = self._synthesize_with_rate(
+                                chunk, strict_fish=True
+                            )
+                        else:
+                            audio, sr = self._synthesize_with_rate(chunk)
                     except Exception as exc:  # noqa: BLE001
                         synth_errors.append(str(exc))
                         self._cycle_event(
