@@ -14,6 +14,7 @@ type Status = {
   user_name?: string | null;
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
+  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string};
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -22,7 +23,7 @@ type Status = {
   instruction?: string;
   last_error?: string;
 };
-type Result = { success?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean };
+type Result = { success?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean; greeting_spoken?: boolean; greeting_error?: string | null };
 type Props = { onClose: () => void; onComplete: () => void };
 type Device = { index: number; name: string; stable_id: string; hostapi_name: string; default_samplerate: number };
 type Devices = { inputs?: Device[]; outputs?: Device[]; default_input_id?: string | null };
@@ -178,9 +179,11 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       const result = await request<Result>("/onboarding/identity/text", "POST", {name});
       if (!result.success) throw new Error(result.error || "No se pudo guardar su nombre.");
       await refresh(true);
-      setInfo(result.profile_updated
-        ? "Nombre confirmado y actualizado en su perfil local. No se ha registrado biometría."
-        : "Nombre confirmado en el onboarding. No se encontró un perfil local existente para actualizar; compruebe el perfil del usuario activo.");
+      if (result.greeting_spoken) {
+        setInfo("Nombre confirmado: " + name + ". JARVIS ya lo ha pronunciado y lo utilizará en las conversaciones. No se ha registrado biometría.");
+      } else {
+        setError("Nombre " + name + " guardado correctamente, pero JARVIS no pudo pronunciarlo: " + (result.greeting_error || "el motor de salida no confirmó audio") + ". Puede continuar sin borrar su identidad y revisar la voz antes del entrenamiento.");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo registrar su identidad.");
     } finally { setRunning(false); }
@@ -376,6 +379,23 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
+            {selected === "biometric_training" && status?.training_progress && status.training_progress.phrase_index !== undefined && status.training_progress.phrase_index > 0 && <div className="onboard-device-panel" role="status" aria-live="polite">
+              <div className="onboard-device-heading"><Mic size={15}/><strong>ENTRENAMIENTO · FRASE {status.training_progress.phrase_index} DE {status.training_progress.phrase_total ?? 5}</strong></div>
+              <p>{status.user_name ? status.user_name + ", " : ""}{status.training_progress.phase === "speaking"
+                ? "escuche a JARVIS antes de hablar."
+                : status.training_progress.phase === "recording"
+                  ? "GRABANDO · Repita ahora la frase durante cinco segundos."
+                  : status.training_progress.phase === "captured"
+                    ? "Frase recibida. Preparando la siguiente."
+                    : status.training_progress.phase === "enrolling"
+                      ? "Registrando las muestras recibidas."
+                      : status.training_progress.phase === "error"
+                        ? "La etapa se detuvo para evitar grabar a ciegas."
+                        : "Estado del entrenamiento."}</p>
+              <p><strong>«{status.training_progress.phrase || "Esperando frase"}»</strong></p>
+              <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5</small>
+              {status.training_progress.detail && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/>{status.training_progress.detail}</div>}
+            </div>}
             {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
             {selected === "identity" && status?.capture_diagnostics?.error && <div className="onboard-alert error" role="status">
               <AlertTriangle size={17}/>
@@ -406,7 +426,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                 ? "Esta etapa usa dispositivos de audio y puede capturar su voz. Solo comenzará al pulsar «Ejecutar esta etapa»."
                 : "El onboarding no modifica dispositivos al abrirse. Esta etapa puede reproducir la voz de JARVIS solamente al ejecutarla."}</span>
             </div>}
-            {running && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
+            {(running || (selected === "biometric_training" && failed.has("biometric_training"))) && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
               <span><Radio size={13}/> INSTRUCCIÓN EN CURSO</span>
               <p>{status.instruction}</p>
               {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Empezar grabación de nombre (7 s) <Mic size={14}/></button>}
@@ -416,7 +436,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             </div>}
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
             {!!error && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{error}</span></div>}
-            {!error && status?.last_error && running && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
+            {!error && status?.last_error && (running || failed.has(selected)) && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
             {!!info && !error && <div className="onboard-alert success"><ShieldCheck size={17}/><span>{info}</span></div>}
             {running && status?.waiting_for_user && !status.instruction && <div className="onboard-ready-panel">
               <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
