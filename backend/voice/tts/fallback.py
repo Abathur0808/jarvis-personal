@@ -26,8 +26,8 @@ class FallbackTTS:
 
     @property
     def active(self):
-        """Motor que respondió la última síntesis (para telemetría/UI)."""
-        return self._active
+        """Motor efectivo, incluso dentro de Fish→(Edge→Piper)."""
+        return getattr(self._active, "active", self._active)
 
     def is_ready(self) -> bool:
         return self.primary.is_ready() or self.secondary.is_ready()
@@ -36,6 +36,7 @@ class FallbackTTS:
         try:
             audio = self.primary.synthesize(text)
             self._active = self.primary
+            self.last_error = None
             return audio
         except Exception as exc:  # noqa: BLE001
             self.last_error = f"{getattr(self.primary, 'name', '?')}: {exc}"
