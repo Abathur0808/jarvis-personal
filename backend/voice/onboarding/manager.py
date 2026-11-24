@@ -88,13 +88,25 @@ class OnboardingManager:
             try:
                 # El método puede devolver None en dobles de pruebas
                 # antiguos; solo False explícito es fallo de playback.
-                played = await asyncio.to_thread(
-                    self._voice_manager.speak_text, text
-                )
+                voice = self._voice_manager
+                provider = getattr(getattr(voice, "config", None), "tts_provider", "")
+                # El usuario eligió Fish: durante el onboarding no cambiar
+                # silenciosamente a Edge/Piper (otra voz). Si Fish falla,
+                # comunicar el error y dejar que el usuario decida.
+                fish_only = getattr(voice, "speak_text_strict_fish", None)
+                if provider == "fish" and callable(fish_only):
+                    played = await asyncio.to_thread(fish_only, text)
+                else:
+                    played = await asyncio.to_thread(voice.speak_text, text)
                 if played is False:
                     self._show_error(
+                        "No se pudo reproducir la voz solicitada "
+                        + ("Fish Audio" if provider == "fish" else "de JARVIS")
+                        + ": " + str(getattr(voice, "_last_error", "TTS falló"))
+                        + ". No se cambió de voz automáticamente."
+                        if provider == "fish" else
                         "No se pudo reproducir la voz de JARVIS: "
-                        + str(getattr(self._voice_manager, "_last_error", "TTS falló"))
+                        + str(getattr(voice, "_last_error", "TTS falló"))
                     )
                     return False
                 # La voz Fish es primaria; si se utilizó Edge/Piper como
@@ -1084,38 +1096,97 @@ class OnboardingManager:
                 f"Muestra {i+1}/2: cuando termine la indicación, hable "
                 "normalmente durante cinco segundos."
             )
-            await self._speak(
+            if not await self._speak(
                 "Señor, hable cuando termine mi indicación."
-            )
+            ):
+                # Si Fish falla, no grabar sin avisar ni continuar como
+                # si la orden se hubiera pronunciado.
+                self._state_manager.set_test_result("resistance_tests", results)
+                self._show_error(
+                    "La prueba no pudo continuar porque Fish Audio no "
+                    "pronunció la indicación. Revise la voz en Configuración."
+                )
+                self._state_manager.mark_step_failed(step)
+                return
             audio = await self._capture_audio_sample(duration=5.0)
+            key = f"sample_{i+1}"
             if audio is None:
+                details = dict(self._last_capture_info)
+                results[key] = {
+                    "captured": False,
+                    "is_verified": False,
+                    "reason": details.get("error", "invalid_voice_sample"),
+                    "rms": details.get("rms"),
+                    "peak": details.get("peak"),
+                    "source": details.get("source"),
+                }
                 continue
             try:
                 result = await asyncio.to_thread(
                     self._speaker_verifier.verify_speaker,
                     audio, sample_rate=16000
                 )
-                results[f"sample_{i+1}"] = {
-                    "is_verified": bool(result.is_verified),
+                same_user = (
+                    bool(result.is_verified)
+                    and result.speaker_id == speaker_id
+                )
+                details = dict(self._last_capture_info)
+                results[key] = {
+                    "captured": True,
+                    "is_verified": same_user,
                     "confidence": float(result.confidence),
                     "speaker_id": result.speaker_id,
+                    # Guardar diagnóstico no sensible (NO guardar PCM
+                    # ni embeddings de la grabación de comprobación).
+                    "best_match_id": result.best_match_id,
+                    "similarity": float(result.best_match_score),
+                    "threshold": float(result.threshold),
+                    "rms": details.get("rms"),
+                    "peak": details.get("peak"),
+                    "source": details.get("source"),
                 }
             except Exception as exc:
+                results[key] = {
+                    "captured": True,
+                    "is_verified": False,
+                    "reason": f"{type(exc).__name__}: {str(exc)[:160]}",
+                }
+                self._state_manager.set_test_result("resistance_tests", results)
                 self._show_error(f"Falló la verificación biométrica: {exc}")
                 self._state_manager.mark_step_failed(step)
                 return
 
         self._state_manager.set_test_result("resistance_tests", results)
-        # No inventar un PASS cuando no se capturó ningún audio.
-        if results and all(r["is_verified"] for r in results.values()):
+        # Dos grabaciones VÁLIDAS de la identidad inscrita, no 1/2 ni una
+        # coincidencia con otro hablante. El umbral NO se reduce.
+        if len(results) == 2 and all(
+            r.get("captured") and r.get("is_verified")
+            for r in results.values()
+        ):
             self._show_instruction(
-                "Las muestras capturadas corresponden al perfil registrado. "
+                "Ambas muestras corresponden al perfil registrado. "
                 "La prueba no ha evaluado voces de terceros."
             )
             self._state_manager.mark_step_completed(step)
         else:
+            summary = []
+            for key, result in results.items():
+                if not result.get("captured"):
+                    summary.append(
+                        f"{key}: audio no válido ({result.get('reason')})"
+                    )
+                elif result.get("similarity") is not None:
+                    summary.append(
+                        f"{key}: similitud {result['similarity']:.3f} "
+                        f"(umbral {result['threshold']:.3f}); "
+                        f"identidad {result.get('best_match_id') or 'sin coincidencia'}"
+                    )
+                else:
+                    summary.append(f"{key}: error al comparar la voz")
+            detail = "; ".join(summary) or "ninguna grabación válida"
             self._show_error(
-                "No se pudo confirmar el perfil de voz con las muestras capturadas."
+                "No se pudo confirmar su identidad biométrica: " + detail
+                + ". Se conserva su perfil y sus etapas anteriores."
             )
             self._state_manager.mark_step_failed(step)
 
@@ -1463,7 +1534,9 @@ class OnboardingManager:
         # cinco frases del entrenamiento. AudioManager hace capture tap
         # antes del callback VoiceManager: no interrumpe la grabación.
         voice_paused = False
-        if step == OnboardingStep.BIOMETRIC_TRAINING:
+        if step in (
+            OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS
+        ):
             voice = self._voice_manager
             if voice is not None and hasattr(voice, "pause_for_onboarding"):
                 voice.pause_for_onboarding()
