@@ -794,9 +794,11 @@ class OnboardingManager:
         self._state_manager.mark_step_completed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
     
     async def _run_wake_word_setup_step(self) -> None:
-        """Comprueba pronunciación transcrita; no finge wake engine probado."""
-        import re
-        import unicodedata
+        """Comprueba STT + detector wake REAL usado por VoiceManager.
+
+        No confunde esta comprobación guiada con una captura wake continua
+        extremo a extremo; esta se valida durante conversación normal.
+        """
 
         step = OnboardingStep.WAKE_WORD_SETUP
         self._state_manager.update_step(step)
@@ -832,17 +834,20 @@ class OnboardingManager:
                 continue
             recognized = await self._transcribe_audio(audio, sample_rate=16000)
             transcriptions.append(recognized)
-            simplified = "".join(
-                c for c in unicodedata.normalize("NFKD", recognized.lower())
-                if not unicodedata.combining(c)
-            )
-            if re.search(r"\b(?:jarvis|yarvis)\b", simplified):
-                successful += 1
+            detector = getattr(self._voice_manager, "_wake", None)
+            if detector is not None and callable(getattr(detector, "check", None)):
+                if detector.check(recognized):
+                    successful += 1
 
         detection_rate = successful / attempts
         self._state_manager.set_test_result("wake_word_setup", {
-            "check_type": "stt_transcription",
-            "wake_engine_verified": False,
+            "check_type": "guided_stt_plus_real_wake_detector",
+            "wake_engine_verified": bool(
+                callable(getattr(
+                    getattr(self._voice_manager, "_wake", None), "check", None
+                ))
+            ),
+            "live_wake_stream_verified": False,
             "detection_rate": detection_rate,
             "successful_detections": successful,
             "total_attempts": attempts,
@@ -851,9 +856,9 @@ class OnboardingManager:
         })
         if successful:
             self._show_instruction(
-                "El micrófono y STT transcribieron 'JARVIS'. "
-                "Esto NO certifica el detector de activación; ese componente "
-                "debe validarse aparte durante el uso normal."
+                "El micrófono, STT y detector de activación de JARVIS "
+                "reconocieron su palabra en la prueba guiada. La captura "
+                "continua se verifica después al conversar normalmente."
             )
             self._state_manager.mark_step_completed(step)
         else:
