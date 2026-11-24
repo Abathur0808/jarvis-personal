@@ -1642,7 +1642,8 @@ class VoiceManager:
         self._mic_level = 0.85 * self._mic_level + 0.15 * min(rms * 20.0, 1.0)
         # El capture tap ya recibió este bloque: evitar que el ejercicio
         # sea enviado a VAD/Whisper/LLM durante las cinco frases.
-        if self._onboarding_audio_pause.is_set():
+        if getattr(self, "_onboarding_audio_pause", None) is not None \
+                and self._onboarding_audio_pause.is_set():
             return
         # MARK 7: conservar el bloque RAW (pre-ganancia) para el motor
         # AEC3, que debe ver la señal del mic sin amplificación digital.
@@ -1949,7 +1950,8 @@ class VoiceManager:
             except queue.Empty:
                 continue
             try:
-                if self._onboarding_audio_pause.is_set():
+                if getattr(self, "_onboarding_audio_pause", None) is not None \
+                        and self._onboarding_audio_pause.is_set():
                     continue
                 self._handle_segment(segment, is_barge_in=is_barge_in)
             except Exception as exc:  # noqa: BLE001
@@ -1964,7 +1966,8 @@ class VoiceManager:
                     )
 
     def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False) -> None:
-        if self._onboarding_audio_pause.is_set():
+        if getattr(self, "_onboarding_audio_pause", None) is not None \
+                and self._onboarding_audio_pause.is_set():
             return
         segment_start = time.perf_counter()
         self.metrics["segments_processed"] += 1
