@@ -107,9 +107,9 @@ class VoiceConfig:
     output_device_id: str | None = None
     input_device_mode: str = "auto"      # 'auto'|'aver'|'intel'|'system'|'manual'
     output_device_mode: str = "auto"     # 'auto'(sigue Windows)|'system'|'manual'
-    # MARK 7.5: preferencia de micrófono explícita. 'auto' prefiere
-    # AVerMedia, luego Intel, luego cualquier entrada. 'aver'/'intel'
-    # fuerzan esa clase (con fallback a auto si no está disponible).
+    # 'auto' usa el predeterminado del sistema y fallback por compatibilidad
+    # sin marcas; 'aver'/'intel' solo se aceptan por retrocompatibilidad.
+    # No configurar el hardware del desarrollador como política global.
     mic_preference: str = "auto"         # 'auto'|'aver'|'intel'
     # MARK 7.5: si True, la salida sigue el predeterminado de Windows con
     # recarga en caliente. Si False, la salida es fija (manual/system).
@@ -361,6 +361,8 @@ class VoiceManager:
             "calibrated_at": None,
         }
         self._last_device_change: dict[str, Any] | None = None
+        # Recuperación en ejecución, sin modificar la preferencia manual.
+        self._input_recovery: dict[str, Any] | None = None
         self._device_watcher_started = False
         # MARK 7.6: serializa las transiciones de dispositivos (entrada,
         # salida y cambios de lista) para impedir reconfiguraciones
@@ -554,7 +556,11 @@ class VoiceManager:
             set_devices(input_device=in_idx, output_device=out_idx)
         self.config.input_device = in_idx
         self.config.output_device = out_idx
-        self.config.input_device_id = in_sid
+        # Un dispositivo manual inexistente NO debe sobrescribirse por su
+        # fallback: conservar la intención del usuario para cuando regrese.
+        # La entrada efectiva se identifica por input_device (índice runtime).
+        if self.config.input_device_mode != "manual" or in_mode == "manual":
+            self.config.input_device_id = in_sid
         self.config.output_device_id = out_sid
         # Persistir stable_ids para restaurar en el próximo arranque.
         try:
@@ -877,6 +883,12 @@ class VoiceManager:
             "outputs": outputs,
             "watcher_native": self._device_watcher.native_active,
             "last_device_change": self._last_device_change,
+            "input_recovery": self._input_recovery,
+            "effective_input_id": next(
+                (d.stable_id for d in devices
+                 if d.index == getattr(self._audio, "input_device", None)
+                 and d.is_input), None
+            ),
         }
 
     def calibration_status(self) -> dict[str, Any]:
@@ -906,10 +918,42 @@ class VoiceManager:
         self.state.set(initial)
         try:
             self._audio.start_capture(self._on_audio_block)
-        except AudioError as exc:
-            self.state.set(VoiceState.ERROR)
-            self._last_error = str(exc)
-            raise
+            self._input_recovery = None
+        except AudioError as initial_error:
+            # Si la entrada se desconectó o PortAudio no puede abrirla,
+            # intentar alternativas genéricas, una sola vez cada una.
+            # Nunca repetir indefinidamente ni cambiar voz/salida.
+            failures = [str(initial_error)[:180]]
+            recovered = False
+            current = self.config.input_device
+            candidates = self._device_manager.input_candidates()
+            for candidate in [d for d in candidates if d.index != current][:3]:
+                try:
+                    self._audio.set_devices(input_device=candidate.index)
+                    self._audio.start_capture(self._on_audio_block)
+                    self.config.input_device = candidate.index
+                    self._input_recovery = {
+                        "reason": "configured_input_could_not_open",
+                        "effective_id": candidate.stable_id,
+                        "previous_index": current,
+                        "attempts": len(failures) + 1,
+                        "manual_preference_preserved": self.config.input_device_mode == "manual",
+                    }
+                    self._last_error = (
+                        "Entrada original no disponible; captura recuperada "
+                        f"con {candidate.name}. Revise el dispositivo deseado."
+                    )
+                    self._apply_calibration_profile()
+                    recovered = True
+                    break
+                except AudioError as exc:
+                    failures.append(f"{candidate.hostapi_name}: {str(exc)[:130]}")
+            if not recovered:
+                self.state.set(VoiceState.ERROR)
+                self._last_error = "Error al abrir las entradas de audio: " + "; ".join(failures)
+                # No dejar un dispositivo de prueba fallido como selección.
+                self._audio.set_devices(input_device=current)
+                raise AudioError(self._last_error) from initial_error
         self._worker = threading.Thread(
             target=self._worker_loop, name="jarvis-voice", daemon=True
         )
