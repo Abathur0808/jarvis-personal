@@ -283,6 +283,12 @@ class VoiceManager:
         self._segment_queue: queue.Queue[tuple[np.ndarray, bool]] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # Durante el onboarding, el stream de micrófono sigue abierto
+        # para la captura compartida, pero el STT conversacional no debe
+        # transcribir los ejercicios de grabación ni activar wake/LLM.
+        # En Windows esto evitó que el STT CUDA competidor cargase cuDNN
+        # durante la cuarta/quinta captura.
+        self._onboarding_audio_pause = threading.Event()
         # MARK 7.16: inicializar _last_error ANTES del bloque FD engine
         # para que el error de fallo del FD engine no sea sobrescrito por
         # la inicialización posterior (línea ~378).
@@ -1599,6 +1605,26 @@ class VoiceManager:
         except Exception:  # noqa: BLE001
             return False
 
+    def pause_for_onboarding(self) -> None:
+        """Suspende VAD/STT conversacional SIN cerrar el micrófono compartido.
+
+        AudioManager entrega primero cada bloque al capture tap y luego
+        al callback de VoiceManager; por tanto los ejercicios siguen
+        grabándose durante esta suspensión. No detiene Fish/TTS.
+        """
+        self._onboarding_audio_pause.set()
+        while True:
+            try:
+                self._segment_queue.get_nowait()
+            except queue.Empty:
+                break
+        self._vad.reset()
+
+    def resume_after_onboarding(self) -> None:
+        """Restaura procesamiento normal tras la prueba de voz."""
+        self._vad.reset()
+        self._onboarding_audio_pause.clear()
+
     def _on_audio_block(
         self,
         block: np.ndarray,
@@ -1614,6 +1640,10 @@ class VoiceManager:
         # Nivel de micrófono para la UI (RMS suavizado, antes de la ganancia)
         rms = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
         self._mic_level = 0.85 * self._mic_level + 0.15 * min(rms * 20.0, 1.0)
+        # El capture tap ya recibió este bloque: evitar que el ejercicio
+        # sea enviado a VAD/Whisper/LLM durante las cinco frases.
+        if self._onboarding_audio_pause.is_set():
+            return
         # MARK 7: conservar el bloque RAW (pre-ganancia) para el motor
         # AEC3, que debe ver la señal del mic sin amplificación digital.
         raw_block = block
@@ -1919,6 +1949,8 @@ class VoiceManager:
             except queue.Empty:
                 continue
             try:
+                if self._onboarding_audio_pause.is_set():
+                    continue
                 self._handle_segment(segment, is_barge_in=is_barge_in)
             except Exception as exc:  # noqa: BLE001
                 self._last_error = str(exc)
@@ -1932,6 +1964,8 @@ class VoiceManager:
                     )
 
     def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False) -> None:
+        if self._onboarding_audio_pause.is_set():
+            return
         segment_start = time.perf_counter()
         self.metrics["segments_processed"] += 1
         state = self.state.state
