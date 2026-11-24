@@ -348,6 +348,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
         app.state.voice_init_error = None
+        app.state.voice_start_error = None
         if _VOICE_AVAILABLE:
             try:
                 voices_dir = settings.data_dir / "voices"
@@ -468,6 +469,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         name="jarvis-piper-warmup", daemon=True,
                     ).start()
                 _resolve_audio_devices(app.state.voice, audio)
+
+                # Cuando una instalación ya terminó el onboarding, abrir
+                # la escucha REAL al reiniciar. El estado de onboarding
+                # solo autoriza este inicio; no se crean perfiles nuevos
+                # ni se reejecutan calibraciones.
+                state_path = settings.data_dir / "onboarding_state.json"
+                if state_path.is_file():
+                    try:
+                        saved_onboarding = json.loads(
+                            state_path.read_text(encoding="utf-8")
+                        )
+                        if saved_onboarding.get("status") == "completed":
+                            try:
+                                await asyncio.to_thread(app.state.voice.start)
+                                stream = getattr(audio, "_stream", None)
+                                if not bool(getattr(stream, "active", False)):
+                                    raise RuntimeError("capture_stream_not_active")
+                            except Exception as start_exc:
+                                app.state.voice_start_error = (
+                                    f"{type(start_exc).__name__}: "
+                                    f"{str(start_exc)[:260]}"
+                                )
+                    except (OSError, ValueError, TypeError) as state_exc:
+                        app.state.voice_start_error = (
+                            f"onboarding_state_read_error: {state_exc}"
+                        )
             except Exception as exc:  # voz opcional, pero error visible
                 app.state.voice = None
                 app.state.voice_init_error = (
@@ -939,7 +966,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
                 "stream_connected": False,
             }
-        return {"available": True, **voice.status()}
+        return {
+            "available": True,
+            **voice.status(),
+            "startup_error": getattr(app.state, "voice_start_error", None),
+        }
 
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
@@ -953,6 +984,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise RuntimeError("voice_started_without_active_capture")
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        app.state.voice_start_error = None
         return {
             "ok": True, "state": voice.state.state.value,
             "stream_connected": True,
@@ -1486,7 +1518,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Onboarding de voz ----------
     try:
         from backend.voice.onboarding.manager import OnboardingManager
-        from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
+        from backend.voice.onboarding.state import (
+            OnboardingStep, OnboardingStatus, OnboardingStateManager
+        )
         
         # Inicializar componentes de onboarding
         app.state.onboarding_manager = None
@@ -1510,6 +1544,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # NO crear SileroVAD en GET /status: su constructor carga
                 # un modelo físico y podía bloquear u ocultar el onboarding.
                 app.state.onboarding_manager = OnboardingManager(
+                    state_manager=OnboardingStateManager(
+                        settings.data_dir / "onboarding_state.json"
+                    ),
                     audio_manager=voice._audio if voice else None,
                     speaker_verifier=None,
                     speaker_profile_manager=None,
