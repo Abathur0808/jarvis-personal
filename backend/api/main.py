@@ -347,6 +347,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
+        app.state.voice_init_error = None
         if _VOICE_AVAILABLE:
             try:
                 voices_dir = settings.data_dir / "voices"
@@ -467,8 +468,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         name="jarvis-piper-warmup", daemon=True,
                     ).start()
                 _resolve_audio_devices(app.state.voice, audio)
-            except Exception:  # noqa: BLE001 - voz opcional
+            except Exception as exc:  # voz opcional, pero error visible
                 app.state.voice = None
+                app.state.voice_init_error = (
+                    f"{type(exc).__name__}: {str(exc)[:300]}"
+                )
+                import traceback
+                traceback.print_exc()
+        else:
+            app.state.voice_init_error = "voice_dependencies_unavailable"
         yield
         db.close()
 
@@ -923,17 +931,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def voice_status() -> dict[str, Any]:
         voice = app.state.voice
         if voice is None:
-            return {"available": False, "state": "disabled"}
+            return {
+                "available": False,
+                "state": "disabled",
+                "last_error": getattr(
+                    app.state, "voice_init_error", "voice_unavailable"
+                ),
+                "stream_connected": False,
+            }
         return {"available": True, **voice.status()}
 
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
         voice = _voice()
         try:
-            voice.start()
+            # FastAPI no debe bloquear su loop mientras se inicializan
+            # dispositivos, modelos y streams de captura.
+            await asyncio.to_thread(voice.start)
+            stream = getattr(voice._audio, "_stream", None)
+            if stream is None or not bool(getattr(stream, "active", False)):
+                raise RuntimeError("voice_started_without_active_capture")
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"ok": True, "state": voice.state.state.value}
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": True,
+        }
 
     @app.post("/voice/stop")
     async def voice_stop() -> dict[str, Any]:
