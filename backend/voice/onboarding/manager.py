@@ -1135,6 +1135,33 @@ class OnboardingManager:
                     and result.speaker_id == speaker_id
                 )
                 details = dict(self._last_capture_info)
+                # El audio puede venir de un micrófono integrado, USB o
+                # móvil. Informar calidad acústica sin depender de la
+                # marca y sin cambiar el umbral de autenticación.
+                signal_report = None
+                focus_score = None
+                try:
+                    from backend.voice.speaker.portable_audio import (
+                        analyze_voice_signal, focus_active_region,
+                    )
+                    signal_report = analyze_voice_signal(
+                        audio, sample_rate=16000
+                    ).to_dict()
+                    # SOLO diagnóstico: experimentar con extremos sin
+                    # habla para conocer si el silencio afecta a ECAPA.
+                    # Jamás usar este score para marcar un PASS: necesita
+                    # evaluación adicional contra hablantes impostores.
+                    if not same_user:
+                        focused = focus_active_region(audio, 16000)
+                        if focused is not None:
+                            focused_result = await asyncio.to_thread(
+                                self._speaker_verifier.verify_speaker,
+                                focused, sample_rate=16000,
+                            )
+                            focus_score = float(focused_result.best_match_score)
+                except Exception:
+                    # El diagnóstico no debe cambiar el resultado oficial.
+                    pass
                 results[key] = {
                     "captured": True,
                     "is_verified": same_user,
@@ -1148,6 +1175,8 @@ class OnboardingManager:
                     "rms": details.get("rms"),
                     "peak": details.get("peak"),
                     "source": details.get("source"),
+                    "signal": signal_report,
+                    "focused_similarity_diagnostic_only": focus_score,
                 }
             except Exception as exc:
                 results[key] = {
