@@ -110,16 +110,48 @@ class SpeakerVerifier:
             return
         
         try:
-            from speechbrain.pretrained import EncoderClassifier
-            
-            # Cargar modelo pre-entrenado
-            self._model = EncoderClassifier.from_hparams(
-                source=self.MODEL_ID,
-                savedir=str(self._model_cache_dir / "ecapa_tdnn"),
-                run_opts={"device": str(self._device)},
-            )
+            # SpeechBrain 1.x trasladó esta API a inference.classifiers.
+            # Mantener compatibilidad con instalaciones anteriores.
+            try:
+                from speechbrain.inference.classifiers import EncoderClassifier
+            except ImportError:
+                from speechbrain.pretrained import EncoderClassifier
+
+            kwargs: dict[str, Any] = {
+                "source": self.MODEL_ID,
+                "savedir": str(self._model_cache_dir / "ecapa_tdnn"),
+                "run_opts": {"device": str(self._device)},
+            }
+            # En Windows sin permisos de administrador los enlaces
+            # simbólicos del cache de Hugging Face pueden fallar con
+            # WinError 1314. COPY es la política soportada por SpeechBrain
+            # cuando from_hparams expone local_strategy.
+            import os
+            import inspect
+            if os.name == "nt":
+                try:
+                    from speechbrain.utils.fetching import LocalStrategy
+                    if "local_strategy" in inspect.signature(
+                        EncoderClassifier.from_hparams
+                    ).parameters:
+                        kwargs["local_strategy"] = LocalStrategy.COPY
+                except (ImportError, ValueError, TypeError):
+                    pass
+
+            self._model = EncoderClassifier.from_hparams(**kwargs)
         except Exception as exc:
-            raise RuntimeError(f"Failed to load speaker verification model: {exc}") from exc
+            detail = str(exc)
+            if "1314" in detail or "privilege" in detail.lower():
+                detail = (
+                    "SpeechBrain no pudo preparar archivos del modelo en Windows "
+                    "(WinError 1314, enlaces simbólicos). Revise la versión "
+                    "de SpeechBrain o habilite la compatibilidad de copia. "
+                    + detail[:200]
+                )
+            raise RuntimeError(
+                "No se pudo cargar ECAPA-TDNN para registrar la voz: "
+                f"{type(exc).__name__}: {detail[:320]}"
+            ) from exc
     
     def _load_embeddings(self) -> None:
         """Carga embeddings guardados desde disco."""
