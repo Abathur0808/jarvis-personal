@@ -1,7 +1,7 @@
 """STT local con faster-whisper (CTranslate2).
 
 - Modelo configurable: 'tiny' (~75MB), 'base' (~145MB), 'small' (~460MB).
-- `device='auto'` (defecto): CUDA si hay GPU + runtimes; si no, CPU int8.
+- `device='auto'`: CPU int8 en Windows para evitar abortos nativos por DLL cuDNN mezcladas; en otros sistemas CUDA si está disponible. `device='cuda'` explícito conserva GPU.
 - GPU CUDA con float16 (~10-14x más rápido que CPU int8 en RTX 2070,
   ver e3-stt-optimizacion-informe.md). Fallback automático a CPU.
 - Idioma español por defecto; VAD interno de whisper desactivado porque
@@ -131,6 +131,17 @@ class FasterWhisperSTT:
         if self.device != "auto":
             ct = self.compute_type or ("float16" if self.device == "cuda" else "int8")
             return self.device, ct
+        # Seguridad Windows: CTranslate2 puede cargar el modelo CUDA
+        # correctamente y abortar Python SIN EXCEPCIÓN en la primera
+        # transcripción cuando otra DLL cuDNN aparece antes en PATH.
+        # El usuario reprodujo: "Could not load symbol cudnnGetLibConfig.
+        # Error code 127" y desaparición completa de FastAPI.
+        # `auto` debe elegir una ruta estable: CPU/int8 mientras la
+        # instalación CUDA/cuDNN de Windows no esté validada. Si una
+        # instalación ya funciona en GPU, el usuario puede seleccionar
+        # explícitamente `JARVIS_STT_DEVICE=cuda` para conservarla.
+        if os.name == "nt":
+            return "cpu", "int8"
         if cuda_available():
             return "cuda", self.compute_type or "float16"
         return "cpu", self.compute_type or "int8"
