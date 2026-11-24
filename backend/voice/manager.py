@@ -849,15 +849,30 @@ class VoiceManager:
             )
 
     def _handle_device_list_change(self, event: DeviceEvent) -> None:
-        """Dispositivo conectado/desconectado: re-resolver si el activo
-        desapareció o si la preferencia ahora está disponible.
+        """Actualizar entrada/salida y reabrir captura cuando cambie el mic.
 
-        MARK 7.6: serializada con el lock de transición para no conflictuar
-        con un cambio de entrada/salida simultáneo.
+        El cambio de número de dispositivo es runtime; no se debe dejar un
+        stream capturando del índice anterior tras resolver el nuevo.
         """
         with self._device_transition_lock:
-            # Re-resolver ambos; si el activo ya no existe, cae al fallback.
+            previous = getattr(self._audio, "input_device", None)
+            stream = getattr(self._audio, "_stream", None)
+            was_active = stream is not None and bool(getattr(stream, "active", False))
             self._apply_devices()
+            current = getattr(self._audio, "input_device", None)
+            if was_active and current != previous:
+                try:
+                    self._audio.restart_capture()
+                    self._last_error = None
+                    self._cycle_event(
+                        "input_reconnected",
+                        from_index=previous, to_index=current,
+                    )
+                except Exception as exc:  # no ocultar una caída de captura
+                    self._last_error = f"input_reconnect_failed: {exc}"
+                    self._cycle_event(
+                        "input_reconnect_failed", error=str(exc)[:160],
+                    )
             self._apply_calibration_profile()
 
     def device_status(self) -> dict[str, Any]:
