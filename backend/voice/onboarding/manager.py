@@ -474,6 +474,7 @@ class OnboardingManager:
             "source": "stt",
         })
         if user_name:
+            self._state_manager.clear_step_failure(OnboardingStep.IDENTITY)
             self._show_instruction(
                 f"He entendido «{user_name}». Por favor, confirme o corrija "
                 "su nombre en la pantalla para que pueda dirigirme a usted "
