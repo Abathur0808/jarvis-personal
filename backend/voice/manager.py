@@ -916,7 +916,11 @@ class VoiceManager:
 
     def start(self) -> None:
         """Activa la escucha. Requiere micrófono disponible."""
-        if self.state.is_listening():
+        # Un estado STANDBY/LISTENING no es prueba de captura: el
+        # onboarding puede haber hecho speak_text() sin abrir un stream.
+        stream = getattr(self._audio, "_stream", None)
+        capture_active = stream is not None and bool(getattr(stream, "active", False))
+        if self.state.is_listening() and capture_active:
             return
         self._stop_event.clear()
         self._vad.reset()
@@ -3541,6 +3545,14 @@ class VoiceManager:
             "metrics": dict(self.metrics),
             "last_stage_ms": dict(self.last_stage_ms),
             "mic_level": round(self._mic_level, 4),
+            # No confundir VoiceState.STANDBY con un micrófono abierto.
+            "stream_connected": bool(
+                getattr(getattr(self._audio, "_stream", None), "active", False)
+            ),
+            "input_device_effective": getattr(self._audio, "input_device", None),
+            "capture_callback_error": getattr(
+                self._audio, "_last_capture_callback_error", None
+            ),
             # Audio realmente reproducido por el altavoz: silencio=0,
             # independiente de Fish/Edge/Piper y sin retornar muestras PCM.
             "output_level": round(
