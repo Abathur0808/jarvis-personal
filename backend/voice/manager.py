@@ -3607,6 +3607,11 @@ class VoiceManager:
             self._cycle_event(
                 "tts_completed", chunks=played, synth_ms=round(synth_total_ms, 1),
             )
+            if strict_fish and synth_errors and not self._speak_cancel.is_set():
+                # Si una guía empezó a hablar pero perdió fragmentos,
+                # detener la prueba. No grabar una orden incompleta.
+                raise TTSError("Fish Audio interrumpió la indicación: "
+                               + "; ".join(synth_errors[:2]))
             if played == 0 and not self._speak_cancel.is_set():
                 # Antes se devolvía éxito cuando Fish no emitía fragmentos
                 # pero tampoco lanzó excepción, dejando el onboarding
