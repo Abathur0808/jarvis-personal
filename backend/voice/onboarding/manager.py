@@ -75,16 +75,27 @@ class OnboardingManager:
         # Diagnóstico no sensible de captura (sin guardar PCM).
         self._last_capture_info: dict[str, Any] = {}
     
-    async def _speak(self, text: str) -> None:
-        """Hace que JARVIS hable usando el VoiceManager."""
-        if self._voice_manager and hasattr(self._voice_manager, 'speak_text'):
+    async def _speak(self, text: str) -> bool:
+        """Reproduce el TTS real sin bloquear el backend; comunica fallos."""
+        if self._voice_manager and hasattr(self._voice_manager, "speak_text"):
             try:
-                # speak_text es síncrono, lo ejecutamos en un thread separado
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, self._voice_manager.speak_text, text)
+                # El método puede devolver None en dobles de pruebas
+                # antiguos; solo False explícito es fallo de playback.
+                played = await asyncio.to_thread(
+                    self._voice_manager.speak_text, text
+                )
+                if played is False:
+                    self._show_error(
+                        "No se pudo reproducir la voz de JARVIS: "
+                        + str(getattr(self._voice_manager, "_last_error", "TTS falló"))
+                    )
+                    return False
+                return True
             except Exception as exc:
-                # Si falla el TTS, continuar sin voz
-                print(f"Warning: TTS failed during onboarding: {exc}")
+                self._show_error(f"TTS del onboarding falló: {exc}")
+                return False
+        self._show_error("No está disponible el motor de voz de JARVIS.")
+        return False
     
     async def _transcribe_audio(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
         """Transcribe audio a texto usando STT."""
@@ -1225,8 +1236,11 @@ class OnboardingManager:
         self._update_progress(100, "Completado")
         
         # Hacer que JARVIS hable el mensaje final
-        await self._speak(speak_message)
-        
+        spoken = await self._speak(speak_message)
+        if spoken is False:
+            self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
+            return
+
         # Conservamos las conversaciones normales después de configurar voz:
         # no deben eliminarse en la finalización del onboarding.
         
