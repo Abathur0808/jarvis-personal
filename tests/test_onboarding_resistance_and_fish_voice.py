@@ -153,3 +153,43 @@ def test_strict_fish_does_not_use_fallback():
     fish.synthesize = broken
     with pytest.raises(TTSError, match="Fish sin conexión"):
         manager._synthesize_with_rate("hola", strict_fish=True)
+
+
+@pytest.mark.asyncio
+async def test_energetic_trim_cannot_change_failed_biometric_authorization(
+    tmp_path, monkeypatch,
+):
+    """Aunque el recorte puntuara alto, NO relajar la identidad por ello."""
+    state = OnboardingStateManager(tmp_path / "onboarding_state.json")
+    state.set_user_info("Diego", "default")
+    state.set_primary_speaker("speaker_default")
+    manager = OnboardingManager(
+        state_manager=state, audio_manager=object(),
+        # Por muestra: la comprobación oficial falla, el recorte mejora.
+        speaker_verifier=Verifier([False, True, False, True]),
+    )
+    sample_rate = 16000
+    t = np.arange(sample_rate * 2, dtype=np.float32) / sample_rate
+    utterance = (0.03 * np.sin(2 * np.pi * 210 * t)).astype(np.float32)
+    sample = np.concatenate([
+        np.zeros(sample_rate, dtype=np.float32),
+        utterance,
+        np.zeros(2 * sample_rate, dtype=np.float32),
+    ])
+
+    async def speak(_):
+        return True
+
+    async def capture(**_):
+        return sample
+
+    monkeypatch.setattr(manager, "_speak", speak)
+    monkeypatch.setattr(manager, "_capture_audio_sample", capture)
+    await manager._run_resistance_tests_step()
+    results = state.state.test_results["resistance_tests"]
+    assert results["sample_1"]["focused_similarity_diagnostic_only"] > .5
+    assert results["sample_1"]["is_verified"] is False
+    assert results["sample_2"]["is_verified"] is False
+    assert "signal" in results["sample_1"]
+    assert OnboardingStep.RESISTANCE_TESTS in state.state.failed_steps
+    assert state.state.primary_speaker_id == "speaker_default"
