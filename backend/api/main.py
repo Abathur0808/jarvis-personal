@@ -1219,14 +1219,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         text = "Hola Diego. Soy JARVIS. El dispositivo de audio está funcionando correctamente."
         import asyncio as _aio
 
-        def _run() -> None:
-            voice.speak_text(text)
-
-        await _aio.to_thread(_run)
+        played = await _aio.to_thread(voice.speak_text, text)
         return {
-            "ok": voice._last_error is None,
+            "ok": bool(played),
             "output_device": voice.config.output_device,
-            "error": voice._last_error,
+            "error": None if played else (voice._last_error or "tts_playback_failed"),
         }
 
     @app.post("/voice/stt/warmup")
@@ -1310,9 +1307,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         voice = _voice()
         try:
-            await asyncio.to_thread(voice.speak_text, req.text)
+            played = await asyncio.to_thread(voice.speak_text, req.text)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if not played:
+            raise HTTPException(
+                status_code=502,
+                detail=voice._last_error or "tts_playback_failed",
+            )
         return {"ok": True}
 
     # ---------- Centro de inteligencia ----------
