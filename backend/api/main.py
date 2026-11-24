@@ -997,14 +997,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/voice/stop")
     async def voice_stop() -> dict[str, Any]:
         voice = _voice()
-        voice.stop()
-        return {"ok": True, "state": voice.state.state.value}
+        await asyncio.to_thread(voice.stop)
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": False,
+        }
 
     @app.post("/voice/push-to-talk")
     async def voice_push_to_talk() -> dict[str, Any]:
         voice = _voice()
+        # Pulsar PTT cuando JARVIS no está escuchando debe abrir el
+        # micrófono real primero; antes respondía ok=True sin hacerlo.
+        stream = getattr(voice._audio, "_stream", None)
+        if not bool(getattr(stream, "active", False)):
+            try:
+                await asyncio.to_thread(voice.start)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"ptt_capture_unavailable: {exc}",
+                ) from exc
+        stream = getattr(voice._audio, "_stream", None)
+        if not bool(getattr(stream, "active", False)):
+            raise HTTPException(
+                status_code=503, detail="ptt_capture_stream_not_active"
+            )
         voice.push_to_talk()
-        return {"ok": True, "state": voice.state.state.value}
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": True,
+        }
 
     @app.get("/voice/devices")
     async def voice_devices() -> dict[str, Any]:
