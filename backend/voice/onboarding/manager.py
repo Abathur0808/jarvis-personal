@@ -552,7 +552,7 @@ class OnboardingManager:
         self._update_progress(30, "Entrenamiento biométrico")
         
         # Hacer que JARVIS hable
-        if not await self._speak(biometric_message):
+        if (await self._speak(biometric_message)) is False:
             self._show_instruction(
                 "No se pudo reproducir la explicación del entrenamiento. "
                 "Revise la salida de voz antes de empezar las cinco frases."
@@ -610,7 +610,7 @@ class OnboardingManager:
             spoken = await self._speak(
                 f"{address}repita después de escucharme. Frase {i+1}: {phrase}"
             )
-            if not spoken:
+            if spoken is False:
                 detail = self._last_setup_error or "No se reprodujo audio."
                 self._training_progress.update({
                     "phase": "error", "detail": detail,
@@ -1470,4 +1470,6 @@ class OnboardingManager:
         """Reinicia el onboarding (sin tocar perfiles ni audio existentes)."""
         self._last_instruction = ""
         self._last_setup_error = ""
+        self._training_progress = {}
+        self._last_capture_info = {}
         self._state_manager.reset_onboarding()
