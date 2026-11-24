@@ -21,6 +21,25 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 LOCK_FILE = DATA_DIR / "desktop.lock"
 HEALTH_URL = "http://127.0.0.1:47821/health"
+BACKEND_LOG = DATA_DIR / "backend.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _open_backend_log():
+    """Conservar fallos reales de FastAPI/torch sin consola de Windows.
+
+    Solo guarda la salida del subproceso, nunca audio PCM ni API keys
+    explícitamente. La rotación evita crecimiento ilimitado.
+    """
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        if BACKEND_LOG.exists() and BACKEND_LOG.stat().st_size > LOG_MAX_BYTES:
+            old = BACKEND_LOG.with_suffix(".log.1")
+            old.unlink(missing_ok=True)
+            BACKEND_LOG.replace(old)
+        return open(BACKEND_LOG, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return open(os.devnull, "w")
 
 
 def _pid_alive(pid: int) -> bool:
@@ -141,15 +160,32 @@ class BackendManager:
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
-        self._proc = subprocess.Popen(
-            cmd,
-            cwd=str(PROJECT_ROOT),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
+        log_file = _open_backend_log()
+        try:
+            log_file.write(
+                "\n=== JARVIS BACKEND START " +
+                time.strftime("%Y-%m-%d %H:%M:%S") +
+                " ===\n"
+            )
+            self._proc = subprocess.Popen(
+                cmd,
+                cwd=str(PROJECT_ROOT),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+        finally:
+            # El hijo conserva su propio handle de stdout; el padre no
+            # mantiene archivos bloqueados innecesariamente en Windows.
+            log_file.close()
         self.started_by_us = True
         if not self.wait_ready(timeout=45.0):
+            status = self._proc.poll() if self._proc else None
+            print(
+                "JARVIS: backend no inició o dejó de responder "
+                f"(código de salida: {status}). "
+                f"Registro: {BACKEND_LOG}"
+            )
             self.stop()
             return False
         if not self.verify_running_revision():
