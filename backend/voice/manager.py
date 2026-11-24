@@ -2389,22 +2389,25 @@ class VoiceManager:
         self._speaking_ended_ts = time.monotonic()
         self.state.set(self._conversation_idle_state())
 
-    def speak_text(self, text: str) -> None:
-        """Sintetiza y reproduce un texto (prueba manual / respuesta del CHAT).
+    def speak_text(self, text: str) -> bool:
+        """Reproduce un mensaje y confirma si TTS + salida funcionaron.
 
-        Serializado con la reproducción de voz: nunca se mezclan dos
-        respuestas. No requiere micrófono ni escucha activa.
+        La API y el onboarding usan el resultado para NO fingir que
+        JARVIS habló cuando el motor de voz o el altavoz fallaron.
         """
         text = (text or "").strip()
         if not text:
-            return
+            return False
         self._last_spoken_text = text
         self.state.set(VoiceState.SPEAKING)
         self._fd_begin_speaking()
         try:
             self._speak_streaming(text)
+            self._last_error = None
+            return True
         except (TTSError, AudioError) as exc:
             self._last_error = str(exc)
+            return False
         finally:
             self._finish_speech()
 
