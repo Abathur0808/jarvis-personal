@@ -15,7 +15,7 @@ type Status = {
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
   training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string;retry_samples_available?:boolean};
-  resistance_results?: Record<string, {captured?:boolean;is_verified?:boolean;similarity?:number;threshold?:number;best_match_id?:string;reason?:string;rms?:number;peak?:number}>;
+  resistance_results?: Record<string, {captured?:boolean;is_verified?:boolean;similarity?:number;threshold?:number;best_match_id?:string;reason?:string;rms?:number;peak?:number;signal?:{seconds?:number;active_seconds?:number;active_fraction?:number;envelope_contrast_db?:number};focused_similarity_diagnostic_only?:number|null}>;
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -462,6 +462,8 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                       ? "Similitud " + sample.similarity.toFixed(3) + " / umbral " + sample.threshold.toFixed(3)
                         + " · " + (sample.is_verified ? "Identidad confirmada" : "No confirmada")
                       : sample.is_verified ? "Identidad confirmada" : "No confirmada"}
+                  {sample.signal && <small> · Variación de señal: {sample.signal.active_seconds?.toFixed(2) ?? "?"} s de {sample.signal.seconds?.toFixed(2) ?? "?"} s (estimación por energía; no identifica voz)</small>}
+                  {sample.focused_similarity_diagnostic_only != null && <small> · Similitud de recorte experimental: {sample.focused_similarity_diagnostic_only.toFixed(3)} (solo diagnóstico; no autoriza identidad)</small>}
                 </p>
               )}
               <small>Estas cifras no son grabaciones de voz. El perfil biométrico original permanece guardado y no se modifica en esta prueba.</small>
