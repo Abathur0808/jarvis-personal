@@ -1620,6 +1620,7 @@ class OnboardingManager:
             "user_name": state.user_name,
             "identity_capture": state.test_results.get("identity_capture"),
             "capture_diagnostics": dict(self._last_capture_info),
+            "resistance_results": state.test_results.get("resistance_tests"),
             "training_progress": {
                 **self._training_progress,
                 "retry_samples_available": bool(
