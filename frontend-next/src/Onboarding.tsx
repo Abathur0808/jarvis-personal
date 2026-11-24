@@ -14,7 +14,7 @@ type Status = {
   user_name?: string | null;
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
-  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string};
+  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string};
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -112,6 +112,14 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    const candidate = status?.identity_capture?.candidate;
+    if (candidate && !status?.identity_capture?.confirmed) {
+      // Propuesta de Whisper, nunca identidad confirmada sin pulsar el botón.
+      setTypedName(current => current || candidate);
+    }
+  }, [status?.identity_capture?.candidate, status?.identity_capture?.confirmed]);
 
   useEffect(() => {
     if (!running) return;
@@ -232,6 +240,12 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       }
       const result = await request<Result>("/onboarding/step/" + selected, "POST");
       const current = await refresh(result.success === true);
+      if (selected === "identity" && result.error === "identity_confirmation_required") {
+        const proposed = current.identity_capture?.candidate;
+        if (proposed) setTypedName(value => value || proposed);
+        setInfo("JARVIS reconoció un nombre, pero necesita su confirmación. Revise el nombre en pantalla, corríjalo si corresponde y pulse «Confirmar nombre».");
+        return;
+      }
       if (!result.success || (current.failed_steps ?? []).includes(selected)) {
         throw new Error(result.error || "Esta etapa no se completó. Revise las indicaciones e inténtelo nuevamente.");
       }
@@ -393,7 +407,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                         ? "La etapa se detuvo para evitar grabar a ciegas."
                         : "Estado del entrenamiento."}</p>
               <p><strong>«{status.training_progress.phrase || "Esperando frase"}»</strong></p>
-              <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5</small>
+              <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5{status.training_progress.voice_engine ? " · Voz utilizada: " + status.training_progress.voice_engine : ""}</small>
               {status.training_progress.detail && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/>{status.training_progress.detail}</div>}
             </div>}
             {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
