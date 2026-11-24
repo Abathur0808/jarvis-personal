@@ -324,9 +324,23 @@ class OnboardingManager:
             await self._run_resistance_tests_step()
             await self._run_diagnostics_step()
             await self._run_completion_step()
-            
+
+            # La ruta antigua de onboarding completo también debe
+            # respetar el contrato del endpoint /onboarding/finish:
+            # no declarar éxito si falló alguna etapa o no abrió el mic.
+            incomplete = [
+                step.value for step in OnboardingStep
+                if step not in self._state_manager.state.completed_steps
+            ]
+            if incomplete or self._state_manager.state.failed_steps:
+                return OnboardingResult(
+                    success=False,
+                    message="Onboarding incompleto: faltan etapas verificadas",
+                    error=", ".join(incomplete) or "failed_steps",
+                )
+
             self._state_manager.complete_onboarding()
-            
+
             return OnboardingResult(
                 success=True,
                 message="Onboarding completed successfully",
