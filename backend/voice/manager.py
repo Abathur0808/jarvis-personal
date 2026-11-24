@@ -3284,13 +3284,23 @@ class VoiceManager:
         self._resume_after_speech()
 
     def _pick_tts(self):
-        """Motor TTS según `tts_provider`; si no hay alternativo, el primario.
+        """Elegir la voz solicitada sin sacrificar la disponibilidad.
 
-        Corrección 5F: con provider 'fish' se prefiere `fish_strict`
-        (FishAudioTTS sin fallback): Fish es el proveedor obligatorio y
-        no se sustituye por Edge/Piper aunque private_mode esté activo.
+        Con Fish se mantiene Fish como PRIMARIO. En modo normal se usa
+        la cadena ya existente Fish → Edge → Piper para que el asistente
+        no quede mudo si falla el proveedor. En modo privado nunca
+        enviamos texto a Edge como fallback: mantener Fish estricto
+        (política preexistente de Fish) sin alterar ajustes guardados.
+        El motor que realmente sintetizó se expone vía status().tts.active.
         """
         if self.config.tts_provider == "fish":
+            if self.config.private_mode:
+                strict = self._tts_engines.get("fish_strict")
+                if strict is not None:
+                    return strict
+            chain = self._tts_engines.get("fish")
+            if chain is not None:
+                return chain
             strict = self._tts_engines.get("fish_strict")
             if strict is not None:
                 return strict
