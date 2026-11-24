@@ -14,7 +14,7 @@ type Status = {
   user_name?: string | null;
   identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
   capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
-  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string};
+  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string;retry_samples_available?:boolean};
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -23,7 +23,7 @@ type Status = {
   instruction?: string;
   last_error?: string;
 };
-type Result = { success?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean; greeting_spoken?: boolean; greeting_error?: string | null };
+type Result = { success?: boolean; in_progress?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean; greeting_spoken?: boolean; greeting_error?: string | null };
 type Props = { onClose: () => void; onComplete: () => void };
 type Device = { index: number; name: string; stable_id: string; hostapi_name: string; default_samplerate: number };
 type Devices = { inputs?: Device[]; outputs?: Device[]; default_input_id?: string | null };
@@ -62,6 +62,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [trainingJob, setTrainingJob] = useState(false);
   const [selected, setSelected] = useState<StageId>("welcome");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -123,11 +124,40 @@ export default function Onboarding({ onClose, onComplete }: Props) {
 
   useEffect(() => {
     if (!running) return;
+    let missed = 0;
     const timer = window.setInterval(() => {
-      request<Status>("/onboarding/status").then(value => setStatus(value)).catch(() => {});
-    }, 350);
+      request<Status>("/onboarding/status").then(value => {
+        missed = 0;
+        setStatus(value);
+      }).catch(() => {
+        // Un POST largo ya no debe perder cinco grabaciones. Si también
+        // falla el estado reiteradamente, informar caída del backend.
+        if (trainingJob && ++missed >= 8) {
+          setTrainingJob(false);
+          setRunning(false);
+          setError("Se perdió la comunicación con JARVIS durante el registro biométrico. Compruebe el backend; no reinicie ni repita las cinco frases antes de consultar el estado.");
+        }
+      });
+    }, 600);
     return () => window.clearInterval(timer);
-  }, [running]);
+  }, [running, trainingJob]);
+
+  useEffect(() => {
+    if (!trainingJob || !status) return;
+    if ((status.completed_steps || []).includes("biometric_training")) {
+      setTrainingJob(false);
+      setRunning(false);
+      setInfo("Las cinco muestras fueron inscritas correctamente. Puede continuar.");
+      void refresh(true);
+    } else if (
+      (status.failed_steps || []).includes("biometric_training")
+      && status.is_running === false
+    ) {
+      setTrainingJob(false);
+      setRunning(false);
+      setError(status.last_error || "El registro de voz falló. Revise el error de SpeechBrain.");
+    }
+  }, [trainingJob, status, refresh]);
 
   useEffect(() => {
     if (selected !== "microphone_setup") return;
@@ -229,6 +259,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
 
   const executeStep = async () => {
     if (!status?.available || running || status.is_completed) return;
+    let startedBackground = false;
     setRunning(true);
     setError("");
     setInfo("");
@@ -238,7 +269,17 @@ export default function Onboarding({ onClose, onComplete }: Props) {
         const begun = await request<Result>("/onboarding/begin", "POST");
         if (!begun.success) throw new Error(begun.error || begun.message || "No fue posible iniciar.");
       }
-      const result = await request<Result>("/onboarding/step/" + selected, "POST");
+      const result = await request<Result>(
+        "/onboarding/step/" + selected
+          + (selected === "biometric_training" ? "?background=true" : ""),
+        "POST",
+      );
+      if (selected === "biometric_training" && result.in_progress) {
+        startedBackground = true;
+        setTrainingJob(true);
+        setInfo("JARVIS está realizando el entrenamiento y registrará su voz al terminar las cinco frases. La ventana seguirá mostrando el progreso.");
+        return;
+      }
       const current = await refresh(result.success === true);
       if (selected === "identity" && result.error === "identity_confirmation_required") {
         const proposed = current.identity_capture?.candidate;
@@ -253,7 +294,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo completar la etapa.");
     } finally {
-      setRunning(false);
+      if (!startedBackground) setRunning(false);
     }
   };
 
@@ -408,6 +449,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                         : "Estado del entrenamiento."}</p>
               <p><strong>«{status.training_progress.phrase || "Esperando frase"}»</strong></p>
               <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5{status.training_progress.voice_engine ? " · Voz utilizada: " + status.training_progress.voice_engine : ""}</small>
+              {status.training_progress.retry_samples_available && <p>Las cinco grabaciones están conservadas temporalmente en la memoria de JARVIS. Si falla la inscripción, pulse «Ejecutar esta etapa» para reintentar solamente el registro, sin volver a grabar.</p>}
               {status.training_progress.detail && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/>{status.training_progress.detail}</div>}
             </div>}
             {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
