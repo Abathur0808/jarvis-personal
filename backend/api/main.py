@@ -1746,14 +1746,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="Confirme un nombre, no una frase de reconocimiento")
             current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
             user_id = current_user or manager.state.user_id or "default"
-            # La identidad confirmada también debe verse en conversaciones.
-            # Actualizar SOLO el display_name de un perfil existente.
-            # No cambiar permisos, voice_prefs, user_id ni recuerdos.
-            profile = app.state.profiles.get(user_id)
-            profile_updated = False
-            if profile is not None:
-                app.state.profiles.update_display_name(user_id, name)
-                profile_updated = True
+            # Un nombre CONFIRMADO debe llegar tanto a VoiceManager
+            # como a los prompts de conversación. No confundirlo con la
+            # transcripción propuesta, que por sí sola NO cambia el perfil.
+            # ensure() solo crea si falta; nunca resetea permisos de un
+            # perfil existente ni sus preferencias guardadas.
+            app.state.profiles.ensure(user_id)
+            profile_updated = (
+                app.state.profiles.update_display_name(user_id, name) is not None
+            )
             manager._state_manager.set_user_info(name, user_id)
             manager._state_manager.set_test_result(
                 "identity_input", {"method": "typed_confirmed", "voice_verified": False}
@@ -1763,10 +1764,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 **previous, "confirmed": True, "confirmed_name": name,
             })
             manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
+
+            # El usuario debe OÍR su nombre una vez confirmado, no solo
+            # verlo en React. Si falla Fish/altavoz, conservar la identidad
+            # y devolver un diagnóstico concreto, sin fingir una locución.
+            greeting_spoken = False
+            greeting_error = None
+            voice = app.state.voice
+            if voice is not None:
+                try:
+                    greeting_spoken = bool(await asyncio.to_thread(
+                        voice.speak_text,
+                        f"Entendido, {name}. Ya he confirmado su nombre. "
+                        "Me dirigiré a usted por su nombre a partir de ahora."
+                    ))
+                    if not greeting_spoken:
+                        greeting_error = (
+                            voice._last_error or "tts_playback_failed"
+                        )
+                except Exception as exc:
+                    greeting_error = (
+                        f"{type(exc).__name__}: {str(exc)[:180]}"
+                    )
+            else:
+                greeting_error = "voice_engine_unavailable"
+
             return {
                 "success": True,
                 "status": manager.get_status(),
                 "profile_updated": profile_updated,
+                "greeting_spoken": greeting_spoken,
+                "greeting_error": greeting_error,
             }
 
         @app.post("/onboarding/skip/{step_name}")
