@@ -835,11 +835,16 @@ class VoiceManager:
             self.config.input_device = in_idx
             self.config.input_device_id = in_sid
             self._audio.set_devices(input_device=in_idx)
-            # Reiniciar captura con el nuevo micrófono.
+            # Reiniciar captura con el nuevo micrófono. Nunca declarar
+            # éxito silencioso si PortAudio rechaza la nueva entrada.
             try:
                 self._audio.restart_capture()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:
+                self._last_error = f"input_default_reconnect_failed: {exc}"
+                self._cycle_event(
+                    "input_default_reconnect_failed", error=str(exc)[:160]
+                )
+                return
             self._persist_config()
             self._apply_calibration_profile()
             self._cycle_event(
