@@ -323,3 +323,78 @@ def test_voice_stream_cancel_stops_playback():
     mgr._run_query("hola")
     # No debe colgar ni duplicar; el turno cierra
     assert mgr.state.state == VoiceState.LISTENING
+
+
+def test_voice_recovery_two_turns_reach_playback(tmp_path):
+    """A slow primary cannot starve the configured local model."""
+    class SlowPrimary:
+        name = "gemini"
+        cancelled = 0
+
+        async def generate_stream(self, messages, **kwargs):
+            try:
+                yield "El "
+                await asyncio.sleep(60)
+            finally:
+                self.cancelled += 1
+
+    primary = SlowPrimary()
+    local = _StreamProvider("ollama", ["Respuesta local completa."])
+    brain = _brain([primary, local])
+    repository = MemoryRepository(Database(tmp_path / "recovery.db"))
+    conv = ConversationManager(repository, brain)
+    tts, audio = FakeTTS(), FakeAudio()
+    class FishSession:
+        sample_rate = 16000
+        last_session = {"clean_end": True}
+
+        def is_ready(self):
+            return True
+
+        async def synthesize_stream(self, fragments, *, cancel):
+            async for fragment in fragments:
+                yield tts.synthesize(fragment)
+
+    mgr = VoiceManager(
+        audio=audio, stt=FakeSTT(), tts=tts, chat_fn=conv.chat,
+        fish_ws=FishSession(),
+        config=VoiceConfig(wake_mode="manual", tts_provider="fish", echo_tail_ms=1, progress_enabled=False),
+        chat_stream_fn=lambda user, text, thread: conv.chat_stream(user, text, thread_id=thread),
+    )
+    for question in ("Explique los colores del cielo", "¿Y las nubes?"):
+        mgr.state.set(VoiceState.LISTENING)
+        mgr._cycle_begin()
+        mgr._run_query(question)
+    assert primary.cancelled == 2
+    assert tts.texts == ["Respuesta local completa."] * 2
+    assert len(audio.played) == 2
+    assert sum(e["event"] == "fish_ws_session" for e in mgr._cycle_log) == 2
+    assert sum(e["event"] == "voice_cycle_completed" for e in mgr._cycle_log) == 2
+
+
+def test_failed_local_backup_keeps_primary_alive():
+    class Delayed:
+        name = "gemini"
+
+        async def generate_stream(self, *args, **kwargs):
+            await asyncio.sleep(0.04)
+            yield "Respuesta original completa."
+
+    brain = _brain([Delayed(), _StreamProvider("ollama", fail_before=True)])
+    async def collect():
+        return [f async for f in brain.voice_fragments([], hedge_delay=0.005)]
+    assert _run(collect()) == ["Respuesta original completa."]
+
+
+def test_fast_voice_answer_never_starts_local_backup():
+    class Unused:
+        name = "ollama"
+        def generate_stream(self, *args, **kwargs):
+            raise AssertionError("unexpected backup call")
+    primary = _StreamProvider("gemini", ["Una respuesta disponible."])
+    brain = _brain([primary, Unused()])
+    async def collect():
+        return [f async for f in brain.voice_fragments([], hedge_delay=1)]
+    assert _run(collect()) == ["Una respuesta disponible."]
+    assert brain.last_provider == "gemini"
+    assert all(event["provider"] == "gemini" for event in brain.usage_log)

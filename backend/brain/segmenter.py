@@ -86,7 +86,7 @@ async def semantic_fragments(
             frags, buf = _drain(buf, min_chars, max_chars)
         else:
             frags, buf = _drain(
-                buf, first_min_chars, max_chars,
+                buf, first_min_chars, min(max_chars, max(first_min_chars + 1, 72)),
                 clause_min=first_clause_min, once=True,
             )
         for f in frags:
@@ -114,7 +114,7 @@ def semantic_fragments_sync(
             frags, buf = _drain(buf, min_chars, max_chars)
         else:
             frags, buf = _drain(
-                buf, first_min_chars, max_chars,
+                buf, first_min_chars, min(max_chars, max(first_min_chars + 1, 72)),
                 clause_min=first_clause_min, once=True,
             )
         for f in frags:

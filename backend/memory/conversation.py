@@ -324,30 +324,20 @@ class ConversationManager:
         from backend.brain.segmenter import semantic_fragments
 
         t_llm = time.perf_counter()
-        token_stream = self._brain.generate_stream(
-            messages, system=system
-        )
-        first_token_ms: float | None = None
+        async def fragments():
+            if thread_id and thread_id.startswith("voice_") and hasattr(self._brain, "voice_fragments"):
+                async for frag in self._brain.voice_fragments(messages, system=system):
+                    yield frag
+            else:
+                tokens = self._brain.generate_stream(messages, system=system)
+                async for frag in semantic_fragments(tokens):
+                    yield frag
+
         reply_parts: list[str] = []
-
-        async def _timed_tokens():
-            nonlocal first_token_ms
-            async for tok in token_stream:
-                if first_token_ms is None:
-                    first_token_ms = round(
-                        (time.perf_counter() - t_start) * 1000, 1
-                    )
-                yield tok
-
-        mark_emitted = False
-        async for frag in semantic_fragments(_timed_tokens()):
-            if not mark_emitted and first_token_ms is not None:
-                mark_emitted = True
-                yield {
-                    "type": "mark",
-                    "name": "llm_first_token",
-                    "ms": first_token_ms,
-                }
+        async for frag in fragments():
+            if not reply_parts:
+                yield {"type": "mark", "name": "llm_first_token",
+                       "ms": round((time.perf_counter() - t_start) * 1000, 1)}
             reply_parts.append(frag)
             yield {"type": "fragment", "text": frag}
 

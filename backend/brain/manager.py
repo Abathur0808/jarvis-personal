@@ -11,6 +11,10 @@ por nombre de proveedor hardcodeado en la lógica de negocio.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import aclosing
+
+from backend.brain.segmenter import semantic_fragments
 from backend.brain.providers.echo import EchoProvider
 from backend.brain.providers.ollama import OllamaProvider, ProviderError
 from backend.brain.providers.openai_compat import OpenAICompatProvider
@@ -149,6 +153,61 @@ class BrainManager:
             f"Todos los proveedores fallaron. Último error: {last_error}"
         )
 
+    async def voice_fragments(self, messages, *, system="", hedge_delay=2.0):
+        """Conservar el intento principal mientras un respaldo local prepara audio."""
+        providers = list(self._providers)
+        local = next((p for p in providers[1:] if p.name == "ollama"), None)
+        # Echo es un diagnóstico explícito, no un sustituto conversacional.
+        primary = [p for p in providers if p is not local and
+                   (p.name != "echo" or p is providers[0])]
+
+        async def fragments(chain):
+            async with aclosing(self._stream_chain(chain, messages, system, 1024)) as tokens:
+                async for fragment in semantic_fragments(tokens):
+                    yield fragment
+
+        streams = [fragments(primary)]
+        if local is not None:
+            streams.append(fragments([local]))
+        tasks = []
+        pending = {}
+        errors = []
+
+        def start(index):
+            task = asyncio.create_task(anext(streams[index]))
+            tasks.append(task)
+            pending[task] = index
+
+        start(0)
+        try:
+            if len(streams) == 2:
+                await asyncio.wait(tasks, timeout=hedge_delay)
+                if not tasks[0].done() or tasks[0].exception() is not None:
+                    start(1)
+            while pending:
+                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in sorted(done, key=pending.get):
+                    index = pending.pop(task)
+                    try:
+                        first = task.result()
+                    except Exception as exc:
+                        errors.append(str(exc) or "flujo vacío")
+                        continue
+                    for other in pending:
+                        other.cancel()
+                    yield first
+                    async for fragment in streams[index]:
+                        yield fragment
+                    return
+            raise ProviderError("Sin respuesta: " + " / ".join(errors))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for stream in streams:
+                await stream.aclose()
+
     async def generate_stream(
         self,
         messages: list[dict[str, str]],
@@ -166,8 +225,13 @@ class BrainManager:
         El proveedor que respondió queda en `self.last_provider` y sus
         estadísticas (si las expone) en `self.last_provider_stats`.
         """
+        async with aclosing(self._stream_chain(self._providers, messages, system, max_tokens)) as stream:
+            async for token in stream:
+                yield token
+
+    async def _stream_chain(self, providers, messages, system, max_tokens):
         last_error: Exception | None = None
-        for index, provider in enumerate(self._providers):
+        for index, provider in enumerate(providers):
             stream_fn = getattr(provider, "generate_stream", None)
             yielded = False
             try:
@@ -202,11 +266,11 @@ class BrainManager:
                     raise ProviderError(
                         f"{provider.name}: error durante el stream: {exc}"
                     ) from exc
-                if index + 1 < len(self._providers):
+                if index + 1 < len(providers):
                     bus.publish(
                         ProviderFallbackEvent(
                             failed_provider=provider.name,
-                            next_provider=self._providers[index + 1].name,
+                            next_provider=providers[index + 1].name,
                             error=str(exc)[:200],
                         )
                     )

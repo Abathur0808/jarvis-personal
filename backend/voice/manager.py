@@ -2678,7 +2678,7 @@ class VoiceManager:
         def _pump() -> None:
             async def _run() -> None:
                 try:
-                    async with asyncio.timeout(8.0) as first_fragment_deadline:
+                    async with asyncio.timeout(30.0) as first_fragment_deadline:
                         async for ev in stream:
                             if self._speak_cancel.is_set():
                                 break
@@ -2687,7 +2687,7 @@ class VoiceManager:
                             frag_q.put(ev)
                     frag_q.put({"type": "eos"})
                 except TimeoutError:
-                    message = ("El proveedor no entregó un primer fragmento en 8 segundos."
+                    message = ("El proveedor no entregó un primer fragmento en 30 segundos."
                                if first_fragment_deadline.expired()
                                else "El proveedor agotó su tiempo de espera.")
                     pump_errors.append(message)
@@ -3278,14 +3278,14 @@ class VoiceManager:
         reason = stream_error or "el generador terminó sin evento done"
         self._last_error = f"cerebro(stream): {reason}"
         detail = str(reason).lower()
-        if "8 segundos" in detail:
-            explanation = "El motor de conversación no entregó una primera frase en ocho segundos, señor."
+        if "30 segundos" in detail:
+            explanation = "El motor de conversación no entregó una primera frase en treinta segundos, señor."
         elif "503" in detail or "unavailable" in detail:
             explanation = "El servicio de conversación indicó que no estaba disponible, señor."
         elif "429" in detail:
             explanation = "El proveedor indicó que alcanzamos un límite de solicitudes, señor."
         else:
-            explanation = "La generación terminó sin una respuesta completa, señor. Guardé el detalle en el diagnóstico."
+            explanation = "El proveedor no pudo completar la respuesta, señor. Guardé el detalle en el diagnóstico."
         self._last_brain_issue = (self.config.user_id, explanation)
         self._cycle_event(
             "brain_failed", error=str(reason)[:200],
