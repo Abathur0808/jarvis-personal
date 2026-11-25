@@ -279,6 +279,11 @@ class VoiceManager:
         self._voice_cycle_lock = threading.Lock()
         self._voices_dir = voices_dir
         self._config_path_override = config_path
+        # Los motores AEC se construyen abajo, antes de que la API llame
+        # load_persisted_config(). Restaurar ahora sus preferencias de
+        # arranque, o un reinicio deja NLMS activo aunque la UI diga AEC3.
+        if config_path is not None:
+            self._restore_engine_startup_config()
         self.state = VoiceStateManager(VoiceState.DISABLED)
         self._sync_vad()
         self._vad = VoiceActivityDetector(self.config.vad)
@@ -3764,6 +3769,26 @@ class VoiceManager:
         if self._config_path_override is not None:
             return self._config_path_override
         return Path(__file__).resolve().parents[2] / "data" / "voice_config.json"
+
+    def _restore_engine_startup_config(self) -> None:
+        """Restore construction-time settings before choosing NLMS/AEC3."""
+        import json
+        import math
+        try:
+            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(data, dict):
+            return
+        for key in ("full_duplex_engine", "aec3_noise_suppression",
+                    "aec3_high_pass", "aec3_auto_gain"):
+            value = data.get(key)
+            if isinstance(value, bool):
+                setattr(self.config, key, value)
+        for key in ("aec3_delay_ms", "input_gain"):
+            value = data.get(key)
+            if type(value) in (int, float) and math.isfinite(value):
+                setattr(self.config, key, value)
 
     def load_persisted_config(self) -> None:
         """Restaura preferencias guardadas (si existen)."""

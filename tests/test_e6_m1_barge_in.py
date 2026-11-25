@@ -349,3 +349,44 @@ def test_listening_unaffected_by_barge_in_logic(tmp_path):
     vm._on_audio_block(_silence_block())
     assert not vm._segment_queue.empty()
     assert audio.stopped == 0
+
+
+def test_restart_applies_saved_full_duplex_before_engine_creation(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+    import backend.voice.manager as module
+    path = tmp_path / "voice_config.json"
+    path.write_text(json.dumps({"full_duplex_engine": True, "aec3_delay_ms": 63.0}), encoding="utf-8")
+    factory = Mock()
+    monkeypatch.setattr(module, "FullDuplexEngine", factory)
+
+    async def chat(u, text):
+        return {"reply": "ok", "provider": "fake"}
+
+    vm = VoiceManager(audio=FakeAudio(), stt=FakeSTT(), tts=FakeTTS(),
+                      chat_fn=chat, config=VoiceConfig(), config_path=path)
+    factory.assert_called_once()
+    assert factory.call_args.args[0].aec_delay_ms == 63.0
+    assert vm._fd_engine is factory.return_value
+    assert vm._aec is None
+    assert vm.config.full_duplex_engine is True
+
+
+def test_restart_respects_saved_full_duplex_disabled(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+    import backend.voice.manager as module
+    path = tmp_path / "voice_config.json"
+    path.write_text(json.dumps({"full_duplex_engine": False}), encoding="utf-8")
+    factory = Mock()
+    monkeypatch.setattr(module, "FullDuplexEngine", factory)
+
+    async def chat(u, text):
+        return {"reply": "ok", "provider": "fake"}
+
+    vm = VoiceManager(audio=FakeAudio(), stt=FakeSTT(), tts=FakeTTS(),
+                      chat_fn=chat, config=VoiceConfig(full_duplex_engine=True),
+                      config_path=path)
+    factory.assert_not_called()
+    assert vm._fd_engine is None
+    assert vm.config.full_duplex_engine is False
