@@ -30,3 +30,8 @@ def test_status_without_download_root():
     s = stt.status()
     assert s["model_downloaded"] is False
     assert s["loaded"] is False
+
+
+def test_default_stt_prompt_does_not_seed_wake_word():
+    assert FasterWhisperSTT().initial_prompt is None
+    assert FasterWhisperSTT(initial_prompt="contexto explícito").initial_prompt == "contexto explícito"

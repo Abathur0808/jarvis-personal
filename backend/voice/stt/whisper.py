@@ -80,11 +80,10 @@ class FasterWhisperSTT:
         self._resolved_compute = compute_type
         self.language = language
         self.download_root = Path(download_root) if download_root else None
-        # Sesgo del nombre propio: sin esto Whisper transcribe «Jarvis»
-        # como «Ferris», «Carlys», «Pudries», etc. (verificado en Fase 3).
-        self.initial_prompt = initial_prompt or (
-            "Transcripción en español. El asistente se llama JARVIS."
-        )
+        # No inyectar una frase que contiene la wake word en STANDBY:
+        # Whisper puede copiarla sobre ruido y activar el asistente solo.
+        # Conservamos los prompts explícitos de los llamadores.
+        self.initial_prompt = initial_prompt
         self.pad_ms = pad_ms
         self.beam_size = beam_size
         self._load_lock = threading.Lock()

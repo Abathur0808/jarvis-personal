@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 
 import numpy as np
+import pytest
 
 from backend.voice.manager import VoiceConfig, VoiceManager
 from backend.voice.state import VoiceState
@@ -533,3 +534,22 @@ def test_multiple_normal_turns(tmp_path):
         vm.state.set(VoiceState.LISTENING)
         vm._handle_segment(np.zeros(1600, dtype=np.float32))
     assert queries == ["hola", "¿qué hora es?", "cuéntame algo"]
+
+
+@pytest.mark.parametrize("transcript", [
+    "El asistente se llama JARVIS.",
+    "JARVIS, el asistente se llama.",
+])
+def test_legacy_stt_prompt_does_not_trigger_query(tmp_path, transcript):
+    vm, audio, stt, queries = _manager(tmp_path, transcript=transcript)
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(np.zeros(16000, dtype=np.float32))
+    assert queries == []
+    assert _events_of(vm, "wake_query_rejected")
+
+
+def test_legitimate_assistant_name_question_still_works(tmp_path):
+    vm, audio, stt, queries = _manager(tmp_path, transcript="JARVIS, ¿cómo se llama el asistente?")
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(np.zeros(16000, dtype=np.float32))
+    assert queries == ["cómo se llama el asistente?"]

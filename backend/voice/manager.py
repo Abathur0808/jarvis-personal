@@ -2183,6 +2183,10 @@ class VoiceManager:
         norm = cls._normalize_for_match(text)
         if not norm:
             return None
+        # Firma exacta del antiguo prompt STT, incluso tras quitar la wake.
+        # No bloquear una consulta legítima que contenga esas palabras.
+        if norm in ("el asistente se llama", "el asistente se llama jarvis"):
+            return "el asistente se llama"
         for phrase in cls._STT_HALLUCINATION_PHRASES:
             if norm == cls._normalize_for_match(phrase):
                 return phrase
@@ -2926,6 +2930,12 @@ class VoiceManager:
                                 "first_audio_synthesized",
                                 since_speech_ms=self._since_speech_ms(),
                             )
+                        self._cycle_event(
+                            "tts_ws_audio_source", engine="fish-ws",
+                            sr=self._fish_ws.sample_rate, samples=int(audio.size),
+                            peak=round(float(np.max(np.abs(audio))), 4) if audio.size else 0.0,
+                            rms=round(float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))), 4) if audio.size else 0.0,
+                        )
                         first_audio_put = True
                         # Playback backpressure must not block the WS reader event loop.
                         if not await asyncio.to_thread(_put, ("", audio, self._fish_ws.sample_rate)):
@@ -3441,6 +3451,15 @@ class VoiceManager:
         sr = int(getattr(tts, "sample_rate", self._last_tts_sample_rate))
         self._last_tts_sample_rate = sr
         self.metrics["tts_ms_total"] += (time.perf_counter() - start) * 1000
+        # Registrar el motor efectivo en cada síntesis, no solo el último.
+        active = getattr(tts, "active", tts)
+        self._cycle_event(
+            "tts_synth_source", engine=str(getattr(active, "name", "?")),
+            requested=self.config.tts_provider, chars=len(text), sr=sr,
+            samples=int(audio.size),
+            peak=round(float(np.max(np.abs(audio))), 4) if audio.size else 0.0,
+            rms=round(float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))), 4) if audio.size else 0.0,
+        )
         return audio, sr
 
     def _speak_streaming(
@@ -3712,6 +3731,8 @@ class VoiceManager:
                 if self.state.state.value == "speaking" else 0.0, 4
             ),
             "cycle_log": list(self._cycle_log[-50:]),
+            "tts_source_log": [e for e in self._cycle_log
+                               if e.get("event") in ("tts_synth_source", "tts_ws_audio_source")][-40:],
         }
 
     def recent_transcripts(self, limit: int = 20) -> list[dict[str, str]]:
