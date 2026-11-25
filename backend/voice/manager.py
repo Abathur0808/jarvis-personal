@@ -246,6 +246,7 @@ class VoiceManager:
         self._chat_stream_fn = chat_stream_fn
         self._conversation_manager = None  # Se asignará externamente si está disponible
         self._current_voice_thread_id = None  # Reutilizado entre turnos de una misma conversación
+        self._last_brain_issue: tuple[str, str] | None = None
         self._voice_thread_user_id = None  # Evita reutilizar un thread entre usuarios
         # E2: motor TTS WebSocket de Fish Audio (opcional). Si está
         # disponible y tts_provider=='fish', el turno streaming usa una
@@ -2493,6 +2494,13 @@ class VoiceManager:
         for prefix in ("oye ", "jarvis ", "yarbis ", "yarvis ", "por favor "):
             query = query.removeprefix(prefix)
         query = query.removesuffix(" por favor")
+        if query in {"que problema", "que tipo de problema", "cual fue el problema",
+                     "que problema hubo", "que paso", "que tipo de problema hubo",
+                     "que error hubo", "a que problema te refieres"}:
+            issue = getattr(self, "_last_brain_issue", None)
+            if issue and issue[0] == self.config.user_id:
+                return issue[1]
+
         if query in {"como estas", "como te sientes", "estas bien"}:
             return "Estoy funcionando perfectamente, señor. Todos mis sistemas están operativos."
 
@@ -3245,6 +3253,7 @@ class VoiceManager:
                     count=len(fragment_gaps),
                 )
             
+            self._last_brain_issue = None
             self._cycle_end(ok=True)
             self._finish_speech()
             return
@@ -3268,6 +3277,16 @@ class VoiceManager:
 
         reason = stream_error or "el generador terminó sin evento done"
         self._last_error = f"cerebro(stream): {reason}"
+        detail = str(reason).lower()
+        if "8 segundos" in detail:
+            explanation = "El motor de conversación no entregó una primera frase en ocho segundos, señor."
+        elif "503" in detail or "unavailable" in detail:
+            explanation = "El servicio de conversación indicó que no estaba disponible, señor."
+        elif "429" in detail:
+            explanation = "El proveedor indicó que alcanzamos un límite de solicitudes, señor."
+        else:
+            explanation = "La generación terminó sin una respuesta completa, señor. Guardé el detalle en el diagnóstico."
+        self._last_brain_issue = (self.config.user_id, explanation)
         self._cycle_event(
             "brain_failed", error=str(reason)[:200],
             partial=bool(state_box["fragments"]),
@@ -3277,13 +3296,14 @@ class VoiceManager:
         notice = (
             "La respuesta se interrumpió, señor. No tengo el resto completo."
             if state_box["fragments"]
-            else "Disculpe, señor. Hubo un problema."
+            else explanation
         )
         self._transcript_log.append(
             {"ts": time.time(), "direction": "assistant", "text": notice,
              "provider": "error"}
         )
         try:
+            self._last_spoken_text = notice
             self._speak_streaming(notice)
         except (TTSError, AudioError) as exc:
             self._cycle_event("tts_failed", error=str(exc)[:200])
