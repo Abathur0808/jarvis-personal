@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -10,15 +11,17 @@ from urllib.parse import urlsplit
 
 import httpx
 
-_EXPLICIT = re.compile(r"\b(?:busca|buscar|investiga|investigar|consulta|consultar|averigua|averiguar)\b.{0,100}\b(?:internet|web|en línea|online|noticias|fuentes|precios|actualidad)\b|\b(?:internet|web)\b.{0,50}\b(?:busca|investiga|consulta)\b", re.I)
-_FRESH = re.compile(r"\b(?:noticias|clima|tiempo meteorológico|pronóstico|precio|precios|cotización|resultados deportivos|marcador|tipo de cambio|dólar|presidente|últimas novedades)\b", re.I)
+_LOG = logging.getLogger(__name__)
+
+_EXPLICIT = re.compile(r"\b(?:busca|buscar|investiga|investigar|consulta|consultar|averigua|averiguar)\b.{0,100}\b(?:internet|web|en línea|online|noticias?|fuentes|precios|actualidad)\b|\b(?:internet|web)\b.{0,50}\b(?:busca|investiga|consulta)\b", re.I)
+_FRESH = re.compile(r"\b(?:noticias?|clima|tiempo meteorológico|pronóstico|precio|precios|cotización|resultados deportivos|marcador|tipo de cambio|dólar|presidente|últimas novedades)\b", re.I)
 _NOW = re.compile(r"\b(?:hoy|actual(?:mente|es)?|ahora|últim[oa]s?|recientes?|esta semana|en este momento|en tiempo real)\b", re.I)
 _PUBLIC_ENTITY = re.compile(r"\b(?:qu[eé]\s+(?:sabes|sab[eé]s|sabr[ií]s|sabr[aá]s|conoces)\s+(?:de|del|sobre)|qu[eé] es|qui[eé]n es|h[aá]blame (?:de|del|sobre)|cu[eé]ntame (?:de|del|sobre))\s+(?:el |la |los |las )?(?:club\b|equipo\b|empresa\b|organización\b|universidad\b)", re.I)
 _FX = re.compile(r"\b(?:dólar|dolar|usd|tipo de cambio)\b", re.I)
 _OTHER_COUNTRY = re.compile(r"\b(?:méxico|mexico|argentina|perú|peru|colombia|brasil|uruguay|bolivia|ecuador|venezuela|españa|estados unidos|canadá|canada|paraguay|mxn|ars|pen|cop|brl|eur)\b", re.I)
 _CHILE = re.compile(r"\b(?:chile|chilen[oa]s?|clp)\b", re.I)
 _BAD_SYNTHESIS = re.compile(r"no (?:puedo|tengo acceso (?:a|para)) (?:proporcionar|consultar|acceder|buscar|información actualizada|internet|noticias)|(?:no tengo acceso|no dispongo de acceso).{0,35}(?:internet|tiempo real)|te recomiendo buscar fuentes actualizadas", re.I)
-_NEWS = re.compile(r"\b(?:noticias|titulares|actualidad)\b", re.I)
+_NEWS = re.compile(r"\b(?:noticias?|titulares|actualidad)\b", re.I)
 _ACTION = re.compile(r"^\s*(?:yarbis[, ]+|jarvis[, ]+)?(?:abre|abrir|cierra|cerrar|ejecuta|elimina|borra|descarga|instala|mueve|escribe|haz clic)\b", re.I)
 _PRIVATE = re.compile(r"\b(?:contraseña|password|api[_ -]?key|token de acceso|clave secreta|credenciales|mi rut|mi tarjeta|mi cuenta bancaria)\b", re.I)
 
@@ -67,6 +70,7 @@ def _search_query(query: str) -> tuple[str, bool]:
     local_fx = bool(_FX.search(q) and not _OTHER_COUNTRY.search(q))
     if local_fx and not _CHILE.search(q):
         q += " en Chile USD CLP pesos chilenos"
+    q = re.sub(r"^[¿¡\s]*qu[eé]\s+(?:sabes|sab[eé]s|sabr[ií]s|sabr[aá]s|conoces)\s+(?:de|del|sobre)\s+(?:el\s+)?", "", q, flags=re.I).strip(" ¿?!.")
     return q or query, local_fx
 
 
@@ -118,34 +122,48 @@ def search_web(query: str, *, limit: int = 6, news: bool = False, private: bool 
     provider = "searxng" if os.getenv("JARVIS_SEARXNG_URL", "").strip() else "ddgs"
     try:
         sources = []
-        attempts = _news_queries(query, search_query) if news else [(search_query, "")]
+        attempts = _news_queries(query, search_query) if news else [(search_query, ""), (search_query, "")]
+        last_error = None
+        had_response = False
         for candidate, window in attempts:
-            if provider == "searxng":
-                endpoint = os.environ["JARVIS_SEARXNG_URL"].rstrip("/") + "/search"
-                params = {"q": candidate, "format": "json", "language": "es",
-                          "categories": "news" if news else "general", "safesearch": 1}
-                if news:
-                    params["time_range"] = "day" if window == "d" else "week"
-                with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
-                    response = client.get(endpoint, params=params)
-                    response.raise_for_status()
-                    rows = response.json().get("results", [])
-            else:
-                from ddgs import DDGS
-                engine = DDGS(timeout=4)
-                method = engine.news if news else engine.text
-                params = {"region": "cl-es", "safesearch": "moderate", "max_results": max(18, limit * 3)}
-                if news:
-                    params["timelimit"] = window
-                rows = method(candidate, **params)
+            try:
+                if provider == "searxng":
+                    endpoint = os.environ["JARVIS_SEARXNG_URL"].rstrip("/") + "/search"
+                    params = {"q": candidate, "format": "json", "language": "es",
+                              "categories": "news" if news else "general", "safesearch": 1}
+                    if news:
+                        params["time_range"] = "day" if window == "d" else "week"
+                    with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+                        response = client.get(endpoint, params=params)
+                        response.raise_for_status()
+                        rows = response.json().get("results", [])
+                else:
+                    from ddgs import DDGS
+                    engine = DDGS(timeout=8)
+                    method = engine.news if news else engine.text
+                    params = {"region": "cl-es", "safesearch": "moderate", "max_results": min(12, limit + 3)}
+                    if news:
+                        params["timelimit"] = window
+                    rows = method(candidate, **params)
+            except ImportError:
+                raise
+            except Exception as exc:
+                last_error = type(exc).__name__
+                _LOG.warning("web search attempt failed: provider=%s error_type=%s", provider, last_error)
+                continue
+            had_response = True
             sources = _relevant_sources(_sources(rows, 30), query, news=news, local_fx=local_fx, limit=limit)
             search_query = candidate
             if sources:
                 break
+        if not sources and not had_response and last_error:
+            return {"ok": False, "error": "El proveedor de búsqueda no respondió correctamente.", "provider": provider, "error_type": last_error}
     except ImportError:
         return {"ok": False, "error": "Falta DDGS. Instale la dependencia opcional web o configure SearXNG."}
-    except Exception:
-        return {"ok": False, "error": "El proveedor de búsqueda no respondió correctamente.", "provider": provider}
+    except Exception as exc:
+        error_type = type(exc).__name__
+        _LOG.warning("web search failed: provider=%s error_type=%s", provider, error_type)
+        return {"ok": False, "error": "El proveedor de búsqueda no respondió correctamente.", "provider": provider, "error_type": error_type}
     if not sources:
         return {"ok": False, "error": "No encontré resultados que cumplan el país y la fecha solicitados; no usaré datos de otro país o de otro día como si fueran actuales.", "provider": provider}
     return {"ok": True, "provider": provider, "query": query,
@@ -170,7 +188,7 @@ async def research(text: str, brain, *, private: bool = False) -> tuple[str, str
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(search_web, text, news=bool(_NEWS.search(text)), private=private),
-            timeout=12,
+            timeout=20,
         )
     except asyncio.TimeoutError:
         result = {"ok": False, "error": "La búsqueda agotó el tiempo de espera."}

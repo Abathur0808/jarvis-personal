@@ -134,3 +134,36 @@ def test_news_second_attempt_uses_real_today_only():
     assert engine.news.call_count == 2
     assert engine.news.call_args_list[0].kwargs["timelimit"] == "d"
     assert engine.news.call_args_list[1].kwargs["timelimit"] == "w"
+
+
+def test_singular_news_routes_to_web():
+    assert wants_web("cuál es la noticia más importante de Chile hoy?")
+
+
+def test_search_retries_transient_ddgs_failure():
+    import os
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    engine = Mock()
+    engine.text.side_effect = [TimeoutError(), [{"title": "Cobreloa", "href": "https://cobreloa.cl/", "body": "Club chileno"}]]
+    with patch.dict(os.environ, {"JARVIS_SEARXNG_URL": ""}), patch.dict(sys.modules, {"ddgs": SimpleNamespace(DDGS=lambda **kw: engine)}):
+        result = search_web("Qué sabes del club Cobre Loa?")
+    assert result["ok"]
+    assert engine.text.call_count == 2
+    assert engine.text.call_args.args[0] == "club Cobreloa"
+
+
+def test_search_failure_reports_safe_error_type():
+    import os
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    engine = Mock()
+    engine.text.side_effect = TimeoutError("do not expose this detail")
+    with patch.dict(os.environ, {"JARVIS_SEARXNG_URL": ""}), patch.dict(sys.modules, {"ddgs": SimpleNamespace(DDGS=lambda **kw: engine)}):
+        result = search_web("Cobreloa")
+    assert not result["ok"]
+    assert result["error_type"] == "TimeoutError"
+    assert "do not expose" not in str(result)
+    assert engine.text.call_count == 2
