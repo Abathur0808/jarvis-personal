@@ -13,60 +13,29 @@ caché se regenera (la clave incluye provider+voice+engine).
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-# Frases de reconocimiento: breves, elegantes, con toque británico.
-# Se alternan en round-robin sin repetir la última.
-ACK_PHRASES: tuple[str, ...] = (
-    "Aquí estoy, señor.",
-    "A sus órdenes, señor.",
-    "Dígame, ¿qué necesita?",
-    "Lo escucho, señor.",
-    "Presente, señor.",
-    "¿Sí, señor?",
-    "Aquí estoy. Lo escucho.",
-    "A su servicio.",
-    "Le escucho.",
-    "En qué puedo ayudarle, señor.",
-)
+from backend.voice.phrases import PHRASE_BANK
 
-# E5 5F/5F.1: intervenciones breves de progreso para turnos que tardan.
-# Honestas: JARVIS SÍ está procesando; nunca fingen búsqueda, ejecución
-# de herramientas ni conclusiones. Personalidad: elegancia, humor británico
-# sutil, ironía medida. Español latino natural. Sin diálogos de películas.
-PROGRESS_PHRASES: tuple[str, ...] = (
-    # 0-3: generales / cortesía
-    "Un momento, por favor.",
-    "Por supuesto, señor. Permítame un instante.",
-    "A su disposición. Veamos qué tenemos.",
-    "Naturalmente, señor. Vamos a ello.",
-    # 4-6: precisión / técnica
-    "Un instante. Prefiero darle una respuesta precisa.",
-    "Déjeme ordenar las piezas. No quisiera sacar conclusiones prematuras.",
-    "Permítame organizar la información.",
-    # 7-9: análisis / complejidad
-    "Interesante... esto merece algo más que una respuesta apresurada.",
-    "Bien, señor. Esto podría ponerse interesante.",
-    "Creo que tenemos algo interesante entre manos.",
-    # 10-11: preparación / tarea (sin afirmar ejecución)
-    "Tengo un par de detalles que revisar. Nada especialmente alarmante... todavía.",
-    "Veamos, señor. Tengo una respuesta que preparar.",
-    # 12-13: humor sutil / informal
-    "Desde luego. No quisiera improvisar una respuesta.",
-    "Dame un segundo. Mi memoria de acero tarda un instante en responder.",
+# Vistas del catálogo compartido. Los índices son solo para los consumidores
+# que exponen telemetría y para importar audios de instalaciones anteriores.
+ACK_PHRASES = tuple(PHRASE_BANK["wake"])
+_PROGRESS_GROUPS = {
+    "general": "progress", "technical": "technical", "complex": "complex",
+    "task": "task", "casual": "casual", "humor": "humor",
+    "dry_humor": "dry_humor", "dark_humor": "dark_humor",
+}
+PROGRESS_PHRASES = tuple(
+    phrase for group in _PROGRESS_GROUPS.values() for phrase in PHRASE_BANK[group]
 )
-
-# E5 5F.1: selección contextual por categoría de consulta.
-# Cada categoría referencia índices de PROGRESS_PHRASES.
-PROGRESS_CATEGORIES: dict[str, tuple[int, ...]] = {
-    "general": (0, 1, 2, 3, 12, 13),
-    "technical": (4, 5, 6, 0, 2),
-    "complex": (7, 8, 9, 5, 10),
-    "task": (10, 11, 5, 6, 0),
-    "casual": (0, 1, 3, 12, 13),
+PROGRESS_CATEGORIES = {
+    label: tuple(PROGRESS_PHRASES.index(phrase) for phrase in PHRASE_BANK[group])
+    for label, group in _PROGRESS_GROUPS.items()
 }
 
 # Palabras clave para clasificar la consulta (heurística ligera, sin LLM).
@@ -100,17 +69,37 @@ def classify_progress_category(text: str) -> str:
     Heurística por palabras clave (sin LLM, sin latencia). Prioridad:
     tarea > técnica > compleja > casual > general.
     """
-    t = (text or "").lower()
-    if not t.strip():
-        return "general"
-    if any(k in t for k in _PROGRESS_TASK):
-        return "task"
-    if any(k in t for k in _PROGRESS_TECHNICAL):
-        return "technical"
-    if any(k in t for k in _PROGRESS_COMPLEX):
-        return "complex"
-    if any(k in t for k in _PROGRESS_CASUAL):
-        return "casual"
+    def normalize(value: str) -> str:
+        return " ".join(re.findall(r"\w+", "".join(
+            c for c in unicodedata.normalize("NFD", value.lower())
+            if not unicodedata.combining(c)
+        )))
+
+    words = " " + normalize(text or "") + " "
+    def mentions(options):
+        return any(" " + normalize(k) + " " in words for k in options)
+
+    if re.fullmatch(
+        r" *(?:(?:jarvis|yarbis) )?(?:ahora )?(?:estas|esta|sigues|sigue|andas|anda) "
+        r"(?:navegando|buscando)(?: (?:en|por) internet)?(?: ahora(?: mismo)?)? *",
+        words,
+    ):
+        return "direct"
+
+    # Una mención o negación del humor no constituye una solicitud.
+    if re.search(r"(?<!no )\b(?:cuentame|cuenteme|dime|digame|hazme|hagame|quiero|usa|use) "
+                 r"(?:(?:un|una|algo de|el) )?(?:chiste|broma|humor|sarcasmo)\b", words):
+        if mentions(("humor negro", "chiste negro", "broma negra")):
+            return "dark_humor"
+        if mentions(("sarcasmo", "humor seco", "humor británico")):
+            return "dry_humor"
+        return "humor"
+    for category, keywords in (
+        ("task", _PROGRESS_TASK), ("technical", _PROGRESS_TECHNICAL),
+        ("complex", _PROGRESS_COMPLEX), ("casual", _PROGRESS_CASUAL),
+    ):
+        if mentions(keywords):
+            return category
     return "general"
 
 

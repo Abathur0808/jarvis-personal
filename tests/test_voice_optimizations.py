@@ -31,12 +31,7 @@ from backend.voice.phrases import (
     get_contextual_phrase,
     search_phrases,
 )
-from backend.voice.phrase_cache import (
-    PhraseCache,
-    PhrasePreloader,
-    get_phrase_cache,
-    get_phrase_preloader,
-)
+from backend.voice.phrase_cache import PhraseCache
 from backend.voice.manager import VoiceManager, VoiceConfig
 from backend.memory.conversation import ConversationManager
 from backend.memory.repository import MemoryRepository
@@ -173,51 +168,6 @@ class TestPhraseCache:
         # Limpiar el caché
         cache.clear_cache()
         assert not cache.is_cached(phrase)
-
-
-class TestPhrasePreloader:
-    """Pruebas del precargador de frases."""
-    
-    def test_preloader_init(self, tmp_path):
-        """Verifica la inicialización del precargador."""
-        mock_tts = MagicMock()
-        mock_tts.synthesize = MagicMock(return_value=np.random.randn(16000).astype(np.float32))
-        mock_tts.sample_rate = 16000
-        
-        cache = PhraseCache(cache_dir=tmp_path)
-        preloader = PhrasePreloader(mock_tts, cache)
-        
-        assert preloader is not None
-        assert preloader._tts == mock_tts
-        assert preloader._cache == cache
-    
-    def test_get_frequent_phrases(self, tmp_path):
-        """Verifica la obtención de frases frecuentes."""
-        mock_tts = MagicMock()
-        cache = PhraseCache(cache_dir=tmp_path)
-        preloader = PhrasePreloader(mock_tts, cache)
-        
-        frequent = preloader._get_frequent_phrases(50)
-        assert len(frequent) > 0
-        assert len(frequent) <= 50
-        assert all(isinstance(p, str) for p in frequent)
-    
-    @pytest.mark.asyncio
-    async def test_preload_frequent_phrases(self, tmp_path):
-        """Verifica la precarga de frases frecuentes."""
-        mock_tts = MagicMock()
-        mock_tts.synthesize = MagicMock(return_value=np.random.randn(16000).astype(np.float32))
-        mock_tts.sample_rate = 16000
-        
-        cache = PhraseCache(cache_dir=tmp_path)
-        preloader = PhrasePreloader(mock_tts, cache)
-        
-        # Precargar algunas frases
-        await preloader.preload_frequent_phrases(max_phrases=5)
-        
-        # Verificar que se cachearon algunas frases
-        stats = cache.get_cache_stats()
-        assert stats["cached_phrases"] > 0
 
 
 class TestDirectQueries:
@@ -372,32 +322,36 @@ class TestOnboardingIntegration:
 
 
 class TestPhraseSystemIntegration:
-    """Pruebas de integración del sistema de frases."""
-    
-    def test_phrase_system_initialization(self):
-        """Verifica que el sistema de frases se puede inicializar."""
-        from backend.voice.phrase_cache import initialize_phrase_system, get_phrase_cache, get_phrase_preloader
-        
-        # Mock del TTS
-        mock_tts = MagicMock()
-        mock_tts.synthesize = MagicMock(return_value=np.random.randn(16000).astype(np.float32))
-        mock_tts.sample_rate = 16000
-        
-        # Inicializar el sistema (sin esperar la precarga async)
-        try:
-            initialize_phrase_system(mock_tts)
-        except RuntimeError:
-            # Si no hay event loop, es esperado en tests síncronos
-            pass
-        
-        # Verificar que se creó el caché
-        cache = get_phrase_cache()
-        assert cache is not None
-        
-        # Verificar que se creó el precargador
-        preloader = get_phrase_preloader(mock_tts)
-        assert preloader is not None
+    def test_full_preload_and_reopen_with_correct_voice_and_rate(self, tmp_path):
+        import threading
+        from backend.voice.phrases import ALL_PHRASES
 
+        tts = MagicMock()
+        tts.name = "fixture"
+        tts.sample_rate = 44100
+        tts.synthesize.return_value = np.ones(20, dtype=np.float32)
+        vm = VoiceManager(audio=MagicMock(), stt=MagicMock(), tts=tts,
+                          chat_fn=AsyncMock(), config=VoiceConfig(tts_provider="piper"))
+        vm._ack_cache_dir = tmp_path / "wake_ack"
+        vm._progress_cache_dir = tmp_path / "wake_progress"
+        cache = vm._new_phrase_cache(tts)
+        vm._warmup_phrases(tts, cache, threading.Event())
+        assert len(ALL_PHRASES) == len(set(ALL_PHRASES)) == 300
+        assert set(ALL_PHRASES) == {args.args[0] for args in tts.synthesize.call_args_list}
+        vm._phrase_cache = vm._new_phrase_cache(tts)
+        tts.reset_mock()
+        vm._warmup_phrases(tts, vm._phrase_cache, threading.Event())
+        assert vm._synthesize_with_rate("Aquí estoy, señor.")[1] == 44100
+        tts.synthesize.assert_not_called()
+        vm.config.tts_voice = "otra"
+        assert vm._new_phrase_cache(tts).get_cached_audio("Aquí estoy, señor.") is None
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    def test_contexts_do_not_cross(self):
+        from backend.voice.wake.ack import classify_progress_category
+
+        assert classify_progress_category("¿Está navegando en internet?") == "direct"
+        assert classify_progress_category("Cuénteme un chiste negro") == "dark_humor"
+        assert classify_progress_category("No quiero humor negro") != "dark_humor"
+        assert classify_progress_category("¿Cómo se dice correo?") != "task"
+        assert get_contextual_phrase("farewell") in PHRASE_BANK["farewells"]
+        assert not set(PHRASE_BANK["farewells"]) & set(PHRASE_BANK["greetings"])

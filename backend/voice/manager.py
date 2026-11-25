@@ -52,15 +52,10 @@ from backend.voice.wake.ack import (
     ack_cache_dir,
     classify_progress_category,
     load_ack_cache,
-    save_ack_cache,
     voice_key_for,
 )
-from backend.voice.phrase_cache import (
-    get_phrase_cache,
-    get_phrase_preloader,
-    initialize_phrase_system,
-)
-from backend.voice.phrases import get_contextual_phrase, get_random_phrase
+from backend.voice.phrase_cache import PhraseCache
+from backend.voice.phrases import ALL_PHRASES, CATALOG_TEXT
 from backend.voice.wake.detector import WhisperWakeDetector, ManualWakeDetector
 
 
@@ -408,14 +403,15 @@ class VoiceManager:
         self._ack_idx = 0
         self._ack_last = -1
         self._ack_lock = threading.Lock()
-        self._ack_voice_key = ""
         self._ack_cache_dir = ack_cache_dir()
         # E5 5F: intervenciones de progreso (turnos con TTFT largo)
         self._progress_cache: dict[int, tuple[np.ndarray, int]] = {}
-        self._progress_idx = 0
         self._progress_last = -1
         self._progress_lock = threading.Lock()
         self._progress_cache_dir = self._ack_cache_dir.parent / "wake_progress"
+        self._phrase_cache: PhraseCache | None = None
+        self._phrase_warmup_cancel = threading.Event()
+        self._phrase_worker_lock = threading.Lock()
         self._transcript_log: list[dict[str, str]] = []
         # Log de TODAS las transcripciones STT (incluido standby) para
         # diagnóstico de la wake word. Separado del log conversacional.
@@ -992,20 +988,7 @@ class VoiceManager:
         threading.Thread(
             target=self._warmup_stt, name="jarvis-stt-warmup", daemon=True
         ).start()
-        # E5 5E: precachear las frases de reconocimiento (wake ack)
-        threading.Thread(
-            target=self._warmup_ack, name="jarvis-ack-warmup", daemon=True
-        ).start()
-        # E5 5F: precachear frases de progreso (turnos lentos)
-        threading.Thread(
-            target=self._warmup_progress, name="jarvis-progress-warmup",
-            daemon=True,
-        ).start()
-        # Inicializar sistema de frases (precarga en segundo plano)
-        threading.Thread(
-            target=self._warmup_phrases, name="jarvis-phrases-warmup",
-            daemon=True,
-        ).start()
+        self._start_phrase_warmup()
 
     def _warmup_stt(self) -> None:
         try:
@@ -1029,84 +1012,116 @@ class VoiceManager:
             eng_name,
         ) + f"|private={self.config.private_mode}"
 
-    def _synth_phrase_set(
-        self, cache_dir, phrases: tuple[str, ...]
-    ) -> dict[int, tuple[np.ndarray, int]]:
-        """Carga la caché de frases desde disco o las sintetiza con el
-        motor TTS configurado (misma voz). Devuelve {idx: (audio, sr)}.
-        Best-effort: si el TTS no está listo, devuelve lo que haya."""
-        key = self._compute_ack_voice_key()
-        cached, meta = load_ack_cache(cache_dir)
-        # E5 5F.1: la caché también debe coincidir con la biblioteca de
-        # frases actual (si cambiaron las frases, resincronizar).
-        entries = (meta.get("entries") or {})
-        phrases_ok = (
-            len(entries) == len(phrases)
-            and all(
-                entries.get(str(i), {}).get("phrase") == p
-                for i, p in enumerate(phrases)
-            )
+    def _phrase_engine(self):
+        """Fijar el motor efectivo antes de precargar para no mezclar voces."""
+        engine = self._pick_tts()
+        if self.config.private_mode and self.config.tts_provider != "fish":
+            engine = self._tts_engines.get("piper") or getattr(engine, "secondary", engine)
+        return getattr(engine, "primary", engine)
+
+    def _new_phrase_cache(self, engine):
+        voice = tuple(str(getattr(engine, field, "")) for field in (
+            "name", "reference_id", "model", "voice", "voice_path", "rate", "pitch",
+            "length_scale", "noise_scale", "noise_w_scale",
+        ))
+        return PhraseCache.for_voice(
+            self._ack_cache_dir.parent / "phrase_cache",
+            repr((self._compute_ack_voice_key(), voice)),
         )
-        if meta.get("voice_key") == key and cached and phrases_ok:
-            return cached
-        out: dict[int, tuple[np.ndarray, int]] = {}
+
+    def _start_phrase_warmup(self) -> None:
+        self._phrase_warmup_cancel.set()
+        cancelled = threading.Event()
+        self._phrase_warmup_cancel = cancelled
+        engine = self._phrase_engine()
+        cache = self._new_phrase_cache(engine)
+        self._phrase_cache = cache
+        threading.Thread(
+            target=self._warmup_phrases, args=(engine, cache, cancelled),
+            name="jarvis-phrases-warmup", daemon=True,
+        ).start()
+
+    def _warmup_phrases(self, engine, cache, cancelled) -> None:
+        # Si se reinicia la escucha, el hilo anterior sale antes de comenzar
+        # a sintetizar con el siguiente perfil.
+        with self._phrase_worker_lock:
+            if cancelled.is_set():
+                return
+            try:
+                # Restaurar primero todo el audio disponible, aunque el motor
+                # esté fuera de línea o solo falten algunas entradas.
+                for phrase in ALL_PHRASES:
+                    if cancelled.is_set() or self._stop_event.is_set():
+                        return
+                    cache.get_cached_audio(phrase)
+                for phrases, target in ((ACK_PHRASES, self._ack_cache),
+                                        (PROGRESS_PHRASES, self._progress_cache)):
+                    for idx, phrase in enumerate(phrases):
+                        entry = cache.in_memory(phrase)
+                        if entry is not None and not cancelled.is_set():
+                            target[idx] = entry
+                self._warmup_ack(engine, cache, cancelled)
+                self._warmup_progress(engine, cache, cancelled)
+                reserved = set(ACK_PHRASES + PROGRESS_PHRASES)
+                self._warmup_group(
+                    (p for p in ALL_PHRASES if p not in reserved),
+                    engine, cache, cancelled,
+                )
+            except Exception as exc:
+                self._cycle_event("phrase_warmup_failed", error=str(exc)[:120])
+
+    def _warmup_group(self, phrases, engine, cache, cancelled, *, legacy_dir=None, target=None):
+        legacy, metadata = load_ack_cache(legacy_dir) if legacy_dir else ({}, {})
+        previous = {}
+        if not getattr(engine, "reference_id", None) and metadata.get("voice_key") == self._compute_ack_voice_key():
+            for idx, entry in legacy.items():
+                text = metadata.get("entries", {}).get(str(idx), {}).get("phrase")
+                if text:
+                    previous[text] = entry
         for idx, phrase in enumerate(phrases):
-            if self._stop_event.is_set():
-                break
-            try:
-                audio, sr = self._synthesize_with_rate(phrase)
-            except Exception:  # noqa: BLE001 - TTS no listo/offline
-                break
-            if audio is not None and audio.size:
-                out[idx] = (audio, sr)
-        if out:
-            save_ack_cache(cache_dir, out, voice_key=key, phrases=phrases)
-        return out
+            if cancelled.is_set() or self._stop_event.is_set():
+                return
+            entry = cache.get_cached_audio(phrase)
+            if entry is None:
+                entry = previous.get(phrase)
+                if entry is None:
+                    while self.state.state in (VoiceState.PROCESSING, VoiceState.THINKING,
+                                               VoiceState.SPEAKING):
+                        if cancelled.wait(0.1) or self._stop_event.is_set():
+                            return
+                    if cancelled.is_set() or self._stop_event.is_set():
+                        return
+                    entry = (engine.synthesize(phrase), int(engine.sample_rate))
+                if cancelled.is_set() or self._stop_event.is_set():
+                    return
+                cache.cache_phrase(phrase, *entry)
+            if target is not None and not cancelled.is_set():
+                target[idx] = entry
 
-    def _warmup_ack(self) -> None:
-        """Precachea las frases de reconocimiento (wake ack)."""
-        try:
-            with self._ack_lock:
-                self._ack_cache = self._synth_phrase_set(
-                    self._ack_cache_dir, ACK_PHRASES
-                )
-                self._ack_voice_key = self._compute_ack_voice_key()
-        except Exception:  # noqa: BLE001 - el ack nunca rompe el arranque
-            pass
+    def _warmup_ack(self, engine=None, cache=None, cancelled=None):
+        engine = engine or self._phrase_engine()
+        self._warmup_group(
+            ACK_PHRASES, engine, cache or self._new_phrase_cache(engine),
+            cancelled or self._phrase_warmup_cancel,
+            legacy_dir=self._ack_cache_dir, target=self._ack_cache,
+        )
 
-    def _warmup_progress(self) -> None:
-        """Precachea las frases de progreso (E5 5F)."""
-        try:
-            with self._progress_lock:
-                self._progress_cache = self._synth_phrase_set(
-                    self._progress_cache_dir, PROGRESS_PHRASES
-                )
-        except Exception:  # noqa: BLE001
-            pass
+    def _warmup_progress(self, engine=None, cache=None, cancelled=None):
+        engine = engine or self._phrase_engine()
+        self._warmup_group(
+            PROGRESS_PHRASES, engine, cache or self._new_phrase_cache(engine),
+            cancelled or self._phrase_warmup_cancel,
+            legacy_dir=self._progress_cache_dir, target=self._progress_cache,
+        )
 
-    def _warmup_phrases(self) -> None:
-        """Precarga el banco de frases en segundo plano."""
-        try:
-            # Inicializar el sistema de frases
-            initialize_phrase_system(self._tts)
-            
-            # Obtener el precargador
-            preloader = get_phrase_preloader(self._tts)
-            
-            # Ejecutar la precarga de forma síncrona en este hilo
-            import asyncio
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                # Crear una nueva tarea y ejecutarla
-                async def _preload():
-                    await preloader.preload_frequent_phrases(max_phrases=50)
-                
-                loop.run_until_complete(_preload())
-            finally:
-                loop.close()
-        except Exception as exc:  # noqa: BLE001
-            self._last_error = f"phrase_warmup_failed: {exc}"
+    def _next_progress_index(self, category, *, cached_only):
+        subset = PROGRESS_CATEGORIES.get(category, PROGRESS_CATEGORIES["general"])
+        candidates = [i for i in subset if not cached_only or i in self._progress_cache]
+        if not candidates:
+            return None
+        if self._progress_last not in candidates:
+            return candidates[0]
+        return candidates[(candidates.index(self._progress_last) + 1) % len(candidates)]
 
     def _play_progress(self, category: str = "general") -> None:
         """Reproduce una frase de progreso cacheada (sin LLM/red).
@@ -1116,41 +1131,19 @@ class VoiceManager:
         E5 5F.1: selección contextual por categoría de consulta y
         round-robin sin repetir la última frase.
         """
-        t0 = time.perf_counter()
-        subset = PROGRESS_CATEGORIES.get(category) or PROGRESS_CATEGORIES["general"]
         with self._progress_lock:
-            for _ in range(len(subset)):
-                self._progress_idx = (self._progress_idx + 1) % len(PROGRESS_PHRASES)
-                if self._progress_idx in subset and self._progress_idx != self._progress_last:
-                    break
-            idx = self._progress_idx
+            idx = self._next_progress_index(category, cached_only=False)
             entry = self._progress_cache.get(idx)
             phrase = PROGRESS_PHRASES[idx]
         if entry is None:
             try:
-                audio, sr = self._synthesize_with_rate(phrase)
-            except Exception as exc:  # noqa: BLE001
+                entry = self._synthesize_with_rate(phrase)
+            except Exception as exc:
                 self._cycle_event("progress_failed", error=str(exc)[:120])
                 return
             with self._progress_lock:
-                self._progress_cache[idx] = (audio, sr)
-                entry = (audio, sr)
-        audio, sr = entry
-        if audio is None or not audio.size:
-            return
-        with self._progress_lock:
-            self._progress_last = idx
-        duration_s = audio.size / max(sr, 1)
-        self._echo_until = time.monotonic() + duration_s + self.config.echo_tail_ms / 1000.0
-        self.metrics["progress_played"] += 1
-        self._cycle_event(
-            "progress_played", phrase=phrase, idx=idx,
-            wait_ms=round((time.perf_counter() - t0) * 1000, 1),
-        )
-        try:
-            self._audio.play(audio, sample_rate=sr)
-        except Exception as exc:  # noqa: BLE001
-            self._cycle_event("progress_failed", error=str(exc)[:120])
+                self._progress_cache[idx] = entry
+        self._play_progress_cached(category, lambda: False)
 
     def _play_progress_cached(self, category: str, should_abort) -> None:
         """Progreso NO bloqueante para el hilo consumidor (E6-M1.1 VOICE).
@@ -1164,22 +1157,13 @@ class VoiceManager:
           retrasa por un mensaje de progreso.
         """
         t0 = time.perf_counter()
-        subset = PROGRESS_CATEGORIES.get(category) or PROGRESS_CATEGORIES["general"]
         with self._progress_lock:
-            for _ in range(len(subset)):
-                self._progress_idx = (self._progress_idx + 1) % len(PROGRESS_PHRASES)
-                if self._progress_idx in subset and self._progress_idx != self._progress_last:
-                    break
-            idx = self._progress_idx
-            entry = self._progress_cache.get(idx)
-            phrase = PROGRESS_PHRASES[idx]
-            if entry is None:
-                self._progress_last = idx
-                self._cycle_event(
-                    "progress_skipped_cache_miss", idx=idx, phrase=phrase,
-                )
+            idx = self._next_progress_index(category, cached_only=True)
+            if idx is None:
+                self._cycle_event("progress_skipped_cache_miss", category=category)
                 return
-            audio, sr = entry
+            phrase = PROGRESS_PHRASES[idx]
+            audio, sr = self._progress_cache[idx]
             self._progress_last = idx
         if should_abort():
             self._cycle_event("progress_cancelled", idx=idx, phrase=phrase)
@@ -1194,66 +1178,9 @@ class VoiceManager:
             wait_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
         try:
-            self._audio.play(audio, sample_rate=sr)
+            self._audio.play(audio, sample_rate=sr, cancel_check=should_abort)
         except Exception as exc:  # noqa: BLE001
             self._cycle_event("progress_failed", error=str(exc)[:120])
-
-    def _play_cached_phrase(self, phrase: str) -> bool:
-        """Reproduce una frase del banco de frases si está cacheada.
-        
-        Returns:
-            True si la frase se reprodujo, False si no estaba cacheada.
-        """
-        try:
-            cache = get_phrase_cache()
-            cached = cache.get_cached_audio(phrase)
-            
-            if cached is None:
-                return False
-            
-            audio, sample_rate = cached
-            if audio is None or not audio.size:
-                return False
-            
-            # Reproducir el audio cacheado
-            self._audio.play(audio, sample_rate=sample_rate)
-            return True
-            
-        except Exception as exc:  # noqa: BLE001
-            self._cycle_event("cached_phrase_failed", error=str(exc)[:120])
-            return False
-
-    def _play_contextual_phrase(self, context: str, category: str | None = None) -> bool:
-        """Reproduce una frase contextual del banco de frases.
-        
-        Args:
-            context: Contexto de la frase (greeting, farewell, etc.)
-            category: Categoría específica (opcional)
-        
-        Returns:
-            True si la frase se reprodujo, False si no estaba cacheada.
-        """
-        phrase = get_contextual_phrase(context, category)
-        if phrase is None:
-            return False
-        
-        return self._play_cached_phrase(phrase)
-
-    def _play_random_phrase(self, category: str, exclude: str | None = None) -> bool:
-        """Reproduce una frase aleatoria de una categoría.
-        
-        Args:
-            category: Categoría de la frase
-            exclude: Frase a excluir (opcional)
-        
-        Returns:
-            True si la frase se reprodujo, False si no estaba cacheada.
-        """
-        phrase = get_random_phrase(category, exclude)
-        if phrase is None:
-            return False
-        
-        return self._play_cached_phrase(phrase)
 
     def _play_wake_ack(self) -> None:
         """Reproduce la frase de reconocimiento cacheada (sin LLM/red).
@@ -1263,6 +1190,7 @@ class VoiceManager:
         """
         t0 = time.perf_counter()
         with self._ack_lock:
+            ack_cache = self._ack_cache
             # Round-robin sin repetir la última frase
             n = len(ACK_PHRASES)
             for _ in range(n):
@@ -1270,7 +1198,7 @@ class VoiceManager:
                 if self._ack_idx != self._ack_last:
                     break
             idx = self._ack_idx
-            entry = self._ack_cache.get(idx)
+            entry = ack_cache.get(idx)
             phrase = ACK_PHRASES[idx]
         if entry is None:
             # Caché fría (warmup aún no terminó o TTS no disponible):
@@ -1282,8 +1210,9 @@ class VoiceManager:
                 self._cycle_event("wake_ack_failed", error=str(exc)[:120])
                 return
             with self._ack_lock:
-                self._ack_cache[idx] = (audio, sr)
-                entry = (audio, sr)
+                if ack_cache is not self._ack_cache:
+                    return
+                ack_cache[idx] = entry = (audio, sr)
         audio, sr = entry
         if audio is None or not audio.size:
             return
@@ -1310,6 +1239,7 @@ class VoiceManager:
 
     def stop(self) -> None:
         """Detiene la escucha y libera el micrófono."""
+        self._phrase_warmup_cancel.set()
         self._stop_event.set()
         self._speak_cancel.set()
         self._stop_device_watcher()
@@ -2758,7 +2688,11 @@ class VoiceManager:
             "closed": False, "voice_cycle_id": voice_cycle_id,
         }
 
+        reply_ready = threading.Event()
+
         def _put(item) -> bool:
+            if item is not None and item[1].size:
+                reply_ready.set()
             while (
                 not self._speak_cancel.is_set()
                 and not state_box["closed"]
@@ -3073,6 +3007,7 @@ class VoiceManager:
                     # cuenta como espera. Una vez por turno.
                     if (
                         self.config.progress_enabled
+                        and progress_category != "direct"
                         and not progress_done
                         and first_play_t is None
                         and (time.perf_counter() - stream_t0) * 1000
@@ -3089,7 +3024,8 @@ class VoiceManager:
                             args=(
                                 progress_category,
                                 lambda: (
-                                    first_play_t is not None
+                                    reply_ready.is_set()
+                                    or first_play_t is not None
                                     or state_box["closed"]
                                     or self._speak_cancel.is_set()
                                 ),
@@ -3123,7 +3059,7 @@ class VoiceManager:
                 end_after = False
                 max_batch_samples = int(sr * 1.5)
                 max_parts = 8
-                while len(parts) < max_parts and batch_samples < max_batch_samples:
+                while first_play_t is not None and len(parts) < max_parts and batch_samples < max_batch_samples:
                     try:
                         nxt = synth_q.get(timeout=0.05)
                     except queue.Empty:
@@ -3374,6 +3310,12 @@ class VoiceManager:
         # local de respaldo (Piper) si el TTS activo es un FallbackTTS.
         # EXCEPCIÓN (corrección 5F): con provider 'fish', Fish es
         # obligatorio y private_mode NO lo sustituye por Piper.
+        if not strict_fish and text in CATALOG_TEXT and self._phrase_cache is not None:
+            entry = self._phrase_cache.in_memory(text)
+            if entry is not None:
+                self.metrics["phrase_cache_hits"] += 1
+                return entry
+            self.metrics["phrase_cache_misses"] += 1
         if strict_fish:
             tts = self._tts_engines.get("fish_strict")
             if tts is None:
@@ -3656,6 +3598,10 @@ class VoiceManager:
             },
             "last_error": self._last_error,
             "metrics": dict(self.metrics),
+            "phrase_bank": {
+                "ready": self._phrase_cache.ready_count if self._phrase_cache else 0,
+                "total": len(ALL_PHRASES),
+            },
             "last_stage_ms": dict(self.last_stage_ms),
             "mic_level": round(self._mic_level, 4),
             # No confundir VoiceState.STANDBY con un micrófono abierto.
@@ -3776,16 +3722,12 @@ class VoiceManager:
             )
         # E5 5E/5F: si cambia la voz, las cachés de frases quedan obsoletas
         if any(k in kwargs for k in ("tts_provider", "tts_voice", "private_mode")):
+            self._phrase_warmup_cancel.set()
+            self._phrase_cache = None
             with self._ack_lock:
                 self._ack_cache = {}
-                self._ack_voice_key = ""
             with self._progress_lock:
                 self._progress_cache = {}
-            threading.Thread(
-                target=self._warmup_ack, name="jarvis-ack-warmup", daemon=True
-            ).start()
-            threading.Thread(
-                target=self._warmup_progress, name="jarvis-progress-warmup",
-                daemon=True,
-            ).start()
+            if self.state.is_listening():
+                self._start_phrase_warmup()
         self._persist_config()
