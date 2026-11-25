@@ -2483,18 +2483,20 @@ class VoiceManager:
             now = datetime.datetime.now()
             return f"Estamos en el año {now.year}, señor."
         
-        # Consultas de estado del sistema
-        if any(phrase in text_lower for phrase in ["cómo estás", "como estas", "cómo te sientes", "como te sientes", "estás bien", "estas bien"]):
+        # Solo activar estas respuestas cuando la consulta completa las pide.
+        query = VoiceManager._normalize_for_match(text)
+        for prefix in ("oye ", "jarvis ", "yarbis ", "yarvis ", "por favor "):
+            query = query.removeprefix(prefix)
+        query = query.removesuffix(" por favor")
+        if query in {"como estas", "como te sientes", "estas bien"}:
             return "Estoy funcionando perfectamente, señor. Todos mis sistemas están operativos."
-        
-        # Consultas de identidad
-        if any(phrase in text_lower for phrase in ["quién eres", "quien eres", "qué eres", "que eres", "dime quién eres", "dime quien eres"]):
+
+        if query in {"quien eres", "que eres", "dime quien eres", "digame quien es usted"}:
             return "Soy JARVIS, su asistente personal de voz. Estoy aquí para ayudarle en todo lo que necesite, señor."
-        
-        # Consultas de nombre
-        if any(phrase in text_lower for phrase in ["cómo te llamas", "como te llamas", "cuál es tu nombre", "cual es tu nombre", "dime tu nombre"]):
+
+        if query in {"como te llamas", "cual es tu nombre", "dime tu nombre"}:
             return "Me llamo JARVIS, señor. Just A Rather Very Intelligent System."
-        
+
         return None
 
     def _get_voice_thread_id(self) -> str:
@@ -2539,6 +2541,7 @@ class VoiceManager:
                 self._fd_begin_speaking()
                 self._cycle_event("tts_started")
                 try:
+                    self._last_spoken_text = direct_response
                     self._speak_streaming(direct_response)
                 except TTSError as exc:
                     self._last_error = str(exc)
