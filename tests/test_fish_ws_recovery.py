@@ -349,3 +349,11 @@ async def test_ws_cancel_stops_session(monkeypatch):
             _texts_cancel(), cancel=cancel):
         chunks.append(audio)
     assert fake.closed
+
+
+def test_delivery_outcome_distinguishes_text_and_audio():
+    from backend.voice.manager import _stream_delivery_error
+    assert _stream_delivery_error(cancelled=False, partial=False, finish_reason="stop") is None
+    assert _stream_delivery_error(cancelled=False, partial=True, finish_reason="stop") == "tts_partial_delivery"
+    assert _stream_delivery_error(cancelled=False, partial=False, finish_reason="length") == "llm_output_limit"
+    assert _stream_delivery_error(cancelled=True, partial=True, finish_reason="length") == "cancelled"

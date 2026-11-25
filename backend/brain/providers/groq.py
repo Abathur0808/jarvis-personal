@@ -151,7 +151,18 @@ class GroqProvider:
                         try:
                             import json
                             data = json.loads(data_str)
-                            delta = data.get("choices", [{}])[0].get("delta", {})
+                            choices = data.get("choices") or []
+                            usage = data.get("usage") or (data.get("x_groq") or {}).get("usage") or {}
+                            if usage:
+                                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                                    if key in usage:
+                                        self.last_stats[key] = usage[key]
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            if choice.get("finish_reason"):
+                                self.last_stats["finish_reason"] = choice["finish_reason"]
+                            delta = choice.get("delta") or {}
                             content = delta.get("content", "")
                             if content:
                                 got_any = True

@@ -151,6 +151,17 @@ def _plan_ws_recovery(
     return certain, ambiguous
 
 
+def _stream_delivery_error(*, cancelled: bool, partial: bool, finish_reason: str | None) -> str | None:
+    """Distinguish a completed text turn from confirmed audio delivery."""
+    if cancelled:
+        return "cancelled"
+    if partial:
+        return "tts_partial_delivery"
+    if finish_reason == "length":
+        return "llm_output_limit"
+    return None
+
+
 def _drain_frag_q(frag_q, state_box: dict) -> list[str]:
     """Drena fragmentos de texto aún en cola tras el fin del stream WS.
 
@@ -2727,6 +2738,7 @@ class VoiceManager:
             "fragments": 0, "played": 0, "done": None,
             "stream_error": None, "first_synth_t": None,
             "closed": False, "voice_cycle_id": voice_cycle_id,
+            "partial_delivery": False,
         }
 
         reply_ready = threading.Event()
@@ -2915,7 +2927,8 @@ class VoiceManager:
                                 since_speech_ms=self._since_speech_ms(),
                             )
                         first_audio_put = True
-                        if not _put(("", audio, self._fish_ws.sample_rate)):
+                        # Playback backpressure must not block the WS reader event loop.
+                        if not await asyncio.to_thread(_put, ("", audio, self._fish_ws.sample_rate)):
                             break
                     # E6-M1 VOICE FIX: recuperación selectiva de fragmentos
                     # perdidos por sesión WS degradada. Solo fragmentos con
@@ -2928,16 +2941,18 @@ class VoiceManager:
                             sent_frags, sess, queued
                         )
                         if ambiguous:
+                            state_box["partial_delivery"] = True
                             self._cycle_event(
                                 "ws_partial_loss_ambiguous", fragments=ambiguous
                             )
                         recover = certain[:_WS_RECOVER_MAX]
                         if len(certain) > len(recover):
+                            state_box["partial_delivery"] = True
                             self._cycle_event(
                                 "ws_recovery_truncated",
                                 missing=len(certain), recovered=len(recover),
                             )
-                        await _run_ws_recovery(
+                        recovered_count = await _run_ws_recovery(
                             recover,
                             synth_fn=self._synthesize_with_rate,
                             is_cancelled=lambda: (
@@ -2947,6 +2962,8 @@ class VoiceManager:
                             put_fn=_put,
                             on_event=self._cycle_event,
                         )
+                        if recovered_count != len(recover):
+                            state_box["partial_delivery"] = True
                 except Exception as exc:  # noqa: BLE001
                     synth_errors.append(str(exc))
                     self._cycle_event(
@@ -2968,6 +2985,7 @@ class VoiceManager:
                         _produce_http()
                         return
                     # Fallo a mitad: no repetir la respuesta.
+                    state_box["partial_delivery"] = True
 
             try:
                 asyncio.run(_run())
@@ -2977,6 +2995,7 @@ class VoiceManager:
                 if not first_audio_put:
                     _produce_http()
                     return
+                state_box["partial_delivery"] = True
             finally:
                 sess = getattr(self._fish_ws, "last_session", {}) or {}
                 if session_started and sess:
@@ -3236,6 +3255,7 @@ class VoiceManager:
                 "response_done", provider=provider,
                 fragments=state_box["fragments"],
                 tokens_per_s=stats.get("tokens_per_s"),
+                finish_reason=stats.get("finish_reason"),
             )
             # Medir tiempo total de respuesta streaming
             total_ms = (time.perf_counter() - stream_start) * 1000
@@ -3256,7 +3276,15 @@ class VoiceManager:
                 )
             
             self._last_brain_issue = None
-            self._cycle_end(ok=True)
+            delivery_error = _stream_delivery_error(
+                cancelled=self._speak_cancel.is_set() or self.state.state == VoiceState.DISABLED,
+                partial=bool(state_box["partial_delivery"] or synth_errors),
+                finish_reason=stats.get("finish_reason"),
+            )
+            if delivery_error and delivery_error != "cancelled":
+                self._last_error = delivery_error
+                self._cycle_event("response_incomplete", reason=delivery_error)
+            self._cycle_end(ok=delivery_error is None, error=delivery_error)
             self._finish_speech()
             return
 
