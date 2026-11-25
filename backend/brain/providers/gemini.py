@@ -129,6 +129,12 @@ class GeminiProvider:
                 model=self._model,
                 contents=contents,
                 config=types.GenerateContentConfig(
+                    # El primer texto visible alimenta la síntesis de voz.
+                    thinking_config=(
+                        types.ThinkingConfig(thinking_level="MINIMAL")
+                        if self._model.removeprefix("models/") == "gemini-3.5-flash"
+                        else None
+                    ),
                     system_instruction=system or None,
                     max_output_tokens=max_tokens,
                     temperature=0.7,
