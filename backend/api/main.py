@@ -36,7 +36,8 @@ from pydantic import BaseModel, Field
 
 from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
-from backend.brain.tools import ToolRegistry
+from backend.brain.tools import ToolRegistry, Tool
+from backend.brain.web import research, search_web, wants_web
 from backend.core.config import BrainConfig, Settings, load_settings
 from backend.memory.conversation import ConversationManager
 from backend.memory.database import Database
@@ -174,6 +175,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         return None
 
+    def _web_private() -> bool:
+        voice = getattr(app.state, "voice", None)
+        return bool(app.state.brain.private_mode or
+                    (voice is not None and voice.config.private_mode))
+
+    async def _research_turn(user_id: str, text: str, thread_id: str | None):
+        app.state.memory.add_message(user_id, "user", text, thread_id=thread_id)
+        spoken, full = await research(text, app.state.brain, private=_web_private())
+        app.state.memory.add_message(user_id, "assistant", full, thread_id=thread_id, provider="web")
+        return spoken, full
+
+    async def _research_stream(user_id: str, text: str, thread_id: str | None):
+        spoken, full = await _research_turn(user_id, text, thread_id)
+        yield {"type": "fragment", "text": spoken}
+        yield {"type": "done", "reply": full, "provider": "web", "stats": {}}
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db = Database(settings.data_dir / "jarvis.db")
@@ -187,6 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Registro de herramientas (Fase: evolución de la inteligencia)
         app.state.tools = ToolRegistry()
+        app.state.tools.register(Tool(name="web_search", description="Busca resultados públicos actualizados. Solo consulta pública explícita, nunca memorias o secretos.", risk="low", parameters={"query": "consulta pública", "news": "bool opcional"}, handler=lambda query, news=False: search_web(query, news=news is True, private=_web_private())))
         def _brain_status() -> dict[str, Any]:
             """Estado del cerebro: proveedor activo, cadena y sondeo de Ollama."""
             brain = app.state.brain
@@ -406,6 +424,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if wants_web(text):
+                        spoken, _ = await _research_turn(user_id, text, thread_id)
+                        return {"reply": spoken, "provider": "web"}
                     return await conv.chat(
                         user_id,
                         text,
@@ -424,6 +445,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if wants_web(text):
+                        return _research_stream(user_id, text, thread_id)
                     return conv.chat_stream(
                         user_id,
                         text,
@@ -643,6 +666,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
         profile = app.state.profiles.ensure(req.user_id)
+
+        if wants_web(req.message) and req.mode in ("auto", "chat"):
+            _, full = await _research_turn(req.user_id, req.message, req.thread_id)
+            return ChatResponse(reply=full, provider="web", user_id=req.user_id)
 
         # Enrutamiento: modo manual o clasificador automático
         use_agent = req.mode == "agent" or (req.mode == "auto" and bool(_TASK_RE.search(req.message)))

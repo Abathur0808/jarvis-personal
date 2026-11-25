@@ -41,6 +41,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+web = ["ddgs>=9,<11"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
