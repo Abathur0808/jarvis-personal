@@ -2670,11 +2670,20 @@ class VoiceManager:
         def _pump() -> None:
             async def _run() -> None:
                 try:
-                    async for ev in stream:
-                        if self._speak_cancel.is_set():
-                            break
-                        frag_q.put(ev)
+                    async with asyncio.timeout(8.0) as first_fragment_deadline:
+                        async for ev in stream:
+                            if self._speak_cancel.is_set():
+                                break
+                            if ev.get("type") == "fragment" and (ev.get("text") or "").strip():
+                                first_fragment_deadline.reschedule(None)
+                            frag_q.put(ev)
                     frag_q.put({"type": "eos"})
+                except TimeoutError:
+                    message = ("El proveedor no entregó un primer fragmento en 8 segundos."
+                               if first_fragment_deadline.expired()
+                               else "El proveedor agotó su tiempo de espera.")
+                    pump_errors.append(message)
+                    frag_q.put({"type": "error", "error": message})
                 except Exception as exc:  # noqa: BLE001
                     pump_errors.append(str(exc))
                     frag_q.put({"type": "error", "error": str(exc)})
@@ -2824,6 +2833,7 @@ class VoiceManager:
             """E2: sesión WebSocket Fish Audio (texto progresivo → audio)."""
             sent_frags: list[str] = []
             first_audio_put = False
+            session_started = False
 
             async def _frag_texts():
                 """frag_q (sync) -> async iterator de textos + eventos."""
@@ -2866,10 +2876,21 @@ class VoiceManager:
                         return
 
             async def _run() -> None:
-                nonlocal first_audio_put
+                nonlocal first_audio_put, session_started
+                texts = _frag_texts()
+                first_text = await anext(texts, None)
+                if first_text is None:
+                    return
+
+                async def ready_texts():
+                    yield first_text
+                    async for text_part in texts:
+                        yield text_part
+
                 try:
+                    session_started = True
                     async for audio in self._fish_ws.synthesize_stream(
-                        _frag_texts(), cancel=self._speak_cancel
+                        ready_texts(), cancel=self._speak_cancel
                     ):
                         if self._speak_cancel.is_set():
                             break
@@ -2948,7 +2969,7 @@ class VoiceManager:
                     return
             finally:
                 sess = getattr(self._fish_ws, "last_session", {}) or {}
-                if sess:
+                if session_started and sess:
                     self.metrics["fish_ws_connect_ms"] = float(
                         sess.get("connect_ms") or 0
                     )
@@ -3256,7 +3277,7 @@ class VoiceManager:
         notice = (
             "La respuesta se interrumpió, señor. No tengo el resto completo."
             if state_box["fragments"]
-            else "Señor, el cerebro no pudo completar la respuesta. Inténtelo de nuevo."
+            else "Disculpe, señor. Hubo un problema."
         )
         self._transcript_log.append(
             {"ts": time.time(), "direction": "assistant", "text": notice,
