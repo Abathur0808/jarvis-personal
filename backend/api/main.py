@@ -1204,7 +1204,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if blob != last:
                     last = blob
                     yield f"data: {blob}\n\n"
-                await asyncio.sleep(0.25)
+                # MARK VIII: nivel PCM al ~10 Hz durante la locución,
+                # suficiente para animación fluida con damping en WebGL.
+                await asyncio.sleep(0.10 if payload.get("state") == "speaking" else 0.25)
 
         return StreamingResponse(
             gen(), media_type="text/event-stream",
