@@ -37,6 +37,8 @@ class VadConfig:
     min_speech_ms: int = 250
     # Ventana de análisis en ms.
     frame_ms: int = 30
+    conversation_pause_ms: int = 1500
+    conversation_max_ms: int = 120000
 
 
 class VoiceActivityDetector:
@@ -79,7 +81,11 @@ class VoiceActivityDetector:
         self._buffered_samples = 0
         self._buffer = []
 
-    def process(self, block: np.ndarray) -> tuple[str | None, np.ndarray | None]:
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    def process(self, block: np.ndarray, *, conversational: bool = False) -> tuple[str | None, np.ndarray | None]:
         """Procesa un bloque de audio.
 
         Devuelve (evento, segmento):
@@ -119,7 +125,13 @@ class VoiceActivityDetector:
             if self._speech_samples > self._long_speech
             else self._min_silence
         )
-        force_end = self._buffered_samples >= self._max_segment
+        max_samples = self._max_segment
+        if conversational:
+            max_samples = max(max_samples, self.config.sample_rate * self.config.conversation_max_ms // 1000)
+            if self._speech_samples > self._long_speech:
+                pause = self.config.sample_rate * self.config.conversation_pause_ms // 1000
+                min_silence = max(self._min_silence, pause)
+        force_end = self._buffered_samples >= max_samples
         if self._silence_samples >= min_silence or force_end:
             segment = np.concatenate(self._buffer)
             self._in_speech = False

@@ -1655,7 +1655,10 @@ class VoiceManager:
         if self._vad_ack_boundary != ack_boundary:
             self._vad.reset()
             self._vad_ack_boundary = ack_boundary
-        event, segment = self._vad.process(block)
+        if self.state.state == VoiceState.LISTENING:
+            event, segment = self._vad.process(block, conversational=True)
+        else:
+            event, segment = self._vad.process(block)
         if self.state.state == VoiceState.SPEAKING and self._speaking_since is None:
             self._speaking_since = now
             # Salud AEC por turno: el cancelador se re-converge en cada
@@ -1877,7 +1880,9 @@ class VoiceManager:
             now = time.monotonic()
             cur = self.state.state
             if cur == VoiceState.LISTENING:
-                if self._listening_since is None:
+                if self._vad.in_speech or not self._segment_queue.empty():
+                    self._listening_since = now
+                elif self._listening_since is None:
                     self._listening_since = now
                 elif (
                     now - self._listening_since > self.config.listen_timeout_s
