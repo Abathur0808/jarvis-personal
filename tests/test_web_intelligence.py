@@ -99,3 +99,38 @@ def test_false_refusal_uses_evidence_fallback():
     with patch("backend.brain.web.search_web", return_value=result):
         spoken, full = asyncio.run(research("Noticias hoy", Brain()))
     assert "Evidence" in spoken and "No puedo" not in spoken
+
+
+def test_chilean_voice_variants_route_public_research():
+    assert wants_web("Que sabrís del club Cobre Loa.")
+    assert wants_web("Que sabes del equipo de fútbol")
+    assert not wants_web("Qué sabes de mí")
+    assert not wants_web("Abre Opera y busca noticias")
+
+
+def test_news_retry_keeps_strict_date_filter():
+    from backend.brain.web import _news_queries
+    q = "cuáles son las noticias más importantes de Chile hoy?"
+    assert _news_queries(q, q) == [("noticias Chile hoy", "d"), ("noticias Chile hoy", "w")]
+
+
+def test_news_second_attempt_uses_real_today_only():
+    import os
+    import sys
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    today = datetime.now().astimezone().date()
+    old = {"title": "Chile ayer", "url": "https://example.cl/old",
+           "body": "old evidence", "date": (today - timedelta(days=1)).isoformat()}
+    new = {"title": "Chile hoy", "url": "https://example.cl/new",
+           "body": "new evidence", "date": today.isoformat()}
+    engine = Mock()
+    engine.news.side_effect = [[old], [old, new]]
+    with patch.dict(os.environ, {"JARVIS_SEARXNG_URL": ""}), patch.dict(sys.modules, {"ddgs": SimpleNamespace(DDGS=lambda **kw: engine)}):
+        result = search_web("cuáles son las noticias más importantes de Chile hoy?", news=True)
+    assert result["ok"]
+    assert [r["title"] for r in result["sources"]] == ["Chile hoy"]
+    assert engine.news.call_count == 2
+    assert engine.news.call_args_list[0].kwargs["timelimit"] == "d"
+    assert engine.news.call_args_list[1].kwargs["timelimit"] == "w"

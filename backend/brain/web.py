@@ -13,7 +13,7 @@ import httpx
 _EXPLICIT = re.compile(r"\b(?:busca|buscar|investiga|investigar|consulta|consultar|averigua|averiguar)\b.{0,100}\b(?:internet|web|en línea|online|noticias|fuentes|precios|actualidad)\b|\b(?:internet|web)\b.{0,50}\b(?:busca|investiga|consulta)\b", re.I)
 _FRESH = re.compile(r"\b(?:noticias|clima|tiempo meteorológico|pronóstico|precio|precios|cotización|resultados deportivos|marcador|tipo de cambio|dólar|presidente|últimas novedades)\b", re.I)
 _NOW = re.compile(r"\b(?:hoy|actual(?:mente|es)?|ahora|últim[oa]s?|recientes?|esta semana|en este momento|en tiempo real)\b", re.I)
-_PUBLIC_ENTITY = re.compile(r"\b(?:qué sabes (?:de|del|sobre)|qué es|quién es|háblame (?:de|del|sobre))\s+(?:el |la |los |las )?(?:club\b|equipo\b|empresa\b|organización\b|universidad\b)", re.I)
+_PUBLIC_ENTITY = re.compile(r"\b(?:qu[eé]\s+(?:sabes|sab[eé]s|sabr[ií]s|sabr[aá]s|conoces)\s+(?:de|del|sobre)|qu[eé] es|qui[eé]n es|h[aá]blame (?:de|del|sobre)|cu[eé]ntame (?:de|del|sobre))\s+(?:el |la |los |las )?(?:club\b|equipo\b|empresa\b|organización\b|universidad\b)", re.I)
 _FX = re.compile(r"\b(?:dólar|dolar|usd|tipo de cambio)\b", re.I)
 _OTHER_COUNTRY = re.compile(r"\b(?:méxico|mexico|argentina|perú|peru|colombia|brasil|uruguay|bolivia|ecuador|venezuela|españa|estados unidos|canadá|canada|paraguay|mxn|ars|pen|cop|brl|eur)\b", re.I)
 _CHILE = re.compile(r"\b(?:chile|chilen[oa]s?|clp)\b", re.I)
@@ -93,6 +93,17 @@ def _relevant_sources(rows: list[dict], query: str, *, news: bool, local_fx: boo
     return rows[:limit]
 
 
+def _news_queries(query: str, search_query: str) -> list[tuple[str, str]]:
+    """One bounded retry; widen retrieval only, never the requested date."""
+    if re.search(r"\bhoy\b", query, re.I):
+        clean = re.sub(r"^[¿¡\s]*cu[aá]les\s+son\s+(?:las\s+)?", "", search_query, flags=re.I)
+        clean = re.sub(r"\bm[aá]s\s+importantes\s+(?:de\s+)?", "", clean, flags=re.I)
+        clean = clean.strip(" ¿?!.")
+        clean = re.sub(r"\bnoticias\s+de\s+", "noticias ", clean, flags=re.I)
+        return [(clean or search_query, "d"), (clean or search_query, "w")]
+    return [(search_query, "w")]
+
+
 def search_web(query: str, *, limit: int = 6, news: bool = False, private: bool = False) -> dict:
     """Search only the current user query, not memory, profiles or secrets."""
     if private:
@@ -106,25 +117,31 @@ def search_web(query: str, *, limit: int = 6, news: bool = False, private: bool 
     limit = max(1, min(int(limit), 8))
     provider = "searxng" if os.getenv("JARVIS_SEARXNG_URL", "").strip() else "ddgs"
     try:
-        if provider == "searxng":
-            endpoint = os.environ["JARVIS_SEARXNG_URL"].rstrip("/") + "/search"
-            params = {"q": search_query, "format": "json", "language": "es",
-                      "categories": "news" if news else "general", "safesearch": 1}
-            if news:
-                params["time_range"] = "day" if re.search(r"\bhoy\b", query, re.I) else "week"
-            with httpx.Client(timeout=8, follow_redirects=False, trust_env=False) as client:
-                response = client.get(endpoint, params=params)
-                response.raise_for_status()
-                rows = response.json().get("results", [])
-        else:
-            from ddgs import DDGS
-            engine = DDGS(timeout=6)
-            method = engine.news if news else engine.text
-            params = {"region": "cl-es", "safesearch": "moderate", "max_results": max(18, limit * 3)}
-            if news:
-                params["timelimit"] = "d" if re.search(r"\bhoy\b", query, re.I) else "w"
-            rows = method(search_query, **params)
-        sources = _relevant_sources(_sources(rows, 30), query, news=news, local_fx=local_fx, limit=limit)
+        sources = []
+        attempts = _news_queries(query, search_query) if news else [(search_query, "")]
+        for candidate, window in attempts:
+            if provider == "searxng":
+                endpoint = os.environ["JARVIS_SEARXNG_URL"].rstrip("/") + "/search"
+                params = {"q": candidate, "format": "json", "language": "es",
+                          "categories": "news" if news else "general", "safesearch": 1}
+                if news:
+                    params["time_range"] = "day" if window == "d" else "week"
+                with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+                    response = client.get(endpoint, params=params)
+                    response.raise_for_status()
+                    rows = response.json().get("results", [])
+            else:
+                from ddgs import DDGS
+                engine = DDGS(timeout=4)
+                method = engine.news if news else engine.text
+                params = {"region": "cl-es", "safesearch": "moderate", "max_results": max(18, limit * 3)}
+                if news:
+                    params["timelimit"] = window
+                rows = method(candidate, **params)
+            sources = _relevant_sources(_sources(rows, 30), query, news=news, local_fx=local_fx, limit=limit)
+            search_query = candidate
+            if sources:
+                break
     except ImportError:
         return {"ok": False, "error": "Falta DDGS. Instale la dependencia opcional web o configure SearXNG."}
     except Exception:
@@ -161,6 +178,7 @@ async def research(text: str, brain, *, private: bool = False) -> tuple[str, str
         reply = "Señor, no pude verificar la información en internet. " + result["error"]
         return reply, reply
     spoken = excerpt_summary(result)
+    synthesis = "fragmentos de búsqueda"
     try:
         if not private and not getattr(brain, "private_mode", False):
             evidence = [{"id": i, **{k: s[k] for k in ("title", "excerpt", "published")}}
@@ -180,7 +198,8 @@ async def research(text: str, brain, *, private: bool = False) -> tuple[str, str
                 max_tokens=450), timeout=12)
             if provider != "echo" and answer.strip() and not _BAD_SYNTHESIS.search(answer):
                 spoken = answer.strip()
+                synthesis = provider
     except Exception:
         pass  # Real excerpts are a truthful fallback, never invented data.
-    full = spoken + "\n\nResultados consultados: " + result["retrieved_at"] + "\n" + source_links(result)
+    full = spoken + "\n\nResultados consultados: " + result["retrieved_at"] + "\n" + source_links(result) + "\nSíntesis: " + synthesis
     return spoken, full

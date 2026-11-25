@@ -109,3 +109,9 @@ def test_other_user_cannot_see_diego_memories(tmp_path):
     svc.store_manual("default", "name", "Diego")
     items = svc.retrieve_for_context("otro", "nombre Diego", limit=5)
     assert not any("Diego" in i for i in items)
+
+
+def test_formal_register_and_creator_identity():
+    from backend.brain.context import identity_block
+    assert "exclusivamente de usted o señor" in DEFAULT_SYSTEM_PROMPT
+    assert "no digas que te creaste a ti mismo" in identity_block("test")
