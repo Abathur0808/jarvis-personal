@@ -7,6 +7,7 @@ Usa `sounddevice` (PortAudio) — sin dependencias de hardware extra.
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from dataclasses import dataclass
@@ -88,6 +89,10 @@ class AudioManager:
         # _device_lock (nunca al revés) para evitar deadlocks.
         self._device_lock = threading.Lock()
         self._callback: Callable[[np.ndarray, float, Any], None] | None = None
+        # Read-only tap: onboarding listens to existing mic capture without
+        # opening a conflicting PortAudio/WASAPI stream or changing devices.
+        self._sample_tap: queue.Queue[np.ndarray] | None = None
+        self._sample_tap_lock = threading.Lock()
         # E6-M1 barge-in: referencia de reproducción para AEC.
         # Búfer circular con el audio EXACTO que sale por el altavoz,
         # escrito desde el callback de salida (alineación real, no
@@ -348,12 +353,57 @@ class AudioManager:
                     blocks = self._capture_resampler.process(block_native)
                     # Entregar cada bloque al consumidor.
                     for block in blocks:
+                        self._send_capture_tap(block)
                         cb(block, time.monotonic(), status)
                 else:
                     # Sin remuestreo: entregar bloque directo.
+                    self._send_capture_tap(block_native)
                     cb(block_native, time.monotonic(), status)
             except Exception:  # noqa: BLE001 - un callback no mata el stream
                 pass
+
+    def _send_capture_tap(self, block: np.ndarray) -> None:
+        """Entrega bloques a una prueba explícita sin bloquear PortAudio."""
+        tap = self._sample_tap
+        if tap is not None:
+            try:
+                tap.put_nowait(block.copy())
+            except queue.Full:
+                pass
+
+    def record_from_active_capture(self, duration: float) -> np.ndarray:
+        """Recoge audio NUEVO del micrófono que JARVIS ya está usando.
+
+        Solo lectura: no cambia el callback habitual, dispositivos, AEC,
+        remuestreo ni el estado de la conversación. Se llama fuera del
+        hilo de PortAudio (por ejemplo con asyncio.to_thread).
+        """
+        stream = self._stream
+        if stream is None or not bool(getattr(stream, "active", False)):
+            raise AudioError("la captura continua no está activa")
+        if not self._sample_tap_lock.acquire(blocking=False):
+            raise AudioError("otra prueba de micrófono está en curso")
+        tap: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
+        try:
+            self._sample_tap = tap
+            required = max(1, int(duration * self.sample_rate))
+            chunks: list[np.ndarray] = []
+            total = 0
+            deadline = time.monotonic() + duration + 3.0
+            while total < required:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AudioError("no se recibieron suficientes muestras del micrófono")
+                try:
+                    chunk = tap.get(timeout=min(remaining, 0.5))
+                except queue.Empty:
+                    continue
+                chunks.append(chunk)
+                total += int(chunk.size)
+            return np.concatenate(chunks)[:required].astype(np.float32)
+        finally:
+            self._sample_tap = None
+            self._sample_tap_lock.release()
 
     # ------------------------------------------------------------------
     # Reproducción

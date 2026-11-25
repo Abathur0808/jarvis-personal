@@ -194,3 +194,35 @@
 .onboard-omit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:11px 15px;border:1px dashed #46659494;border-radius:4px;background:#08152a90;color:#8faad0;font-size:10px;letter-spacing:.2px}
 .onboard-omit:hover:not(:disabled){color:#d5e9ff;border-color:#5a98ec;background:#0b2548aa}
 .onboard-omit:disabled{opacity:.4;cursor:not-allowed}
+
+/* Device preflight uses the existing blue holographic React onboarding. */
+.onboard-device-panel{
+  margin:13px auto 0;max-width:620px;padding:14px;
+  background:linear-gradient(118deg,#081d3bab,#081328e0);
+  border:1px solid #2679d972;border-left:2px solid #35bcff;
+  border-radius:4px;text-align:left;
+  box-shadow:inset 0 0 24px #1364ae19,0 0 18px #0255c71d;
+}
+.onboard-device-heading{display:flex;align-items:center;gap:9px;color:#73bfff;font:9px 'DM Mono',monospace;letter-spacing:1.2px}
+.onboard-device-heading strong{font-weight:600}
+.onboard-device-heading span{margin-left:auto;color:#4e89c1;white-space:nowrap;font-size:8px}
+.onboard-device-panel p{font-size:11px;line-height:1.55;color:#a5bddb;margin:10px 0}
+.onboard-device-panel small{display:block;margin-top:9px;color:#688bab;font-size:9px;line-height:1.4}
+.onboard-device-controls{display:flex;align-items:stretch;gap:7px;width:100%}
+.onboard-device-controls select,.onboard-device-controls input{
+  flex:1;min-width:0;max-width:100%;padding:10px;border:1px solid #2769aa;
+  background:#030e21;color:#cce7ff;border-radius:3px;font-size:10px;outline:none;
+}
+.onboard-device-controls select:focus,.onboard-device-controls input:focus{border-color:#39c6ff}
+.onboard-device-controls button{
+  flex-shrink:0;padding:8px 11px;border:1px solid #2b8cff;
+  background:#113c76;color:#d6eeff;border-radius:3px;font:9px 'DM Mono',monospace;
+}
+.onboard-device-controls button:disabled{opacity:.38;cursor:not-allowed}
+@media(max-width:540px){.onboard-device-controls{flex-direction:column}.onboard-device-heading{letter-spacing:.4px;flex-wrap:wrap}}
+
+.onboard-device-test{display:flex;align-items:center;gap:12px;margin-top:11px;flex-wrap:wrap}
+.onboard-device-test button{padding:9px 12px;color:#d5f2ff;border:1px solid #2aa8e8;background:linear-gradient(90deg,#093e74,#0b234e);border-radius:3px;font:10px 'DM Mono',monospace}
+.onboard-device-test button:hover:not(:disabled){border-color:#4fdbff;box-shadow:0 0 12px #0b83d555}
+.onboard-device-test button:disabled{opacity:.45}
+.onboard-device-test small{flex:1;min-width:150px;margin-top:0}

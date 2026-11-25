@@ -161,91 +161,94 @@ class OnboardingManager:
         self,
         duration: float = 3.0,
         sample_rate: int = 16000,
+        *,
+        require_voice: bool = True,
     ) -> np.ndarray | None:
-        """Captura una muestra de audio real usando el AudioManager.
-        
-        Args:
-            duration: Duración de la captura en segundos
-            sample_rate: Tasa de muestreo
-            
-        Returns:
-            Array numpy con el audio capturado o None si falla
+        """Captura desde el dispositivo YA seleccionado, a frecuencia válida.
+
+        Cuando JARVIS ya escucha, toma el PCM de su mismo stream (16k);
+        no abre un segundo micrófono concurrente. Cuando no hay captura
+        continua, graba explícitamente a la frecuencia NATIVA del equipo,
+        remuestreando después. Nunca cambia dispositivos ni AEC.
         """
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available")
+        manager = self._audio_manager
+        if manager is None:
+            self._show_error("El motor de audio no está disponible.")
             return None
-        
         try:
-            # Usar sounddevice directamente para captura simple
-            import sounddevice as sd
-            
-            # Obtener dispositivo de entrada configurado
-            device = self._audio_manager.input_device
-            if device is None:
-                device = sd.default.device[0]
-            
-            # Capturar audio
-            num_samples = int(sample_rate * duration)
-            audio_data = sd.rec(
-                num_samples,
-                samplerate=sample_rate,
-                channels=1,
-                dtype='float32',
-                device=device
-            )
-            sd.wait()  # Esperar a que termine la grabación
-            
-            audio_array = audio_data.flatten()
-            
-            # Validar calidad del audio
-            if not self._validate_audio_quality(audio_array, sample_rate):
-                self._show_error("Audio quality too low. Please speak louder and clearer.")
+            stream = getattr(manager, "_stream", None)
+            if stream is not None and bool(getattr(stream, "active", False)):
+                audio = await asyncio.to_thread(
+                    manager.record_from_active_capture, duration
+                )
+                input_rate = int(getattr(manager, "sample_rate", sample_rate))
+            else:
+                import sounddevice as sd
+
+                device = manager.input_device
+                native = manager._input_device_samplerate(device)
+                native_sr = int(round(native or sample_rate))
+                if native_sr < 8000:
+                    raise RuntimeError("Frecuencia nativa de micrófono inválida")
+
+                def capture() -> np.ndarray:
+                    recording = sd.rec(
+                        max(1, int(native_sr * duration)),
+                        samplerate=native_sr,
+                        channels=1,
+                        dtype="float32",
+                        device=device,
+                    )
+                    sd.wait()
+                    return np.asarray(recording, dtype=np.float32).reshape(-1)
+
+                audio = await asyncio.to_thread(capture)
+                input_rate = native_sr
+
+            if input_rate != sample_rate:
+                audio = manager._resample(audio, input_rate, sample_rate)
+            audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if not self._validate_audio_quality(
+                audio, sample_rate, require_voice=require_voice
+            ):
+                rms = float(np.sqrt(np.mean(audio.astype(np.float64)**2))) if audio.size else 0.0
+                self._show_error(
+                    f"Captura recibida, pero sin voz suficiente (RMS {rms:.4f}). "
+                    "Compruebe el micrófono activo y hable durante la grabación."
+                    if require_voice else "No se recibieron muestras de micrófono válidas."
+                )
                 return None
-            
-            return audio_array
-        
+            return audio
         except Exception as exc:
-            self._show_error(f"Audio capture failed: {exc}")
+            self._show_error(
+                f"Fallo al capturar audio del micrófono seleccionado: {exc}"
+            )
             return None
-    
+
     def _validate_audio_quality(
         self,
         audio: np.ndarray,
         sample_rate: int,
+        *,
+        require_voice: bool = True,
     ) -> bool:
-        """Valida la calidad del audio capturado.
-        
-        Args:
-            audio: Array numpy con el audio
-            sample_rate: Tasa de muestreo
-            
-        Returns:
-            True si el audio es de calidad suficiente
+        """Distingue silencio ambiental válido de muestra hablada.
+
+        El micrófono del usuario puede generar voz ~0.003 RMS; el límite
+        anterior 0.01 descartaba voz audible real.
         """
-        if audio is None or len(audio) == 0:
+        if audio is None or audio.size < sample_rate // 2:
             return False
-        
-        # Verificar duración mínima (0.5 segundos)
-        duration = len(audio) / sample_rate
-        if duration < 0.5:
+        if not np.all(np.isfinite(audio)):
             return False
-        
-        # Verificar nivel de señal (RMS)
-        rms = np.sqrt(np.mean(audio ** 2))
-        if rms < 0.01:  # Muy bajo
+        peak = float(np.max(np.abs(audio)))
+        if peak > 1.05:
             return False
-        
-        # Verificar clipping (valores fuera de [-1, 1])
-        peak = np.max(np.abs(audio))
-        if peak > 1.0:
-            return False
-        
-        # Verificar que no sea silencio puro
-        if np.all(audio == 0):
-            return False
-        
-        return True
-    
+        if not require_voice:
+            return True  # Silencio real es el resultado esperado en entorno.
+        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+        return rms >= 0.0007 and peak >= 0.003
+
     async def start_onboarding(self) -> OnboardingResult:
         """Inicia el proceso de onboarding completo."""
         if self._is_running:
@@ -261,9 +264,9 @@ class OnboardingManager:
         try:
             # Ejecutar pasos del onboarding
             await self._run_welcome_step()
+            await self._run_microphone_setup_step()
             await self._run_identity_step()
             await self._run_biometric_training_step()
-            await self._run_microphone_setup_step()
             await self._run_environmental_calibration_step()
             await self._run_wake_word_setup_step()
             await self._run_resistance_tests_step()
@@ -308,7 +311,6 @@ class OnboardingManager:
         await self._speak(welcome_message)
         
         # Dar tiempo al usuario para leer y escuchar
-        await asyncio.sleep(4)
         self._state_manager.mark_step_completed(OnboardingStep.WELCOME)
     
     async def _run_identity_step(self) -> None:
@@ -368,14 +370,19 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        user_id = f"user_{int(time.time())}"
-        
+        # La identidad de onboarding NO debe crear otro user_id y perder
+        # contexto/permisos: conservar el perfil local usado por VoiceManager.
+        voice_config = getattr(self._voice_manager, "config", None)
+        user_id = (
+            getattr(voice_config, "user_id", None)
+            or self._state_manager.state.user_id
+            or "default"
+        )
         self._state_manager.set_user_info(user_name, user_id)
         
         greeting_message = (
-            f"Mucho gusto, {user_name}. Es un placer trabajar contigo. "
-            "Ahora vamos a registrar tu voz para que pueda reconocerte "
-            "y responder solo a ti."
+            f"Es un placer, señor {user_name}. Su identidad ha quedado registrada. "
+            "El reconocimiento biométrico es opcional y puede realizarlo cuando prefiera."
         )
         self._show_instruction(greeting_message)
         await self._speak(greeting_message)
@@ -525,121 +532,77 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
     
     async def _run_microphone_setup_step(self) -> None:
-        """Paso 4: Configuración de micrófono con detección real y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.MICROPHONE_SETUP)
-        mic_message = (
-            "Perfecto. Ahora voy a configurar tu micrófono. "
-            "Detectaré los dispositivos disponibles y seleccionaré el mejor para ti.\n\n"
-            "Esto es importante porque un buen micrófono significa que podré escucharte "
-            "con claridad y responderte de manera más precisa."
+        """Primero verificar entrada actual, sin escoger el primer micrófono.
+
+        El dispositivo solo se cambia por acción explícita en la UI usando
+        /voice/config; esta etapa únicamente inspecciona y comprueba.
+        """
+        step = OnboardingStep.MICROPHONE_SETUP
+        self._state_manager.update_step(step)
+        self._show_instruction(
+            "Señor, primero comprobaré su micrófono seleccionado. "
+            "No cambiaré dispositivos ni recalibraré nada sin autorización. "
+            "Cuando JARVIS termine de hablar, diga 'Prueba de micrófono' "
+            "durante los siguientes tres segundos."
         )
-        self._show_instruction(mic_message)
-        self._update_progress(50, "Configuración de micrófono")
-        
-        # Hacer que JARVIS hable
-        await self._speak(mic_message)
-        
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
+        self._update_progress(15, "Comprobación de micrófono")
+        manager = self._audio_manager
+        if manager is None:
+            self._show_error("No está disponible el motor de audio.")
+            self._state_manager.mark_step_failed(step)
             return
-        
-        # Listar dispositivos disponibles
         try:
-            devices = self._audio_manager.list_devices()
-            input_devices = [d for d in devices if d.max_input_channels > 0]
-        
+            inputs = [d for d in manager.list_devices() if d.max_input_channels > 0]
+            current = manager.input_device
+            # None equivale al predeterminado del sistema, no al índice 0.
+            if current is None:
+                from backend.voice.audio import AudioManager
+                current = AudioManager.default_input_device()
+            selected = next((d for d in inputs if d.index == current), None)
+            if selected is None:
+                raise RuntimeError(
+                    "El micrófono activo no aparece entre los dispositivos. "
+                    "Seleccione uno desde el panel de audio y vuelva a probar."
+                )
+            self._show_instruction(
+                f"Micrófono actual: {selected.name} ({selected.default_samplerate:.0f} Hz). "
+                "Hable al terminar esta indicación. No se cambiará el dispositivo."
+            )
+            await self._speak(
+                "Señor, voy a comprobar su micrófono actual. "
+                "Hable normalmente cuando termine de escucharme."
+            )
+            audio = await self._capture_audio_sample(
+                duration=3.0, sample_rate=16000
+            )
+            if audio is None:
+                self._state_manager.mark_step_failed(step)
+                return
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+            peak = float(np.max(np.abs(audio)))
+            self._state_manager.set_devices(
+                input_device=selected.stable_id,
+                output_device=str(manager.output_device)
+                if manager.output_device is not None else "system",
+            )
+            self._state_manager.set_test_result("microphone_test", {
+                "rms": rms,
+                "peak": peak,
+                "duration": len(audio) / 16000,
+                "device_name": selected.name,
+                "device_id": selected.stable_id,
+                "device_index": selected.index,
+                "verified": True,
+            })
+            self._show_instruction(
+                f"Micrófono comprobado: {selected.name}. "
+                f"Señal recibida: {rms:.4f} RMS. Puede continuar con su identidad."
+            )
+            self._state_manager.mark_step_completed(step)
         except Exception as exc:
-            self._show_error(f"Failed to list audio devices: {exc}")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        if not input_devices:
-            self._show_error("No input devices found")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        # Mostrar dispositivos disponibles
-        device_list = "\n".join([
-            f"{i+1}. {d.name} ({d.max_input_channels} channels, {d.default_samplerate:.0f} Hz)"
-            for i, d in enumerate(input_devices[:5])  # Mostrar primeros 5
-        ])
-        
-        device_message = (
-            f"He detectado estos micrófonos disponibles:\n{device_list}\n\n"
-            "Voy a usar el primero que encontré, que suele ser el de mejor calidad. "
-            "Si prefieres otro, puedes cambiarlo después en los ajustes."
-        )
-        self._show_instruction(device_message)
-        await self._speak("He detectado varios micrófonos. Usaré el primero disponible.")
-        
-        # Seleccionar primer dispositivo disponible
-        selected_device = input_devices[0]
-        device_index = selected_device.index
-        
-        # Configurar el dispositivo en el AudioManager
-        self._audio_manager.set_devices(input_device=device_index)
-        
-        self._state_manager.set_devices(
-            input_device=str(device_index),
-            output_device=str(self._audio_manager.output_device or 0),
-        )
-        
-        selection_message = (
-            f"He seleccionado el micrófono: {selected_device.name}. "
-            "Ahora vamos a probarlo para asegurar que funciona correctamente."
-        )
-        self._show_instruction(selection_message)
-        await self._speak(selection_message)
-        self._update_progress(60, "Prueba de micrófono")
-        
-        # Probar captura real
-        test_message = (
-            "Por favor, habla durante 3 segundos para probar el micrófono. "
-            "Puedes decir cualquier cosa, por ejemplo: 'Hola JARVIS, esto es una prueba'."
-        )
-        self._show_instruction(test_message)
-        await self._speak(test_message)
-        
-        test_audio = await self._capture_audio_sample(duration=3.0, sample_rate=16000)
-        
-        if test_audio is None:
-            self._show_error("No pude probar el micrófono. Por favor, verifica que esté conectado.")
-            self._state_manager.mark_step_failed(OnboardingStep.MICROPHONE_SETUP)
-            return
-        
-        # Analizar calidad del audio de prueba
-        rms = np.sqrt(np.mean(test_audio ** 2))
-        peak = np.max(np.abs(test_audio))
-        
-        quality_assessment = {
-            "rms": float(rms),
-            "peak": float(peak),
-            "duration": len(test_audio) / 16000,
-            "device_name": selected_device.name,
-            "device_index": device_index,
-        }
-        
-        self._state_manager.set_test_result("microphone_test", quality_assessment)
-        
-        if rms < 0.005:
-            result_message = (
-                "El micrófono está funcionando pero el volumen es muy bajo. "
-                "Te recomiendo aumentar el volumen del micrófono en la configuración del sistema "
-                "o acercarte más al micrófono."
-            )
-        else:
-            result_message = (
-                f"¡Perfecto! El micrófono está funcionando correctamente. "
-                f"Nivel de señal: {rms:.3f} RMS. "
-                "Puedo escucharte con claridad."
-            )
-        
-        self._show_instruction(result_message)
-        await self._speak(result_message)
-        
-        self._state_manager.mark_step_completed(OnboardingStep.MICROPHONE_SETUP)
-    
+            self._show_error(f"Prueba de micrófono fallida: {exc}")
+            self._state_manager.mark_step_failed(step)
+
     async def _run_environmental_calibration_step(self) -> None:
         """Paso 5: Calibración ambiental con análisis real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
@@ -663,7 +626,9 @@ class OnboardingManager:
             return
         
         # Capturar audio ambiental (silencio)
-        ambient_audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
+        ambient_audio = await self._capture_audio_sample(
+            duration=5.0, sample_rate=16000, require_voice=False
+        )
         
         if ambient_audio is None:
             self._show_error("No pude capturar el audio ambiental")
@@ -739,7 +704,7 @@ class OnboardingManager:
             },
             "signal_to_noise_ratio": float(snr),
             "recommended_vad_threshold": 0.5 if snr > 5 else 0.7,
-            "aec_enabled": True,
+            "aec_enabled": getattr(self._voice_manager, "_fd_engine", None) is not None,
             "recommendations": recommendations,
         }
         
@@ -759,251 +724,138 @@ class OnboardingManager:
         self._state_manager.mark_step_completed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
     
     async def _run_wake_word_setup_step(self) -> None:
-        """Paso 6: Configuración de wake word con pruebas reales y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.WAKE_WORD_SETUP)
-        wake_message = (
-            "Excelente. Ahora voy a configurar la palabra de activación 'JARVIS'. "
-            "Esta es la palabra que usarás para activarme en el futuro.\n\n"
-            "Te pediré que la pronuncies varias veces para que pueda reconocerla "
-            "con precisión. No te preocupes, te guiaré en cada intento."
-        )
-        self._show_instruction(wake_message)
-        self._update_progress(80, "Configuración de wake word")
-        
-        # Hacer que JARVIS hable
-        await self._speak(wake_message)
-        
-        if self._audio_manager is None:
-            self._show_error("Audio manager not available for wake word testing")
-            self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
-            return
-        
-        # Pruebas de wake word
-        wake_word_phrases = [
-            "JARVIS",
-            "Hola JARVIS",
-            "JARVIS, necesito ayuda",
-            "Oye JARVIS",
-        ]
-        
-        successful_detections = 0
-        total_attempts = len(wake_word_phrases)
-        
-        for i, phrase in enumerate(wake_word_phrases):
-            instruction = (
-                f"Prueba {i+1} de {total_attempts}: Por favor, di claramente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+        """Comprueba pronunciación transcrita; no finge wake engine probado."""
+        import re
+        import unicodedata
+
+        step = OnboardingStep.WAKE_WORD_SETUP
+        self._state_manager.update_step(step)
+        voice_config = getattr(self._voice_manager, "config", None)
+        if getattr(voice_config, "wake_mode", None) == "manual":
+            self._show_instruction(
+                "La activación por palabra no está habilitada en el modo manual. "
+                "Esta comprobación se registra como omitida, sin cambiar su configuración."
             )
-            self._show_instruction(instruction)
-            self._update_progress(80 + (i / total_attempts) * 10, f"Prueba {i+1}/{total_attempts}")
-            
-            # Hacer que JARVIS diga la frase
-            await self._speak(f"Di: {phrase}")
-            
-            # Capturar audio
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-            
+            self._state_manager.skip_step(step)
+            return
+        if self._audio_manager is None or self._stt_engine is None:
+            self._show_error(
+                "Falta micrófono o motor de transcripción para comprobar la palabra JARVIS."
+            )
+            self._state_manager.mark_step_failed(step)
+            return
+
+        successful = 0
+        attempts = 2
+        transcriptions: list[str] = []
+        for i in range(attempts):
+            self._show_instruction(
+                f"Prueba {i+1}/{attempts}: cuando termine la indicación de voz, "
+                "diga claramente 'JARVIS'. Se transcribirá el audio realmente capturado."
+            )
+            await self._speak(
+                "Señor, diga JARVIS cuando termine de escuchar esta indicación."
+            )
+            audio = await self._capture_audio_sample(duration=4.0)
             if audio is None:
-                self._show_error(f"No pude capturar la prueba {i+1}")
+                transcriptions.append("")
                 continue
-            
-            # TODO: Implementar detección real de wake word
-            # Por ahora, simulamos detección exitosa si el audio tiene suficiente energía
-            rms = np.sqrt(np.mean(audio ** 2))
-            if rms > 0.01:  # Si hay suficiente señal, consideramos que se detectó
-                successful_detections += 1
-                self._show_instruction(f"✓ Detección exitosa ({successful_detections}/{total_attempts})")
-            else:
-                self._show_instruction(f"✗ No se detectó la palabra de activación")
-        
-        # Calcular métricas
-        detection_rate = successful_detections / total_attempts if total_attempts > 0 else 0
-        
-        wake_word_results = {
+            recognized = await self._transcribe_audio(audio, sample_rate=16000)
+            transcriptions.append(recognized)
+            simplified = "".join(
+                c for c in unicodedata.normalize("NFKD", recognized.lower())
+                if not unicodedata.combining(c)
+            )
+            if re.search(r"\b(?:jarvis|yarvis)\b", simplified):
+                successful += 1
+
+        detection_rate = successful / attempts
+        self._state_manager.set_test_result("wake_word_setup", {
+            "check_type": "stt_transcription",
+            "wake_engine_verified": False,
             "detection_rate": detection_rate,
-            "successful_detections": successful_detections,
-            "total_attempts": total_attempts,
-            "recommended_threshold": 0.7 if detection_rate > 0.8 else 0.8,
-            "tests_passed": detection_rate >= 0.75,  # Al menos 75% de detección
-        }
-        
-        self._state_manager.set_test_result("wake_word_setup", wake_word_results)
-        
-        if detection_rate >= 0.75:
-            success_message = (
-                f"¡Excelente! La detección de 'JARVIS' funciona correctamente. "
-                f"Tasa de detección: {detection_rate:.1%} ({successful_detections}/{total_attempts}).\n\n"
-                "Ahora puedes activarme diciendo 'JARVIS' en cualquier momento."
+            "successful_detections": successful,
+            "total_attempts": attempts,
+            "transcriptions": transcriptions,
+            "tests_passed": successful >= 1,
+        })
+        if successful:
+            self._show_instruction(
+                "El micrófono y STT transcribieron 'JARVIS'. "
+                "Esto NO certifica el detector de activación; ese componente "
+                "debe validarse aparte durante el uso normal."
             )
-            self._show_instruction(success_message)
-            await self._speak("La detección de JARVIS funciona correctamente. Ya puedes activarme diciendo JARVIS.")
-            self._state_manager.mark_step_completed(OnboardingStep.WAKE_WORD_SETUP)
+            self._state_manager.mark_step_completed(step)
         else:
-            fail_message = (
-                f"La detección de 'JARVIS' es baja ({detection_rate:.1%}). "
-                "Considera ajustar el micrófono o hablar más claramente. "
-                "Puedes intentarlo de nuevo más tarde."
+            self._show_error(
+                "Whisper no transcribió la palabra 'JARVIS'. "
+                f"Resultado: {transcriptions!r}. Compruebe entrada y STT."
             )
-            self._show_instruction(fail_message)
-            await self._speak("La detección de JARVIS necesita mejora. Puedes intentarlo de nuevo más tarde.")
-            self._state_manager.mark_step_failed(OnboardingStep.WAKE_WORD_SETUP)
-    
+            self._state_manager.mark_step_failed(step)
+
     async def _run_resistance_tests_step(self) -> None:
-        """Paso 7: Pruebas de resistencia con verificación real y personalidad de JARVIS."""
-        self._state_manager.update_step(OnboardingStep.RESISTANCE_TESTS)
-        resistance_message = (
-            "Excelente. Ahora voy a realizar algunas pruebas para verificar que puedo "
-            "distinguir tu voz de otras fuentes de audio.\n\n"
-            "Esto es importante para asegurar que solo responda a ti y no a otras personas "
-            "o sonidos en tu entorno."
-        )
-        self._show_instruction(resistance_message)
-        self._update_progress(90, "Pruebas de resistencia")
-        
-        # Hacer que JARVIS hable
-        await self._speak(resistance_message)
-        
+        """Autentica la voz registrada; no simula hablantes desconocidos."""
+        step = OnboardingStep.RESISTANCE_TESTS
+        self._state_manager.update_step(step)
+        speaker_id = self._state_manager.state.primary_speaker_id
+        if not speaker_id:
+            self._show_instruction(
+                "Señor, el reconocimiento biométrico no está configurado. "
+                "La verificación de resistencia es opcional y se omitirá. "
+                "Esto no significa que se haya comprobado su identidad."
+            )
+            self._state_manager.skip_step(step)
+            return
         if self._speaker_verifier is None or self._audio_manager is None:
-            self._show_error("Speaker verification or audio manager not available")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
+            self._show_error("No están disponibles los componentes de verificación de hablante.")
+            self._state_manager.mark_step_failed(step)
             return
-        
-        # Obtener el hablante primario registrado
-        primary_speaker_id = self._state_manager.state.primary_speaker_id
-        if not primary_speaker_id:
-            self._show_error("No primary speaker registered")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
-            return
-        
-        resistance_results = {}
-        
-        # Prueba 1: Usuario hablando solo
-        test1_message = (
-            "Prueba 1 de 4: Por favor, habla normalmente durante 5 segundos. "
-            "Puedes decir cualquier cosa."
+
+        self._show_instruction(
+            "Señor, comprobaré dos muestras de su voz registrada. "
+            "Esta prueba no confirma rechazo de voces desconocidas."
         )
-        self._show_instruction(test1_message)
-        await self._speak(test1_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_only"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 2: Usuario con ruido de fondo (simulado)
-        test2_message = (
-            "Prueba 2 de 4: Por favor, habla mientras hay ruido de fondo. "
-            "Puedes decir cualquier cosa."
-        )
-        self._show_instruction(test2_message)
-        await self._speak(test2_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["user_with_noise"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 3: Intentar con audio diferente (voz desconocida)
-        test3_message = (
-            "Prueba 3 de 4: Por favor, intenta hablar de manera diferente o usa otra voz. "
-            "Esto nos ayudará a verificar que puedo distinguir voces."
-        )
-        self._show_instruction(test3_message)
-        await self._speak(test3_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["different_voice"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Prueba 4: Audio con JARVIS hablando (simulado)
-        test4_message = (
-            "Prueba 4 de 4: Por favor, escucha mientras JARVIS habla y luego habla tú. "
-            "Esto nos ayudará a verificar que no confundo mi propia voz con la tuya."
-        )
-        self._show_instruction(test4_message)
-        await self._speak(test4_message)
-        
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        if audio is not None:
-            result = self._speaker_verifier.verify_speaker(audio, sample_rate=16000)
-            resistance_results["jarvis_speaking"] = {
-                "is_verified": result.is_verified,
-                "confidence": result.confidence,
-                "speaker_id": result.speaker_id,
-            }
-            result_message = f"Resultado: {'Verificado' if result.is_verified else 'No verificado'} (confianza: {result.confidence:.2f})"
-            self._show_instruction(result_message)
-            await self._speak(result_message)
-        
-        # Analizar resultados
-        verified_count = sum(1 for r in resistance_results.values() if r.get("is_verified", False))
-        total_tests = len(resistance_results)
-        success_rate = verified_count / total_tests if total_tests > 0 else 0
-        
-        # Determinar si las pruebas fueron exitosas
-        # Esperamos que user_only y user_with_noise sean verificados
-        # different_voice y jarvis_speaking pueden no serlo
-        expected_verified = ["user_only", "user_with_noise"]
-        expected_not_verified = ["different_voice", "jarvis_speaking"]
-        
-        tests_passed = True
-        for test_name in expected_verified:
-            if test_name in resistance_results:
-                if not resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
-        
-        for test_name in expected_not_verified:
-            if test_name in resistance_results:
-                if resistance_results[test_name].get("is_verified", False):
-                    tests_passed = False
-                    break
-        
-        self._state_manager.set_test_result("resistance_tests", resistance_results)
-        
-        if tests_passed:
-            success_message = (
-                f"¡Excelente! Las pruebas de resistencia se completaron exitosamente. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}).\n\n"
-                "Puedo distinguir tu voz de otras fuentes de audio con precisión."
+        results: dict[str, dict[str, Any]] = {}
+        for i in range(2):
+            self._show_instruction(
+                f"Muestra {i+1}/2: cuando termine la indicación, hable "
+                "normalmente durante cinco segundos."
             )
-            self._show_instruction(success_message)
-            await self._speak("Las pruebas de resistencia se completaron exitosamente. Puedo distinguir tu voz con precisión.")
-            self._state_manager.mark_step_completed(OnboardingStep.RESISTANCE_TESTS)
+            await self._speak(
+                "Señor, hable cuando termine mi indicación."
+            )
+            audio = await self._capture_audio_sample(duration=5.0)
+            if audio is None:
+                continue
+            try:
+                result = await asyncio.to_thread(
+                    self._speaker_verifier.verify_speaker,
+                    audio, sample_rate=16000
+                )
+                results[f"sample_{i+1}"] = {
+                    "is_verified": bool(result.is_verified),
+                    "confidence": float(result.confidence),
+                    "speaker_id": result.speaker_id,
+                }
+            except Exception as exc:
+                self._show_error(f"Falló la verificación biométrica: {exc}")
+                self._state_manager.mark_step_failed(step)
+                return
+
+        self._state_manager.set_test_result("resistance_tests", results)
+        # No inventar un PASS cuando no se capturó ningún audio.
+        if results and all(r["is_verified"] for r in results.values()):
+            self._show_instruction(
+                "Las muestras capturadas corresponden al perfil registrado. "
+                "La prueba no ha evaluado voces de terceros."
+            )
+            self._state_manager.mark_step_completed(step)
         else:
-            fail_message = (
-                f"Algunas pruebas de resistencia fallaron. "
-                f"Tasa de éxito: {success_rate:.1%} ({verified_count}/{total_tests}). "
-                "El sistema puede tener dificultades para distinguir voces. "
-                "Puedes intentarlo de nuevo más tarde."
+            self._show_error(
+                "No se pudo confirmar el perfil de voz con las muestras capturadas."
             )
-            self._show_instruction(fail_message)
-            await self._speak("Algunas pruebas de resistencia fallaron. El sistema puede tener dificultades para distinguir voces.")
-            self._state_manager.mark_step_failed(OnboardingStep.RESISTANCE_TESTS)
-    
+            self._state_manager.mark_step_failed(step)
+
     async def _run_diagnostics_step(self) -> None:
         """Paso 8: Diagnóstico final con resultados reales y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.DIAGNOSTICS)
@@ -1077,7 +929,11 @@ class OnboardingManager:
             wake_word = test_results["wake_word_setup"]
             if wake_word:
                 wake_word_detection_rate = wake_word.get("detection_rate", 0)
-                if wake_word_detection_rate > 0.75:
+                if wake_word.get("wake_engine_verified") is False:
+                    # STT entendió la frase, pero el detector wake-word real
+                    # NO fue validado: informar advertencia, jamás PASS.
+                    wake_word_status = "WARNING" if wake_word_detection_rate > 0 else "FAIL"
+                elif wake_word_detection_rate > 0.75:
                     wake_word_status = "PASS"
                 elif wake_word_detection_rate > 0.5:
                     wake_word_status = "WARNING"
@@ -1365,13 +1221,10 @@ class OnboardingManager:
                         if hasattr(self._voice_manager.state, 'STANDBY'):
                             self._voice_manager.state.set(self._voice_manager.state.STANDBY)
             
-            # 5. Restaurar el perfil de identidad válido
-            if hasattr(self._state_manager.state, 'user_id') and self._state_manager.state.user_id:
-                # Asegurar que el usuario esté configurado correctamente
-                user_id = self._state_manager.state.user_id
-                if hasattr(self._voice_manager.config, 'user_id'):
-                    self._voice_manager.config.user_id = user_id
-            
+            # Nunca cambiar VoiceConfig.user_id a partir del onboarding.
+            # Ese ID controla conversaciones, memoria y permisos: pertenece
+            # a la configuración real del usuario, no a la captura del nombre.
+
             print("Voice state restored to STANDBY after onboarding")
             
         except Exception as exc:
@@ -1417,6 +1270,15 @@ class OnboardingManager:
                     error="unknown_step",
                 )
             
+            failed = step in self._state_manager.state.failed_steps
+            completed = step in self._state_manager.state.completed_steps
+            if failed or not completed:
+                return OnboardingResult(
+                    success=False,
+                    message=f"Etapa {step.value} no completada",
+                    error=self._last_setup_error or "La etapa no terminó correctamente.",
+                    data={"state": self._state_manager.state.to_dict()},
+                )
             return OnboardingResult(
                 success=True,
                 message=f"Step {step.value} completed",

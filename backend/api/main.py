@@ -1094,33 +1094,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/voice/test/mic")
     async def voice_test_mic(duration_s: float = 1.5) -> dict[str, Any]:
-        """Prueba de entrada: captura breve del micrófono configurado y
-        devuelve nivel pico/RMS. No almacena audio."""
+        """Prueba de entrada sin alterar dispositivos ni duplicar el stream.
+
+        Utiliza el mismo micrófono y remuestreo que JARVIS; cuando la
+        captura continua no está activa abre temporalmente a frecuencia
+        nativa del dispositivo. No guarda audio.
+        """
         voice = _voice()
         import numpy as _np
         import sounddevice as _sd
 
-        device = voice.config.input_device
-        sr = voice.config.sample_rate
-        try:
+        duration_s = max(0.5, min(float(duration_s), 8.0))
+        audio_manager = voice._audio
+
+        def _record() -> _np.ndarray:
+            stream = getattr(audio_manager, "_stream", None)
+            if stream is not None and bool(getattr(stream, "active", False)):
+                return audio_manager.record_from_active_capture(duration_s)
+            device = audio_manager.input_device
+            native = audio_manager._input_device_samplerate(device)
+            native_sr = int(round(native or voice.config.sample_rate))
             rec = _sd.rec(
-                int(duration_s * sr), samplerate=sr, channels=1,
-                dtype="float32", device=device,
+                int(duration_s * native_sr),
+                samplerate=native_sr,
+                channels=1,
+                dtype="float32",
+                device=device,
             )
             _sd.wait()
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"fallo al capturar: {exc}") from exc
-        data = _np.asarray(rec, dtype=_np.float32).ravel()
-        peak = float(_np.abs(data).max()) if data.size else 0.0
+            return _np.asarray(rec, dtype=_np.float32).reshape(-1)
+
+        try:
+            data = await asyncio.to_thread(_record)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Fallo de captura con micrófono activo: {exc}"
+            ) from exc
+        peak = float(_np.max(_np.abs(data))) if data.size else 0.0
         rms = float(_np.sqrt(_np.mean(data.astype(_np.float64) ** 2))) if data.size else 0.0
         return {
             "ok": True,
-            "device_index": device,
+            "device_index": audio_manager.input_device,
             "duration_s": duration_s,
             "samples": int(data.size),
-            "peak": round(peak, 4),
-            "rms": round(rms, 4),
-            "heard": peak > 0.01,
+            "peak": round(peak, 5),
+            "rms": round(rms, 5),
+            "heard": rms >= 0.0007 and peak >= 0.003,
+            "source": "active_stream" if getattr(audio_manager, "_stream", None) is not None else "native_capture",
         }
 
     @app.post("/voice/test/speaker")
@@ -1572,6 +1592,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manager._state_manager.complete_onboarding()
             return {"success": True, "status": "completed"}
 
+        @app.post("/onboarding/identity/text")
+        async def onboarding_identity_text(payload: dict[str, str] = Body(...)) -> dict[str, Any]:
+            """Alternativa explícita cuando el reconocimiento de voz no funciona.
+
+            Identidad escrita != voz verificada. No modifica usuario activo,
+            permisos, perfiles biométricos ni configuración de audio.
+            """
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            expected = next(
+                (step for step in OnboardingStep if step not in manager.state.completed_steps),
+                None,
+            )
+            if expected != OnboardingStep.IDENTITY:
+                raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
+            name = str(payload.get("name", "")).strip()
+            if not 2 <= len(name) <= 80 or any(ord(c) < 32 for c in name):
+                raise HTTPException(status_code=422, detail="Nombre inválido (2-80 caracteres)")
+            current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
+            manager._state_manager.set_user_info(
+                name, current_user or manager.state.user_id or "default"
+            )
+            manager._state_manager.set_test_result(
+                "identity_input", {"method": "typed", "voice_verified": False}
+            )
+            manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
+            return {"success": True, "status": manager.get_status()}
+
         @app.post("/onboarding/skip/{step_name}")
         async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
             """Omisión explícita y persistente de una etapa no esencial.
@@ -1629,7 +1683,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     detail=f"onboarding_step_out_of_order: {expected.value if expected else 'finished'}",
                 )
 
-            if step in (OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS):
+            if (step == OnboardingStep.BIOMETRIC_TRAINING or
+                (step == OnboardingStep.RESISTANCE_TESTS and manager.state.primary_speaker_id)):
                 _ensure_onboarding_speakers()
             result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una

@@ -35,7 +35,8 @@ class TestOnboardingCompletion:
         mock_state_manager = MagicMock()
         mock_state_manager.state = MagicMock()
         mock_state_manager.state.diagnostics = {"overall_score": 0.8}
-        mock_state_manager.state.completed_steps = [OnboardingStep.WELCOME]
+        mock_state_manager.state.completed_steps = {OnboardingStep.WELCOME}
+        mock_state_manager.state.skipped_steps = set()
         mock_state_manager.state.user_id = "test_user"
         mock_state_manager.state.user_name = "Test User"
         mock_state_manager.mark_step_completed = MagicMock()
@@ -64,8 +65,8 @@ class TestOnboardingCompletion:
         assert len(standby_calls) > 0, "Voice state should be set to STANDBY"
     
     @pytest.mark.asyncio
-    async def test_completion_clears_conversation_history(self):
-        """Verifica que el onboarding limpia el historial de conversación."""
+    async def test_completion_preserves_conversation_history(self):
+        """La configuración nunca borra la memoria conversacional."""
         mock_voice_manager = MagicMock()
         mock_voice_manager.state = MagicMock()
         mock_voice_manager.state.state = VoiceState.STANDBY
@@ -81,7 +82,8 @@ class TestOnboardingCompletion:
         mock_state_manager = MagicMock()
         mock_state_manager.state = MagicMock()
         mock_state_manager.state.diagnostics = {"overall_score": 0.8}
-        mock_state_manager.state.completed_steps = [OnboardingStep.WELCOME]
+        mock_state_manager.state.completed_steps = {OnboardingStep.WELCOME}
+        mock_state_manager.state.skipped_steps = set()
         mock_state_manager.state.user_id = "test_user"
         mock_state_manager.state.user_name = "Test User"
         mock_state_manager.mark_step_completed = MagicMock()
@@ -101,7 +103,7 @@ class TestOnboardingCompletion:
         await onboarding._run_completion_step()
         
         # Verificar que se limpió el historial
-        mock_conversation_manager.clear_conversation_history.assert_called_once_with("test_user")
+        mock_conversation_manager.clear_conversation_history.assert_not_called()
     
     @pytest.mark.asyncio
     async def test_restore_voice_state_handles_speaking_state(self):

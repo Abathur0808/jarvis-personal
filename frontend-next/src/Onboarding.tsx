@@ -22,11 +22,14 @@ type Status = {
 };
 type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
 type Props = { onClose: () => void; onComplete: () => void };
+type Device = { index: number; name: string; stable_id: string; hostapi_name: string; default_samplerate: number };
+type Devices = { inputs?: Device[]; outputs?: Device[]; default_input_id?: string | null };
+type VoiceConfig = { input_device_id?: string | null; input_device_mode?: string | null };
 const stages = [
   { id: "welcome", title: "Bienvenida", detail: "Conozca el asistente y el funcionamiento de la configuración inicial.", audio: true },
-  { id: "identity", title: "Identidad", detail: "Registre cómo desea que JARVIS se dirija a usted.", audio: true },
+  { id: "microphone_setup", title: "Micrófono", detail: "Primero compruebe la entrada de audio seleccionada y hable para verificar la señal. No cambiaremos el micrófono automáticamente.", audio: true },
+  { id: "identity", title: "Identidad", detail: "Registre cómo desea que JARVIS se dirija a usted. Si el STT falla, puede escribir su nombre.", audio: true },
   { id: "biometric_training", title: "Reconocimiento de voz", detail: "Entrenamiento voluntario para identificar al hablante.", audio: true },
-  { id: "microphone_setup", title: "Micrófono", detail: "Inspección y selección de dispositivos de entrada.", audio: true },
   { id: "environmental_calibration", title: "Entorno", detail: "Medición del ruido ambiente con el micrófono.", audio: true },
   { id: "wake_word_setup", title: "Activación", detail: "Pruebas de la palabra de activación JARVIS.", audio: true },
   { id: "resistance_tests", title: "Resistencia", detail: "Pruebas de reconocimiento en distintas condiciones.", audio: true },
@@ -35,10 +38,11 @@ const stages = [
 ] as const;
 type StageId = typeof stages[number]["id"];
 
-async function request<T>(path: string, method = "GET"): Promise<T> {
+async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     let reason = "Error HTTP " + response.status;
@@ -59,12 +63,18 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [acknowledging, setAcknowledging] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<Devices | null>(null);
+  const [audioConfig, setAudioConfig] = useState<VoiceConfig | null>(null);
+  const [micChoice, setMicChoice] = useState("");
+  const [micLoading, setMicLoading] = useState(false);
+  const [micTesting, setMicTesting] = useState(false);
+  const [typedName, setTypedName] = useState("");
   const completed = useMemo(() => new Set(status?.completed_steps ?? []), [status?.completed_steps]);
   const failed = useMemo(() => new Set(status?.failed_steps ?? []), [status?.failed_steps]);
   const skipped = useMemo(() => new Set(status?.skipped_steps ?? []), [status?.skipped_steps]);
   const nextStage = stages.find(stage => !completed.has(stage.id));
   const allDone = stages.every(stage => completed.has(stage.id));
-  const stageIcons = [Sparkles, Fingerprint, Waves, Mic, Radio, Activity, ShieldCheck, Gauge, Cpu] as const;
+  const stageIcons = [Sparkles, Mic, Fingerprint, Waves, Radio, Activity, ShieldCheck, Gauge, Cpu] as const;
   const riskStages = new Set<StageId>(["biometric_training","microphone_setup","environmental_calibration","wake_word_setup","resistance_tests"]);
 
   const refresh = useCallback(async (chooseNext = false) => {
@@ -107,6 +117,70 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     }, 900);
     return () => window.clearInterval(timer);
   }, [running]);
+
+  useEffect(() => {
+    if (selected !== "microphone_setup") return;
+    let active = true;
+    setMicLoading(true);
+    Promise.all([
+      request<Devices>("/voice/devices"),
+      request<VoiceConfig>("/voice/config"),
+    ]).then(([devices, config]) => {
+      if (!active) return;
+      setAudioDevices(devices);
+      setAudioConfig(config);
+      setMicChoice(config.input_device_id || (config.input_device_mode === "auto" ? "auto" : "system"));
+    }).catch(e => { if (active) setError(e instanceof Error ? e.message : "No se pudieron listar dispositivos."); })
+      .finally(() => { if (active) setMicLoading(false); });
+    return () => { active = false; };
+  }, [selected]);
+
+  const applyMicrophone = async () => {
+    if (running || !micChoice || micLoading) return;
+    if (!window.confirm("¿Utilizar este micrófono para JARVIS? Este cambio actualiza el dispositivo de entrada guardado, sin modificar la voz ni ejecutar calibraciones desde el onboarding.")) return;
+    setMicLoading(true); setError(""); setInfo("");
+    try {
+      const result = await request<{ok:boolean;warnings?:string[]}>("/voice/config", "POST", {input_device:micChoice});
+      if (!result.ok) throw new Error("El backend rechazó el micrófono.");
+      const updated = await request<VoiceConfig>("/voice/config");
+      setAudioConfig(updated);
+      setInfo("Micrófono aplicado a JARVIS. " + (result.warnings?.join(" ") || "Puede ejecutar su prueba."));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo cambiar el micrófono.");
+    } finally { setMicLoading(false); }
+  };
+
+  const testSelectedMicrophone = async () => {
+    if (running || micLoading || micTesting) return;
+    setMicTesting(true); setError(""); setInfo("Hable con normalidad. La grabación de prueba se inicia ahora durante tres segundos.");
+    try {
+      const result = await request<{ok:boolean;rms:number;peak:number;heard:boolean;device_index:number|null}>("/voice/test/mic?duration_s=3", "POST");
+      if (!result.ok) throw new Error("No se pudo comprobar el dispositivo.");
+      if (!result.heard) {
+        setError("El micrófono respondió, pero no se detectó voz suficiente. RMS "+result.rms+", pico "+result.peak+". Compruebe el dispositivo elegido.");
+      } else {
+        setInfo("Micrófono comprobado. RMS "+result.rms+", pico "+result.peak+". No se cambió ninguna configuración.");
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : "Falló la prueba de micrófono."); }
+    finally { setMicTesting(false); }
+  };
+
+  const saveTypedIdentity = async () => {
+    const name = typedName.trim();
+    if (name.length < 2 || name.length > 80 || running || blocked || status?.status === "failed") return;
+    setRunning(true); setError(""); setInfo("");
+    try {
+      if (status?.status === "not_started" || status?.status === "paused") {
+        await request("/onboarding/begin", "POST");
+      }
+      const result = await request<Result>("/onboarding/identity/text", "POST", {name});
+      if (!result.success) throw new Error(result.error || "No se pudo guardar su nombre.");
+      await refresh(true);
+      setInfo("Identidad escrita registrada. No se ha realizado reconocimiento biométrico.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo registrar su identidad.");
+    } finally { setRunning(false); }
+  };
 
   const confirmReady = async () => {
     if (acknowledging || !status?.waiting_for_user) return;
@@ -219,7 +293,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const active = stages.find(stage => stage.id === selected) ?? stages[0];
   const stageIndex = stages.findIndex(stage => stage.id === active.id) + 1;
   const blocked = Boolean(nextStage && nextStage.id !== selected && !completed.has(selected));
-  const canExecute = status?.available && status?.status !== "failed" && !status?.is_completed && !blocked && !running && !loading;
+  const canExecute = status?.available && status?.status !== "failed" && !status?.is_completed && !blocked && !running && !micTesting && !loading;
 
   return <div className="onboard-shell" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
     <div className="onboard-backdrop-grid" aria-hidden="true" />
@@ -278,6 +352,34 @@ export default function Onboarding({ onClose, onComplete }: Props) {
               <span><Activity size={13}/> {completed.size}/{stages.length} ETAPAS RESUELTAS</span>
               <span><Cpu size={13}/> {status?.user_name ? "IDENTIDAD: "+status.user_name : "IDENTIDAD PENDIENTE"}</span>
             </div>
+            {selected === "microphone_setup" && !status?.is_completed && <div className="onboard-device-panel">
+              <div className="onboard-device-heading"><Mic size={15}/><strong>DISPOSITIVOS DE ENTRADA DETECTADOS</strong><span>{micLoading ? "CONSULTANDO" : audioDevices?.inputs?.length ?? 0} MICRÓFONOS</span></div>
+              <p>Seleccione su dispositivo real antes de la prueba. El sistema no escogerá el primero por usted.</p>
+              <div className="onboard-device-controls">
+                <select aria-label="Micrófono para JARVIS" value={micChoice} onChange={e => setMicChoice(e.target.value)} disabled={micLoading||running}>
+                  <option value="" disabled>Seleccione un micrófono</option>
+                  <option value="system">Predeterminado de Windows</option>
+                  <option value="auto">Selección automática actual</option>
+                  {(audioDevices?.inputs ?? []).map(d => <option key={d.stable_id} value={d.stable_id}>{d.name} · {d.hostapi_name} · {Math.round(d.default_samplerate)} Hz</option>)}
+                </select>
+                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_id || (audioConfig?.input_device_mode==="auto" ? "auto" : "system"))}>Aplicar elección</button>
+              </div>
+              <div className="onboard-device-test">
+                <button type="button" onClick={testSelectedMicrophone} disabled={micLoading||running||micTesting}>
+                  {micTesting ? "Capturando señal…" : "Probar micrófono actual (3 s)"}
+                </button>
+                <small>Prueba independiente: funciona aunque esta etapa figure completada anteriormente. Hable al pulsar. No guarda audio ni borra el progreso.</small>
+              </div>
+              <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
+            </div>}
+            {selected === "identity" && !completed.has("identity") && !status?.is_completed && <div className="onboard-device-panel">
+              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>IDENTIDAD SIN MICRÓFONO</strong></div>
+              <p>Si JARVIS no entiende su voz, escriba su nombre. La identidad escrita no confirma biometría.</p>
+              <div className="onboard-device-controls">
+                <input type="text" maxLength={80} value={typedName} placeholder="Nombre para JARVIS" onChange={e=>setTypedName(e.target.value)} disabled={running}/>
+                <button type="button" onClick={saveTypedIdentity} disabled={running||blocked||typedName.trim().length<2||status?.status==="failed"}>Guardar identidad</button>
+              </div>
+            </div>}
             {!status?.is_completed && <div className="onboard-safety">
               <Volume2 size={17}/><span>{riskStages.has(selected)
                 ? "Esta etapa usa dispositivos de audio y puede capturar su voz. Solo comenzará al pulsar «Ejecutar esta etapa»."
