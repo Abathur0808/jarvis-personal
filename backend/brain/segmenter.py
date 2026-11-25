@@ -41,6 +41,12 @@ def _drain(buf: str, min_chars: int, max_chars: int, clause_min: int = 60, once:
     `once=True` emite como máximo un fragmento (modo primer fragmento:
     el resto del buffer se reevalúa con los umbrales normales)."""
     frags: list[str] = []
+    # Un delta puede contener una oración entera y el inicio de la próxima.
+    if once:
+        for boundary in re.finditer(r"""[.!?…]+["'»)\]]*\s+""", buf):
+            cut = boundary.end()
+            if cut < len(buf) and len(buf[:cut].strip()) >= min_chars:
+                return [buf[:cut].strip()], buf[cut:]
     while True:
         if _safe_boundary(buf, min_chars=min_chars, clause_min=clause_min):
             frag = buf.strip()

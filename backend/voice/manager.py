@@ -2319,7 +2319,10 @@ class VoiceManager:
             # MARK 7.16: pasar initial_prompt opcional a STT. Permite
             # diferenciar entre STANDBY (wake word, prompt con JARVIS) y
             # LISTENING (comando, prompt mínimo o None para evitar alucinación).
-            text = self._stt.transcribe(
+            transcribe = self._stt.transcribe
+            if initial_prompt is not None:
+                transcribe = getattr(self._stt, "transcribe_conversation", transcribe)
+            text = transcribe(
                 segment,
                 sample_rate=self.config.sample_rate,
                 initial_prompt=initial_prompt,
@@ -2331,7 +2334,6 @@ class VoiceManager:
         self.metrics["stt_ms_total"] += stt_ms
         self.last_stage_ms["stt"] = round(stt_ms, 1)
         if hasattr(self._stt, "last_transcribe_ms"):
-            self.metrics["stt_ms_total"] += self._stt.last_transcribe_ms
             self.last_stage_ms["stt"] = round(
                 self._stt.last_transcribe_ms, 1
             )
