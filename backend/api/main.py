@@ -408,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         thread_id=thread_id,
                         is_minor=profile.is_minor,
                         allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name(user_id),
                     )
 
                 def _voice_chat_stream(user_id: str, text: str, thread_id: str | None = None):
@@ -425,6 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         thread_id=thread_id,
                         is_minor=profile.is_minor,
                         allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name(user_id),
                     )
 
                 voice_cfg.tts_provider = tts_provider
@@ -1426,10 +1428,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Onboarding de voz ----------
     try:
         from backend.voice.onboarding.manager import OnboardingManager
-        from backend.voice.onboarding.state import OnboardingStep
-        from backend.voice.speaker.verification import SpeakerVerifier
-        from backend.voice.speaker.profiles import SpeakerProfileManager
-        from backend.voice.vad.silero import SileroVAD
+        from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
         
         # Inicializar componentes de onboarding
         app.state.onboarding_manager = None
@@ -1438,52 +1437,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.vad = None
         
         def _init_onboarding_components():
-            """Inicializa los componentes de onboarding si no están inicializados."""
+            """Estado accesible sin cargar modelos, grabar ni tocar hardware."""
             if app.state.onboarding_manager is not None:
                 return
-            
+
             try:
-                # Inicializar VAD
-                app.state.vad = SileroVAD(sample_rate=16000, threshold=0.5)
-                
-                # Inicializar speaker verification
-                app.state.speaker_verifier = SpeakerVerifier(
-                    device="auto",
-                    threshold=0.5,
-                    model_cache_dir=Path("data/speaker_models"),
-                )
-                
-                # Inicializar speaker profiles
-                app.state.speaker_profile_manager = SpeakerProfileManager(
-                    profiles_dir=Path("data/speaker_profiles")
-                )
-                
-                # Inicializar onboarding manager
-                # Obtener el conversation_manager para el usuario por defecto
                 conv_manager = None
-                if hasattr(app.state, 'conversations') and app.state.conversations:
-                    # Usar el primer conversation_manager disponible o crear uno para "default"
-                    if "default" in app.state.conversations:
-                        conv_manager = app.state.conversations["default"]
-                    elif app.state.conversations:
-                        conv_manager = next(iter(app.state.conversations.values()))
-                
+                if getattr(app.state, "conversations", None):
+                    conv_manager = (
+                        app.state.conversations.get("default")
+                        or next(iter(app.state.conversations.values()))
+                    )
+                voice = app.state.voice
+                # NO crear SileroVAD en GET /status: su constructor carga
+                # un modelo físico y podía bloquear u ocultar el onboarding.
                 app.state.onboarding_manager = OnboardingManager(
-                    audio_manager=app.state.voice._audio if app.state.voice else None,
-                    speaker_verifier=app.state.speaker_verifier,
-                    speaker_profile_manager=app.state.speaker_profile_manager,
-                    vad=app.state.vad,
-                    voice_manager=app.state.voice if app.state.voice else None,
-                    stt_engine=app.state.voice._stt if app.state.voice else None,
+                    audio_manager=voice._audio if voice else None,
+                    speaker_verifier=None,
+                    speaker_profile_manager=None,
+                    vad=None,
+                    voice_manager=voice,
+                    stt_engine=voice._stt if voice else None,
                 )
-                # Asignar el conversation_manager al onboarding manager
-                if conv_manager:
-                    app.state.onboarding_manager._conversation_manager = conv_manager
-                
+                app.state.onboarding_manager._conversation_manager = conv_manager
             except Exception as exc:
-                # Si falla la inicialización, registrar error pero no bloquear
-                print(f"Warning: Failed to initialize onboarding components: {exc}")
-        
+                print(f"Warning: Failed to initialize onboarding state: {exc}")
+
+        def _ensure_onboarding_speakers():
+            """Cargar biometría solo al solicitar una prueba expresamente."""
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            try:
+                from backend.voice.speaker.verification import SpeakerVerifier
+                from backend.voice.speaker.profiles import SpeakerProfileManager
+
+                if app.state.speaker_profile_manager is None:
+                    app.state.speaker_profile_manager = SpeakerProfileManager(
+                        profiles_dir=Path("data/speaker_profiles")
+                    )
+                if app.state.speaker_verifier is None:
+                    app.state.speaker_verifier = SpeakerVerifier(
+                        device="auto", threshold=0.5,
+                        model_cache_dir=Path("data/speaker_models"),
+                    )
+                manager._speaker_profile_manager = app.state.speaker_profile_manager
+                manager._speaker_verifier = app.state.speaker_verifier
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"biometric_unavailable: {exc}"
+                ) from exc
+
         @app.get("/onboarding/status")
         async def onboarding_status() -> dict[str, Any]:
             """Obtiene el estado actual del onboarding."""
@@ -1498,19 +1502,104 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         
         @app.post("/onboarding/start")
         async def onboarding_start() -> dict[str, Any]:
-            """Inicia el proceso de onboarding."""
-            _init_onboarding_components()
-            if app.state.onboarding_manager is None:
-                raise HTTPException(status_code=503, detail="onboarding_not_available")
-            
-            result = await app.state.onboarding_manager.start_onboarding()
-            return {
-                "success": result.success,
-                "message": result.message,
-                "error": result.error,
-                "data": result.data,
-            }
+            """Alias seguro de /begin (compatibilidad).
+
+            La ruta antigua ejecutaba TODAS las pruebas de voz en serie.
+            Iniciar la interfaz nunca debe arrancar grabaciones/calibración.
+            """
+            return await onboarding_begin()
         
+        @app.post("/onboarding/begin")
+        async def onboarding_begin() -> dict[str, Any]:
+            """Inicia el recorrido guiado sin ejecutar audio ni pruebas."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            state_manager = manager._state_manager
+            status = manager.state.status
+            if status == OnboardingStatus.COMPLETED:
+                return {"success": False, "error": "already_completed"}
+            if status == OnboardingStatus.FAILED:
+                return {"success": False, "error": "reset_required"}
+            if status == OnboardingStatus.PAUSED:
+                state_manager.resume_onboarding()
+            else:
+                state_manager.start_onboarding()
+            return {"success": True, "status": manager.state.status.value}
+
+        @app.post("/onboarding/recover")
+        async def onboarding_recover() -> dict[str, Any]:
+            """Retoma un onboarding fallido sin borrar progreso ni tocar audio."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            if manager.state.status == OnboardingStatus.COMPLETED:
+                return {"success": False, "error": "already_completed"}
+            if manager.state.status == OnboardingStatus.FAILED:
+                manager._state_manager.recover_failed_onboarding()
+            elif manager.state.status == OnboardingStatus.PAUSED:
+                manager._state_manager.resume_onboarding()
+            elif manager.state.status == OnboardingStatus.NOT_STARTED:
+                manager._state_manager.start_onboarding()
+            return {"success": True, "status": manager.get_status()}
+
+        @app.post("/onboarding/finish")
+        async def onboarding_finish() -> dict[str, Any]:
+            """Finaliza solo cuando todas las etapas quedaron completadas."""
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            if manager.state.status == OnboardingStatus.COMPLETED:
+                return {"success": True, "status": "completed"}
+            missing = [
+                step.value for step in OnboardingStep
+                if step not in manager.state.completed_steps
+            ]
+            if missing or manager.state.failed_steps:
+                return {
+                    "success": False,
+                    "error": "incomplete_steps",
+                    "missing": missing,
+                    "failed": [s.value for s in manager.state.failed_steps],
+                }
+            manager._state_manager.complete_onboarding()
+            return {"success": True, "status": "completed"}
+
+        @app.post("/onboarding/skip/{step_name}")
+        async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
+            """Omisión explícita y persistente de una etapa no esencial.
+
+            No toca los dispositivos, perfiles biométricos ni calibración.
+            Una etapa omitida se informa como omitida, no como verificada.
+            """
+            _init_onboarding_components()
+            manager = app.state.onboarding_manager
+            if manager is None:
+                raise HTTPException(status_code=503, detail="onboarding_not_available")
+            try:
+                step = OnboardingStep(step_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid_step") from exc
+            if step in (OnboardingStep.WELCOME, OnboardingStep.COMPLETION):
+                raise HTTPException(status_code=400, detail="required_step")
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            expected = next(
+                (s for s in OnboardingStep if s not in manager.state.completed_steps),
+                None,
+            )
+            if step != expected:
+                raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
+            manager._state_manager.skip_step(step)
+            return {"success": True, "skipped": step.value, "status": manager.get_status()}
+
         @app.post("/onboarding/step/{step_name}")
         async def onboarding_run_step(step_name: str) -> dict[str, Any]:
             """Ejecuta un solo paso del onboarding."""
@@ -1523,11 +1612,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 raise HTTPException(status_code=400, detail=f"Invalid step: {step_name}")
             
-            result = await app.state.onboarding_manager.run_single_step(step)
+            manager = app.state.onboarding_manager
+            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="onboarding_not_started")
+            if manager._is_running:
+                raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
+            expected = next(
+                (s for s in OnboardingStep if s not in manager.state.completed_steps),
+                None,
+            )
+            if expected != step:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"onboarding_step_out_of_order: {expected.value if expected else 'finished'}",
+                )
+
+            if step in (OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS):
+                _ensure_onboarding_speakers()
+            result = await manager.run_single_step(step)
+            # El manager puede registrar un paso fallido sin lanzar una
+            # excepción. No reportarlo como exitoso a la interfaz.
+            state = app.state.onboarding_manager.state
+            failed = step in state.failed_steps
+            completed = step in state.completed_steps
             return {
-                "success": result.success,
+                "success": result.success and completed and not failed,
                 "message": result.message,
-                "error": result.error,
+                "error": result.error or ("step_failed" if failed else "step_incomplete" if not completed else None),
                 "data": result.data,
             }
         
@@ -1556,7 +1667,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             """Lista los hablantes registrados."""
             _init_onboarding_components()
             if app.state.speaker_profile_manager is None:
-                return {"speakers": [], "count": 0}
+                try:
+                    from backend.voice.speaker.profiles import SpeakerProfileManager
+                    app.state.speaker_profile_manager = SpeakerProfileManager(
+                        profiles_dir=Path("data/speaker_profiles")
+                    )
+                except Exception:
+                    return {"speakers": [], "count": 0}
             
             profiles = app.state.speaker_profile_manager.list_profiles()
             return {

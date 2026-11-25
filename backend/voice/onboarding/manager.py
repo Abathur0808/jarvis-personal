@@ -7,7 +7,7 @@ import queue
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -17,10 +17,14 @@ from backend.voice.onboarding.state import (
     OnboardingStatus,
     OnboardingStep,
 )
-from backend.voice.speaker.verification import SpeakerVerifier
-from backend.voice.speaker.profiles import SpeakerProfileManager
-from backend.voice.vad.silero import SileroVAD
-from backend.voice.audio import AudioManager
+
+# No cargar bibliotecas ni modelos de audio al mostrar la bienvenida.
+# Los tipos se resuelven sin importar torch, torchaudio ni Silero en runtime.
+if TYPE_CHECKING:
+    from backend.voice.speaker.verification import SpeakerVerifier
+    from backend.voice.speaker.profiles import SpeakerProfileManager
+    from backend.voice.vad.silero import SileroVAD
+    from backend.voice.audio import AudioManager
 
 
 @dataclass
@@ -66,6 +70,8 @@ class OnboardingManager:
         self._current_task: asyncio.Task | None = None
         self._user_response_received = False
         self._waiting_for_user = False
+        self._last_instruction: str = ""
+        self._last_setup_error: str = ""
     
     async def _speak(self, text: str) -> None:
         """Hace que JARVIS hable usando el VoiceManager."""
@@ -86,11 +92,10 @@ class OnboardingManager:
         try:
             # STT es síncrono, lo ejecutamos en un thread separado
             loop = asyncio.get_event_loop()
-            text = await loop.run_in_executor(
-                None, 
-                self._stt_engine.transcribe, 
-                audio, 
-                sample_rate=sample_rate
+            text = await asyncio.to_thread(
+                self._stt_engine.transcribe,
+                audio,
+                sample_rate=sample_rate,
             )
             return text.strip()
         except Exception as exc:
@@ -142,11 +147,13 @@ class OnboardingManager:
     
     def _show_instruction(self, instruction: str) -> None:
         """Muestra una instrucción al usuario."""
+        self._last_instruction = instruction
         if self._instruction_callback:
             self._instruction_callback(instruction)
     
     def _show_error(self, error: str) -> None:
         """Muestra un error al usuario."""
+        self._last_setup_error = error
         if self._error_callback:
             self._error_callback(error)
     
@@ -287,12 +294,12 @@ class OnboardingManager:
         """Paso 1: Bienvenida con voz y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.WELCOME)
         welcome_message = (
-            "¡Hola! Soy JARVIS, tu asistente personal de inteligencia artificial. "
-            "Es un placer conocerte. Estoy aquí para simplificar tu vida, "
-            "ayudarte con tareas diarias y estar siempre disponible cuando me necesites.\n\n"
-            "Para comenzar nuestra colaboración, necesito configurarte de manera óptima. "
-            "Este proceso es rápido y te guiaré en cada paso.\n\n"
-            "¿Estás listo para comenzar? Solo dime 'sí' o 'adelante' cuando estés preparado."
+            "Bienvenido, señor. Soy JARVIS, su asistente personal. "
+            "Mis sistemas están preparados para asistirle. "
+            "Este protocolo le permitirá revisar su identidad, voz y dispositivos "
+            "sin perder las preferencias que ya tenga guardadas.\n\n"
+            "Usted controla cada etapa. No iniciaré grabaciones ni calibraciones "
+            "sin una acción explícita. Cuando esté listo, continúe desde la pantalla."
         )
         self._show_instruction(welcome_message)
         self._update_progress(10, "Bienvenida")
@@ -308,11 +315,11 @@ class OnboardingManager:
         """Paso 2: Registro de identidad con captura real de voz."""
         self._state_manager.update_step(OnboardingStep.IDENTITY)
         identity_message = (
-            "Perfecto. Ahora necesito saber cómo llamarte. "
-            "Por favor, dime tu nombre. Esto me ayudará a personalizar nuestra interacción "
-            "y hacer que JARVIS sea más cercano y útil para ti.\n\n"
-            "Puedes decirme tu nombre completo o el que prefieras que use. "
-            "Por ejemplo: 'Me llamo Diego' o simplemente 'Diego'."
+            "Señor, necesito confirmar cómo prefiere que me dirija a usted. "
+            "Puede decir su nombre completo o el nombre que desee utilizar.\n\n"
+            "Cuando aparezca la indicación, confirme que está listo y responda "
+            "por el micrófono seleccionado. Si ya configuró su identidad, "
+            "puede omitir este paso desde la pantalla."
         )
         self._show_instruction(identity_message)
         self._update_progress(20, "Registro de identidad")
@@ -321,8 +328,8 @@ class OnboardingManager:
         await self._speak(identity_message)
         
         # Esperar a que el usuario esté listo para responder
-        self._show_instruction("Por favor, di tu nombre cuando estés listo...")
-        await self._speak("Por favor, di tu nombre cuando estés listo.")
+        self._show_instruction("Señor, confirme en pantalla cuando esté listo para decir su nombre.")
+        await self._speak("Señor, confirme en pantalla cuando esté listo para decir su nombre.")
         
         # Esperar respuesta del usuario (máximo 30 segundos)
         response_received = await self._wait_for_user_response(timeout=30.0)
@@ -1231,7 +1238,11 @@ class OnboardingManager:
         overall_score = diagnostics.get("overall_score", 0.0)
         
         # Determinar si el onboarding fue exitoso
-        completed_steps = len(self._state_manager.state.completed_steps)
+        # Las omisiones son progreso del asistente, no certificaciones.
+        completed_steps = len(
+            self._state_manager.state.completed_steps
+            - self._state_manager.state.skipped_steps
+        )
         total_steps = len(OnboardingStep)
         success_rate = completed_steps / total_steps
         
@@ -1271,14 +1282,8 @@ class OnboardingManager:
         # Hacer que JARVIS hable el mensaje final
         await self._speak(speak_message)
         
-        # Limpiar el historial de conversación del onboarding para evitar
-        # que el contexto del onboarding contamine las conversaciones normales
-        try:
-            if hasattr(self, '_conversation_manager') and self._conversation_manager:
-                user_id = self._state_manager.state.user_id or "default"
-                self._conversation_manager.clear_conversation_history(user_id)
-        except Exception as exc:  # noqa: BLE001
-            print(f"Warning: Failed to clear conversation history: {exc}")
+        # Conservamos las conversaciones normales después de configurar voz:
+        # no deben eliminarse en la finalización del onboarding.
         
         # TODO: Implementar notificación de finalización
         await asyncio.sleep(3)
@@ -1383,6 +1388,8 @@ class OnboardingManager:
             )
         
         self._is_running = True
+        self._last_setup_error = ""
+        self._last_instruction = ""
         
         try:
             if step == OnboardingStep.WELCOME:
@@ -1417,6 +1424,7 @@ class OnboardingManager:
             )
         
         except Exception as exc:
+            self._last_setup_error = str(exc)
             return OnboardingResult(
                 success=False,
                 message=f"Step {step.value} failed",
@@ -1436,11 +1444,18 @@ class OnboardingManager:
             "current_step_progress": state.current_step_progress,
             "completed_steps": [s.value for s in state.completed_steps],
             "failed_steps": [s.value for s in state.failed_steps],
+            "skipped_steps": [s.value for s in state.skipped_steps],
             "user_name": state.user_name,
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
+            "waiting_for_user": self._waiting_for_user,
+            "is_running": self._is_running,
+            "instruction": self._last_instruction,
+            "last_error": self._last_setup_error,
         }
     
     def reset_onboarding(self) -> None:
-        """Reinicia el onboarding."""
+        """Reinicia el onboarding (sin tocar perfiles ni audio existentes)."""
+        self._last_instruction = ""
+        self._last_setup_error = ""
         self._state_manager.reset_onboarding()

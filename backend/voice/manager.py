@@ -250,7 +250,8 @@ class VoiceManager:
         # Si es None se usa el camino bloqueante clásico (chat_fn).
         self._chat_stream_fn = chat_stream_fn
         self._conversation_manager = None  # Se asignará externamente si está disponible
-        self._current_voice_thread_id = None  # Thread ID de la sesión de voz actual
+        self._current_voice_thread_id = None  # Reutilizado entre turnos de una misma conversación
+        self._voice_thread_user_id = None  # Evita reutilizar un thread entre usuarios
         # E2: motor TTS WebSocket de Fish Audio (opcional). Si está
         # disponible y tts_provider=='fish', el turno streaming usa una
         # sesión WS por respuesta en lugar de HTTP por fragmento.
@@ -2433,6 +2434,22 @@ class VoiceManager:
         
         return None
 
+    def _get_voice_thread_id(self) -> str:
+        """Mantiene el contexto de voz entre turnos, aislado por usuario.
+
+        Nunca borra mensajes: la limpieza del historial corresponde solo a
+        una acción explícita (p. ej. reinicio de onboarding).
+        """
+        user_id = self.config.user_id
+        if (
+            self._current_voice_thread_id is None
+            or self._voice_thread_user_id != user_id
+        ):
+            import uuid
+            self._current_voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+            self._voice_thread_user_id = user_id
+        return self._current_voice_thread_id
+
     def _run_query(self, text: str) -> None:
         """Envía la consulta al cerebro y reproduce la respuesta.
 
@@ -2491,9 +2508,7 @@ class VoiceManager:
         t0 = time.perf_counter()
         self._cycle_event("chat_started")
         try:
-            # Generar thread_id único para esta sesión de voz
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+            voice_thread_id = self._get_voice_thread_id()
             result = asyncio.run(self._chat_fn(self.config.user_id, text, voice_thread_id))
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro: {exc}"
@@ -2567,25 +2582,7 @@ class VoiceManager:
         self._cycle_event("chat_started")
 
         try:
-            # Generar thread_id único para esta sesión de voz
-            # Esto aísla la conversación de voz de otras conversaciones
-            import uuid
-            voice_thread_id = f"voice_{uuid.uuid4().hex[:8]}"
-            
-            # Limpiar el historial de conversación anterior para evitar contaminación
-            # Solo limpiar si es una nueva sesión (no si es continuación)
-            if not hasattr(self, '_current_voice_thread_id') or self._current_voice_thread_id != voice_thread_id:
-                try:
-                    # Limpiar historial del usuario para esta sesión
-                    if hasattr(self, '_conversation_manager') and self._conversation_manager:
-                        self._conversation_manager.clear_conversation_history(
-                            self.config.user_id, thread_id=self._current_voice_thread_id
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Warning: Failed to clear conversation history: {exc}")
-                
-                self._current_voice_thread_id = voice_thread_id
-            
+            voice_thread_id = self._get_voice_thread_id()
             stream = self._chat_stream_fn(self.config.user_id, text, voice_thread_id)
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro(stream): {exc}"
@@ -2937,10 +2934,14 @@ class VoiceManager:
         first_play_t: float | None = None
         last_fragment_t: float | None = None
         fragment_gaps: list[float] = []
+        carry_item = None  # chunk con otra frecuencia, preservado fuera de la cola
         try:
             while True:
                 try:
-                    item = synth_q.get(timeout=0.2)
+                    if carry_item is not None:
+                        item, carry_item = carry_item, None
+                    else:
+                        item = synth_q.get(timeout=0.2)
                 except queue.Empty:
                     if self._speak_cancel.is_set():
                         break
@@ -2995,55 +2996,31 @@ class VoiceManager:
                     fragment_gaps.append(gap_ms)
                     self.metrics["fragment_gap_ms"] = gap_ms
                 last_fragment_t = current_t
-                # Batch de reproducción mejorado: esperar un tiempo
-                # razonable por chunks adicionales antes de reproducir.
-                # Esto reduce las pausas entre fragmentos TTS.
+                # Agrupar sin pérdida: TODO fragmento consumido debe sonar.
+                # El código anterior podía consumir un EOS y descartar audio
+                # pequeño al intentar reinsertarlo en una cola limitada.
                 parts = [audio]
                 batch_samples = int(audio.size)
                 end_after = False
-                pending_item = None
-                max_batch_samples = int(sr * 4.0)  # 4 segundos de audio
-                max_parts = 20  # Aumentar límite de partes
-                batch_wait_ms = 200  # Esperar hasta 200ms por más chunks
-                min_batch_samples = int(sr * 0.5)  # Mínimo 0.5s para considerar batch
-                
-                # Intentar obtener más chunks con timeout
-                batch_start = time.perf_counter()
+                max_batch_samples = int(sr * 1.5)
+                max_parts = 8
                 while len(parts) < max_parts and batch_samples < max_batch_samples:
                     try:
-                        # Usar timeout en lugar de get_nowait para esperar chunks
-                        nxt = synth_q.get(timeout=batch_wait_ms / 1000.0)
+                        nxt = synth_q.get(timeout=0.05)
                     except queue.Empty:
-                        # Timeout: no hay más chunks disponibles, reproducir lo que tenemos
                         break
-                    
                     if nxt is None:
                         end_after = True
                         break
-                    
                     _f2, a2, sr2 = nxt
-                    if sr2 == sr and a2.size:
+                    if sr2 != sr:
+                        carry_item = nxt  # procesar en la próxima iteración
+                        break
+                    if a2.size:
                         parts.append(a2)
                         batch_samples += int(a2.size)
-                        # Resetear el timeout para el siguiente chunk
-                        batch_start = time.perf_counter()
-                    else:
-                        # Sample rate distinto: se reproduce después.
-                        pending_item = nxt
-                        break
-                
-                # Solo hacer batch si tenemos suficiente audio
-                if len(parts) > 1 and batch_samples >= min_batch_samples:
+                if len(parts) > 1:
                     audio = np.concatenate(parts)
-                else:
-                    # No hay suficiente audio para batch, reproducir individualmente
-                    if len(parts) > 1:
-                        # Devolver los chunks extra a la cola para el siguiente ciclo
-                        for part in parts[1:]:
-                            try:
-                                synth_q.put_nowait((None, part, sr))
-                            except queue.Full:
-                                pass
                 if first_play_t is None:
                     first_play_t = time.perf_counter()
                     self._cycle_event(
@@ -3095,14 +3072,6 @@ class VoiceManager:
                 )
                 if end_after:
                     break
-                if pending_item is not None:
-                    # Reinyectar el item de sr distinto al frente de la
-                    # cola para procesarlo en la siguiente iteración.
-                    try:
-                        synth_q.put_nowait(pending_item)
-                    except queue.Full:
-                        pass
-                    pending_item = None
         finally:
             # Cerrar el turno: los productores del turno anterior no
             # deben seguir sintetizando aunque `_speak_cancel` se
@@ -3161,16 +3130,15 @@ class VoiceManager:
             self._finish_speech()
             return
 
-        # Sin done: error de stream o cancelación.
-        if stream_error and played == 0 and state_box["fragments"] == 0:
-            self._last_error = f"cerebro(stream): {stream_error}"
-            self._cycle_event("brain_failed", error=str(stream_error)[:200])
-            self._cycle_end(ok=False, error=str(stream_error))
-            self.state.set(VoiceState.ERROR)
-            time.sleep(0.5)
-            self.state.set(self._idle_state())
+        # Sin done: diferenciar cancelación voluntaria de un fallo real.
+        # Un error del cerebro ya no debe dejar al usuario escuchando solo
+        # la frase de progreso ("un segundo") sin explicación posterior.
+        if self._speak_cancel.is_set():
+            self._cycle_end(ok=False, error="cancelled")
+            self._finish_speech()
             return
-        if synth_errors and played == 0:
+
+        if synth_errors and played == 0 and not stream_error:
             self._last_error = "; ".join(synth_errors[:3])
             self._cycle_event("tts_failed", error=self._last_error[:200])
             self._cycle_end(ok=False, error=self._last_error)
@@ -3178,8 +3146,29 @@ class VoiceManager:
             time.sleep(0.5)
             self.state.set(self._idle_state())
             return
-        # Cancelación (barge-in/stop) o stream cortado: cerrar turno.
-        self._cycle_end(ok=False, error=stream_error or "cancelled")
+
+        reason = stream_error or "el generador terminó sin evento done"
+        self._last_error = f"cerebro(stream): {reason}"
+        self._cycle_event(
+            "brain_failed", error=str(reason)[:200],
+            partial=bool(state_box["fragments"]),
+        )
+        # Un solo aviso, con la voz configurada: sin reintentar la
+        # generación ni activar motores TTS alternativos.
+        notice = (
+            "La respuesta se interrumpió, señor. No tengo el resto completo."
+            if state_box["fragments"]
+            else "Señor, el cerebro no pudo completar la respuesta. Inténtelo de nuevo."
+        )
+        self._transcript_log.append(
+            {"ts": time.time(), "direction": "assistant", "text": notice,
+             "provider": "error"}
+        )
+        try:
+            self._speak_streaming(notice)
+        except (TTSError, AudioError) as exc:
+            self._cycle_event("tts_failed", error=str(exc)[:200])
+        self._cycle_end(ok=False, error=str(reason))
         self._finish_speech()
 
     def _finish_speech(self) -> None:
