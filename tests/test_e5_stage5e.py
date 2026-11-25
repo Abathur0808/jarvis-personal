@@ -232,3 +232,22 @@ def test_voice_key_changes_with_provider():
     a = voice_key_for("fish", "v1", "fish-audio")
     b = voice_key_for("edge", "v1", "edge-tts")
     assert a != b
+
+
+def test_wake_ack_separates_vad_at_actual_playback_end(tmp_path):
+    from unittest.mock import Mock
+
+    vm, audio, *_ = _manager(tmp_path)
+    vm.state.set(VoiceState.PROCESSING)
+    vm._vad = Mock()
+    vm._vad.process.return_value = (None, None)
+    block = np.zeros(512, dtype=np.float32)
+    audio.play = lambda *args, **kwargs: vm._on_audio_block(block)
+    vm._play_wake_ack()
+    vm._vad.process.assert_not_called()
+    assert vm._echo_until <= time.monotonic()
+    vm.state.set(VoiceState.LISTENING)
+    vm._on_audio_block(block)
+    vm._on_audio_block(block)
+    vm._vad.reset.assert_called_once()
+    assert vm._vad.process.call_count == 2

@@ -396,6 +396,8 @@ class VoiceManager:
         self._latency_trace: deque[tuple[str, float]] = deque(maxlen=256)
         self._echo_reject_streak = 0       # rechazos anti-eco consecutivos (loop breaker)
         self._loop_guard_until = 0.0       # monotonic: hasta cuándo ignorar LISTENING
+        self._wake_ack_until = 0.0
+        self._vad_ack_boundary = 0.0
         self._echo_until = 0.0             # monotonic hasta el que se descarta eco
         # _last_error ya inicializado antes del bloque FD engine (MARK 7.16)
         # E5 5E: respuesta inmediata a la wake word (audio cacheado)
@@ -1218,10 +1220,10 @@ class VoiceManager:
             return
         with self._ack_lock:
             self._ack_last = idx
-        # Ventana anti-eco: la propia voz del ack no debe transcribirse
-        # como nueva activación ni como consulta.
-        duration_s = audio.size / max(sr, 1)
-        self._echo_until = time.monotonic() + duration_s + self.config.echo_tail_ms / 1000.0
+        # play() bloquea hasta terminar. Separar el saludo del siguiente
+        # segmento en la frontera real de reproducción.
+        self._last_spoken_text = phrase
+        self._wake_ack_until = float("inf")
         play_t = time.perf_counter()
         self.metrics["wake_ack_played"] += 1
         self.last_stage_ms["ack_detect_to_play"] = round((play_t - t0) * 1000, 1)
@@ -1235,6 +1237,10 @@ class VoiceManager:
             self._last_error = f"wake ack playback: {exc}"
             self._cycle_event("wake_ack_failed", error=str(exc)[:120])
             return
+        finally:
+            self._speaking_ended_ts = time.monotonic()
+            self._echo_until = self._speaking_ended_ts
+            self._wake_ack_until = self._speaking_ended_ts
         self.last_stage_ms["ack_play"] = round((time.perf_counter() - play_t) * 1000, 1)
 
     def stop(self) -> None:
@@ -1643,6 +1649,12 @@ class VoiceManager:
                                 residual_ratio=round(float(np.median(self._aec_residual)), 3),
                                 aec_blocks=self._aec_blocks,
                             )
+        ack_boundary = self._wake_ack_until
+        if block_end_ts <= ack_boundary:
+            return
+        if self._vad_ack_boundary != ack_boundary:
+            self._vad.reset()
+            self._vad_ack_boundary = ack_boundary
         event, segment = self._vad.process(block)
         if self.state.state == VoiceState.SPEAKING and self._speaking_since is None:
             self._speaking_since = now
@@ -1939,6 +1951,8 @@ class VoiceManager:
                 # Solo la palabra: ack + LISTENING, sin LLM.
                 self._cycle_event("wake_query_empty_rejected", text=transcript[:120])
                 self._play_wake_ack()
+                if self._stop_event.is_set():
+                    return
                 self._listening_since = None
                 self.state.set(VoiceState.LISTENING)
                 return
