@@ -361,7 +361,7 @@ class FakeTTS:
 
     def synthesize(self, text):
         self.texts.append(text)
-        return np.zeros(1600, dtype=np.float32)
+        return np.full(1600, 0.75, dtype=np.float32)
 
 
 class FakeAudio:
@@ -369,6 +369,7 @@ class FakeAudio:
 
     def __init__(self):
         self.played = []
+        self.played_audio = []
 
     def start_capture(self, cb):
         pass
@@ -378,6 +379,7 @@ class FakeAudio:
 
     def play(self, audio, *, sample_rate=None, cancel_check=None):
         self.played.append(len(audio))
+        self.played_audio.append(audio.copy())
 
     def stop_playback(self):
         pass
@@ -401,7 +403,9 @@ class FakeFishWS:
 
     async def synthesize_stream(self, texts, *, cancel=None):
         metrics = {"connect_ms": 5.0, "first_audio_ms": 50.0,
-                   "audio_chunks": 0, "total_ms": 100.0, "errors": 0}
+                   "audio_chunks": 0, "total_ms": 100.0, "errors": 0,
+                   "fragments_sent": 0, "sent_after_reader_done": 0,
+                   "clean_end": False}
         self.last_session = metrics
         first = True
         async for text in texts:
@@ -411,17 +415,21 @@ class FakeFishWS:
             if self.fail == "before" and first:
                 metrics["errors"] = 1
                 raise TTSError("fish-ws caído")
+            metrics["fragments_sent"] += 1
             for _ in range(self.chunks_per_frag):
                 self._audio_sent += 1
                 metrics["audio_chunks"] += 1
                 if first:
                     metrics["first_audio_ms"] = 50.0
                     first = False
-                yield np.zeros(800, dtype=np.float32)
+                # Marca distinta por bloque: detecta pérdidas, duplicados
+                # y reordenación incluso cuando play() agrupa bloques.
+                yield np.full(800, self._audio_sent / 10, dtype=np.float32)
                 if self.fail == "after" and self._audio_sent == 2:
                     metrics["errors"] = 1
                     return  # fallo a mitad: no repetir
         metrics["total_ms"] = 120.0
+        metrics["clean_end"] = not (cancel is not None and cancel.is_set())
 
 
 def _stream_events(frags):
@@ -458,8 +466,11 @@ def test_voice_uses_ws_session():
     assert ws.sent_texts == ["Uno.", "Dos."]
     # No se usó síntesis HTTP por fragmento
     assert tts.texts == []
-    # Audio reproducido: 2 frag x 2 chunks = 4
-    assert len(mgr._audio.played) == 4
+    # 4 bloques de 800 muestras, con o sin agrupación en play().
+    expected = np.repeat(np.array([0.1, 0.2, 0.3, 0.4], dtype=np.float32), 800)
+    assert sum(mgr._audio.played) == 3200
+    np.testing.assert_array_equal(np.concatenate(mgr._audio.played_audio), expected)
+    assert not any(e["event"] == "response_incomplete" for e in mgr._cycle_log)
     assert mgr.metrics["fish_ws_audio_chunks"] == 4
     assert mgr.metrics["fish_ws_connect_ms"] == 5.0
     names = [e["event"] for e in mgr._cycle_log]
@@ -489,9 +500,14 @@ def test_voice_ws_error_after_audio_no_duplicate():
     mgr._run_query("hola")
     # WS entregó 2 chunks de "Uno." y murió antes de "Dos.".
     # E6-M1 VOICE FIX: "Dos." nunca se sintetizó -> se recupera por HTTP.
-    # NO se repite "Uno." (sin duplicación): 2 chunks WS + 1 HTTP = 3.
-    assert len(mgr._audio.played) == 3
+    # NO se repite "Uno.": 1600 muestras WS + 1600 HTTP.
+    # La cantidad de llamadas play() depende del batching, no de la entrega.
+    expected = np.repeat(np.array([0.1, 0.2, 0.75, 0.75], dtype=np.float32), 800)
+    assert sum(mgr._audio.played) == 3200
+    np.testing.assert_array_equal(np.concatenate(mgr._audio.played_audio), expected)
     assert tts.texts == ["Dos."]  # solo el fragmento faltante, por HTTP
+    assert any(e["event"] == "response_incomplete" and
+               e.get("reason") == "tts_partial_delivery" for e in mgr._cycle_log)
     assert mgr.state.state == VoiceState.LISTENING
 
 

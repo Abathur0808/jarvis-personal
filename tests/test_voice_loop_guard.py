@@ -344,14 +344,32 @@ def test_loop_breaker_arms_after_two_rejects(tmp_path):
     assert queries == []
 
 
+def _assert_direct_time_answer(vm, expected_query):
+    turns = [e for e in vm.recent_transcripts(30) if e.get("kind") == "conversation"]
+    direct = [e for e in turns if e.get("provider") == "direct"]
+    assert len(direct) == 1
+    reply = direct[0]
+    assert reply["direction"] == "assistant"
+    assert reply["text"].startswith("Son ")
+    assert reply["text"].endswith("señor.")
+    idx = turns.index(reply)
+    assert idx > 0
+    assert turns[idx - 1]["direction"] == "user"
+    assert turns[idx - 1]["text"] == expected_query
+
+
 def test_loop_breaker_resets_on_human_query(tmp_path):
     vm, audio, stt, queries = _manager(tmp_path)
     vm._echo_reject_streak = 1
     stt._transcript = "hola, ¿qué hora es?"
     vm.state.set(VoiceState.LISTENING)
     vm._handle_segment(np.zeros(1600, dtype=np.float32))
-    assert queries == ["hola, ¿qué hora es?"]
+    # La hora se resuelve localmente, sin invocar chat_fn.
+    assert queries == []
     assert vm._echo_reject_streak == 0
+    _assert_direct_time_answer(vm, "hola, ¿qué hora es?")
+    assert audio.played
+    assert vm.state.state == VoiceState.LISTENING
 
 
 # ----------------------------------------------------------------------
@@ -437,7 +455,11 @@ def test_standby_long_segment_wake_works(tmp_path):
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(np.zeros(16000, dtype=np.float32))  # 1 s
     assert _events_of(vm, "wake_word_detected")
-    assert queries == ["qué hora es?"]
+    assert _events_of(vm, "wake_query_accepted")
+    assert queries == []
+    _assert_direct_time_answer(vm, "qué hora es?")
+    assert audio.played
+    assert vm.state.state == VoiceState.LISTENING
 
 
 def test_standby_hallucination_boundary_with_wake_rejected(tmp_path):
@@ -533,7 +555,18 @@ def test_multiple_normal_turns(tmp_path):
         stt._transcript = q
         vm.state.set(VoiceState.LISTENING)
         vm._handle_segment(np.zeros(1600, dtype=np.float32))
-    assert queries == ["hola", "¿qué hora es?", "cuéntame algo"]
+    assert queries == ["hola", "cuéntame algo"]
+    _assert_direct_time_answer(vm, "¿qué hora es?")
+    turns = [e for e in vm.recent_transcripts(30) if e.get("kind") == "conversation"]
+    assert [e["text"] for e in turns if e["direction"] == "user"] == [
+        "hola", "¿qué hora es?", "cuéntame algo"
+    ]
+    assert [e["provider"] for e in turns if e["direction"] == "assistant"] == [
+        "fake", "direct", "fake"
+    ]
+    assert vm.metrics["queries_answered"] == 3
+    assert len(audio.played) >= 3
+    assert vm.state.state == VoiceState.LISTENING
 
 
 @pytest.mark.parametrize("transcript", [
