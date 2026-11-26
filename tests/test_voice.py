@@ -364,3 +364,58 @@ def test_stt_transcripts_are_logged_and_exposed():
         assert mgr.metrics["wake_detections"] == 0
     finally:
         mgr.stop()
+
+
+# Contract regression: retain the original fixtures above unchanged.
+def test_voice_callback_passes_thread_id_to_modern_provider():
+    from backend.voice.manager import _call_chat
+
+    def modern(user_id, text, thread_id=None):
+        return user_id, text, thread_id
+
+    def keyword_only(user_id, text, *, thread_id):
+        return user_id, text, thread_id
+
+    def legacy(user_id, text):
+        return user_id, text
+
+    assert _call_chat(modern, "u", "hola", "voice_test") == ("u", "hola", "voice_test")
+    assert _call_chat(keyword_only, "u", "hola", "voice_test") == ("u", "hola", "voice_test")
+    assert _call_chat(legacy, "u", "hola", "voice_test") == ("u", "hola")
+
+
+def test_voice_callback_internal_typeerror_is_not_retried():
+    from backend.voice.manager import _call_chat
+
+    calls = []
+
+    def modern(user_id, text, thread_id=None):
+        calls.append(thread_id)
+        raise TypeError("provider implementation error")
+
+    with pytest.raises(TypeError, match="provider implementation error"):
+        _call_chat(modern, "u", "hola", "voice_test")
+    assert calls == ["voice_test"]
+
+
+def test_stt_optional_prompt_contract():
+    from backend.voice.manager import _call_compatible
+
+    calls = []
+    audio = np.zeros(1600, dtype=np.float32)
+
+    def modern(audio, *, sample_rate, initial_prompt=None):
+        calls.append((sample_rate, initial_prompt))
+        return "hola"
+
+    def legacy(audio, *, sample_rate):
+        calls.append((sample_rate, "legacy"))
+        return "hola"
+
+    variants = (
+        ((audio,), {"sample_rate": 16000, "initial_prompt": "Transcripción en español."}),
+        ((audio,), {"sample_rate": 16000}),
+    )
+    assert _call_compatible(modern, *variants) == "hola"
+    assert _call_compatible(legacy, *variants) == "hola"
+    assert calls == [(16000, "Transcripción en español."), (16000, "legacy")]

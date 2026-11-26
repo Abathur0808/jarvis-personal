@@ -17,6 +17,7 @@ Hilos:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import queue
 import threading
 import time
@@ -57,6 +58,36 @@ from backend.voice.wake.ack import (
 from backend.voice.phrase_cache import PhraseCache
 from backend.voice.phrases import ALL_PHRASES, CATALOG_TEXT
 from backend.voice.wake.detector import WhisperWakeDetector, ManualWakeDetector
+
+
+def _call_compatible(callback, *variants):
+    """Select a supported call shape without retrying an executed callback.
+
+    Inspect before calling: an internal TypeError must propagate normally,
+    rather than running an STT or conversation callback a second time.
+    Variants are ordered from the current contract to the legacy contract.
+    """
+    try:
+        signature = inspect.signature(callback)
+    except (TypeError, ValueError):
+        args, kwargs = variants[0]
+        return callback(*args, **kwargs)
+    for args, kwargs in variants:
+        try:
+            signature.bind(*args, **kwargs)
+        except TypeError:
+            continue
+        return callback(*args, **kwargs)
+    raise TypeError("Unsupported voice callback signature")
+
+
+def _call_chat(callback, user_id: str, text: str, thread_id: str):
+    return _call_compatible(
+        callback,
+        ((user_id, text, thread_id), {}),
+        ((user_id, text), {"thread_id": thread_id}),
+        ((user_id, text), {}),
+    )
 
 
 @dataclass
@@ -233,12 +264,12 @@ class VoiceManager:
         audio: AudioManager,
         stt: STTEngine,
         tts: TTSEngine,
-        chat_fn: Callable[[str, str], Awaitable[dict[str, str]]],
+        chat_fn: Callable[..., Awaitable[dict[str, str]]],
         config: VoiceConfig | None = None,
         voices_dir: Path | None = None,
         tts_alt: Any | None = None,
         tts_engines: dict[str, Any] | None = None,
-        chat_stream_fn: Callable[[str, str], Any] | None = None,
+        chat_stream_fn: Callable[..., Any] | None = None,
         fish_ws: Any | None = None,
         config_path: Path | None = None,
     ) -> None:
@@ -2336,16 +2367,16 @@ class VoiceManager:
     ) -> str:
         stt_start = time.perf_counter()
         try:
-            # MARK 7.16: pasar initial_prompt opcional a STT. Permite
-            # diferenciar entre STANDBY (wake word, prompt con JARVIS) y
-            # LISTENING (comando, prompt mínimo o None para evitar alucinación).
+            # STT permite un prompt opcional; los motores que implementan
+            # el protocolo base pueden aceptar solo audio y sample_rate.
             transcribe = self._stt.transcribe
             if initial_prompt is not None:
                 transcribe = getattr(self._stt, "transcribe_conversation", transcribe)
-            text = transcribe(
-                segment,
-                sample_rate=self.config.sample_rate,
-                initial_prompt=initial_prompt,
+            text = _call_compatible(
+                transcribe,
+                ((segment,), {"sample_rate": self.config.sample_rate,
+                              "initial_prompt": initial_prompt}),
+                ((segment,), {"sample_rate": self.config.sample_rate}),
             )
         except STTError as exc:
             self._last_error = str(exc)
@@ -2610,7 +2641,7 @@ class VoiceManager:
         self._cycle_event("chat_started")
         try:
             voice_thread_id = self._get_voice_thread_id()
-            result = asyncio.run(self._chat_fn(self.config.user_id, text, voice_thread_id))
+            result = asyncio.run(_call_chat(self._chat_fn, self.config.user_id, text, voice_thread_id))
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro: {exc}"
             self._cycle_event("brain_failed", error=str(exc))
@@ -2684,7 +2715,7 @@ class VoiceManager:
 
         try:
             voice_thread_id = self._get_voice_thread_id()
-            stream = self._chat_stream_fn(self.config.user_id, text, voice_thread_id)
+            stream = _call_chat(self._chat_stream_fn, self.config.user_id, text, voice_thread_id)
         except Exception as exc:  # noqa: BLE001
             self._last_error = f"cerebro(stream): {exc}"
             self._cycle_event("brain_failed", error=str(exc)[:200])
