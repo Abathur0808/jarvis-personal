@@ -3822,7 +3822,13 @@ class VoiceManager:
                 setattr(self.config, key, value)
 
     def load_persisted_config(self) -> None:
-        """Restaura preferencias guardadas (si existen)."""
+        """Restaura preferencias guardadas (si existen).
+
+        Solo los gestores con un destino explícito tienen persistencia.
+        La API de producción siempre suministra settings.data_dir.
+        """
+        if self._config_path_override is None:
+            return
         try:
             import json
             data = json.loads(self._config_path.read_text(encoding="utf-8"))
@@ -3840,6 +3846,10 @@ class VoiceManager:
             )
 
     def _persist_config(self) -> None:
+        # Gestores embebidos y pruebas sin ruta explícita no pueden
+        # sobrescribir las preferencias reales de otro proceso.
+        if self._config_path_override is None:
+            return
         import json
         try:
             self._config_path.parent.mkdir(parents=True, exist_ok=True)

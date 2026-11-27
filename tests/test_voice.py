@@ -437,3 +437,39 @@ def test_wake_observed_prefix_aliases(alias):
 @pytest.mark.parametrize("phrase", ["¿Ya ves? ¿Puede decirme la hora?", "¡Suscríbete!", ""])
 def test_wake_does_not_accept_common_words_or_noise(phrase):
     assert not WhisperWakeDetector("jarvis").check(phrase)
+
+
+def test_implicit_manager_never_touches_runtime_voice_config(tmp_path, monkeypatch):
+    import json
+    from backend.voice.manager import VoiceManager
+
+    path = tmp_path / "voice_config.json"
+    original = json.dumps({"tts_provider": "fish", "full_duplex_engine": True})
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(VoiceManager, "_config_path", property(lambda self: path))
+    mgr, _, _ = _make_manager([], [])
+    mgr.config.tts_provider = "edge"
+    mgr.load_persisted_config()
+    assert mgr.config.tts_provider == "edge"
+    mgr.update_config(tts_provider="edge", full_duplex_engine=False)
+    mgr._apply_devices()
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_explicit_manager_persists_voice_config(tmp_path):
+    import json
+    from backend.voice.manager import VoiceManager, VoiceConfig
+
+    path = tmp_path / "voice_config.json"
+    async def chat_fn(user_id, text):
+        return {"reply": "ok", "provider": "fake"}
+
+    mgr = VoiceManager(audio=FakeAudio(), stt=FakeSTT([]), tts=FakeTTS(),
+                       chat_fn=chat_fn, config=VoiceConfig(), config_path=path)
+    mgr.update_config(tts_provider="fish", full_duplex_engine=True)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["tts_provider"] == "fish"
+    assert saved["full_duplex_engine"] is True
+    mgr.config.tts_provider = "edge"
+    mgr.load_persisted_config()
+    assert mgr.config.tts_provider == "fish"
