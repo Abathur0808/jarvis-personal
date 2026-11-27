@@ -239,3 +239,70 @@ def test_state_machine_regression(tmp_path):
     vm.state.set(VoiceState.SPEAKING)
     vm._resume_after_speech()
     assert vm.state.state == VoiceState.LISTENING  # conversation_mode=true
+
+
+# Regression: real Windows log shows Moonshine hears "ya vis" / "ya veis"
+# instead of JARVIS. Confirm via the existing Whisper decoder, not aliases.
+def _fake_stream(vm, text):
+    from types import SimpleNamespace
+    vm._streaming_stt = SimpleNamespace(
+        engine=SimpleNamespace(model_size="tiny"), last_engine="moonshine", fallbacks=0
+    )
+    return SimpleNamespace(resolve=lambda timeout: text)
+
+
+@pytest.mark.parametrize("primary", ["ya luis", "Ya lo veis. Ya", "ya veis que hora es", "ya vis que hora es", ""])
+def test_moonshine_wake_recovers_with_whisper(tmp_path, monkeypatch, primary):
+    vm, _, stt = _manager(tmp_path, transcript="JARVIS, qué hora es")
+    ticket = _fake_stream(vm, primary)
+    calls = []
+    def transcribe(segment, sample_rate=16000):
+        calls.append(segment)
+        return "JARVIS, qué hora es"
+    monkeypatch.setattr(stt, "transcribe", transcribe)
+    commands = []
+    monkeypatch.setattr(vm, "_run_query", commands.append)
+    vm.state.set(VoiceState.STANDBY)
+    audio = _seg()
+    vm._handle_segment(audio, stream_ticket=ticket)
+    assert len(calls) == 1 and calls[0] is audio
+    assert commands == ["qué hora es"]
+    assert vm._streaming_stt.fallbacks == 1
+    assert vm._streaming_stt.last_engine == "whisper"
+    assert _events_of(vm, "wake_word_detected")
+
+
+def test_moonshine_wake_does_not_broaden_aliases(tmp_path, monkeypatch):
+    vm, _, _ = _manager(tmp_path, transcript="ya veis que hora es")
+    ticket = _fake_stream(vm, "ya veis que hora es")
+    monkeypatch.setattr(vm, "_run_query", lambda text: pytest.fail("false wake"))
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(_seg(), stream_ticket=ticket)
+    assert _events_of(vm, "wake_word_rejected")
+    assert vm.state.state == VoiceState.STANDBY
+
+
+def test_valid_stream_wake_no_whisper(tmp_path, monkeypatch):
+    vm, _, stt = _manager(tmp_path)
+    ticket = _fake_stream(vm, "JARVIS")
+    monkeypatch.setattr(stt, "transcribe", lambda *a, **k: pytest.fail("unexpected fallback"))
+    monkeypatch.setattr(vm, "_play_wake_ack", lambda: None)
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(_seg(), stream_ticket=ticket)
+    assert vm.state.state == VoiceState.LISTENING
+    assert vm._streaming_stt.fallbacks == 0
+
+
+def test_empty_conversation_stream_fallback(tmp_path):
+    vm, _, _ = _manager(tmp_path, transcript="hola")
+    ticket = _fake_stream(vm, " ")
+    assert vm._transcribe(_seg(), stream_ticket=ticket) == "hola"
+    assert vm._streaming_stt.fallbacks == 1
+
+
+def test_nonempty_conversation_stream_no_wake_requirement(tmp_path, monkeypatch):
+    vm, _, stt = _manager(tmp_path)
+    ticket = _fake_stream(vm, "qué hora es")
+    monkeypatch.setattr(stt, "transcribe", lambda *a, **k: pytest.fail("unexpected fallback"))
+    assert vm._transcribe(_seg(), stream_ticket=ticket) == "qué hora es"
+    assert vm._streaming_stt.fallbacks == 0

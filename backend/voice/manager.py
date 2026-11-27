@@ -2046,7 +2046,7 @@ class VoiceManager:
                 self.state.set(VoiceState.STANDBY)
                 return
             self.state.set(VoiceState.PROCESSING)
-            transcript = (self._transcribe(segment, stream_ticket=stream_ticket)
+            transcript = (self._transcribe(segment, stream_ticket=stream_ticket, require_wake=True)
                           if stream_ticket is not None else self._transcribe(segment))
             if self._stop_event.is_set():
                 return
@@ -2436,6 +2436,7 @@ class VoiceManager:
         *,
         initial_prompt: str | None = None,
         stream_ticket=None,
+        require_wake: bool = False,
     ) -> str:
         stt_start = time.perf_counter()
         text = None
@@ -2444,10 +2445,22 @@ class VoiceManager:
         if stream is not None:
             if stream_ticket is not None:
                 try:
-                    text = stream_ticket.resolve(timeout=0.75)
-                    used_stream = True
-                    stream.last_engine = "moonshine"
+                    text = stream_ticket.resolve(timeout=0.75).strip()
                     self._cycle_event("stt_stream_completed", model=stream.engine.model_size)
+                    # An empty transcript is not a usable recognition result.
+                    # In standby, Moonshine Tiny also frequently mistranscribes
+                    # the wake name (observed: "ya luis", "ya vis", "ya veis").
+                    # Re-decode the SAME bounded VAD segment with the existing
+                    # unprompted Whisper path once; never broaden wake aliases.
+                    if not text:
+                        self._cycle_event("stt_stream_fallback", reason="empty_transcript")
+                    elif require_wake and not self._wake.check(text):
+                        self._cycle_event("wake_stt_fallback", reason="moonshine_wake_missing", text=text[:120])
+                    else:
+                        used_stream = True
+                        stream.last_engine = "moonshine"
+                    if not used_stream and self._stop_event.is_set():
+                        return ""
                 except Exception as exc:
                     self._cycle_event("stt_stream_fallback", reason=str(exc)[:160])
             if not used_stream:
