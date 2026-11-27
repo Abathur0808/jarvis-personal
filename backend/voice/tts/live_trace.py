@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import threading
 import time
@@ -20,6 +22,7 @@ _MAX_TURNS = 5
 _MAX_FRAGMENTS = 200
 _lock = threading.Lock()
 _count = 0
+_quality_slot = threading.Lock()
 
 
 class FishLiveTrace:
@@ -31,11 +34,12 @@ class FishLiveTrace:
         self._duration = {key: 0.0 for key in self._audio}
         self._events = []
         self._truncated = False
+        self._observe = os.getenv("JARVIS_FISH_QUALITY_OBSERVE") == "1"
 
     @classmethod
     def maybe_start(cls, *, private: bool):
         global _count
-        if private or os.getenv("JARVIS_FISH_LIVE_TRACE") != "1":
+        if private or not (os.getenv("JARVIS_FISH_LIVE_TRACE") == "1" or os.getenv("JARVIS_FISH_QUALITY_OBSERVE") == "1"):
             return None
         with _lock:
             if _count >= _MAX_TURNS:
@@ -113,8 +117,38 @@ class FishLiveTrace:
                 (folder / "trace.json").write_text(
                     json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
                 print(f"FISH LIVE TRACE: {folder}", flush=True)
+                if self._observe and not cancelled and not truncated:
+                    _run_quality_observer(folder)
             except Exception as exc:
                 print(f"FISH LIVE TRACE ERROR: {type(exc).__name__}", flush=True)
 
         threading.Thread(target=write, name="fish-live-trace-writer",
                          daemon=True).start()
+
+def _run_quality_observer(folder: Path) -> None:
+    """Called only by the trace writer after playback; never queue jobs."""
+    report = folder / "quality.json"
+    if not _quality_slot.acquire(blocking=False):
+        report.write_text(json.dumps({"status": "skipped_busy"}), encoding="utf-8")
+        return
+    try:
+        flags = 0
+        if os.name == "nt":
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        # Separate process: separate model instance and native handles.
+        # No shell, no network synthesis, bounded wall-clock time.
+        result = subprocess.run(
+            [sys.executable, "-m", "backend.voice.tts.quality_observer", str(folder)],
+            cwd=str(_ROOT), timeout=120, creationflags=flags,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        if result.returncode and not report.exists():
+            report.write_text(json.dumps({"status": "observer_error",
+                                          "returncode": result.returncode}), encoding="utf-8")
+    except subprocess.TimeoutExpired:
+        report.write_text(json.dumps({"status": "observer_timeout"}), encoding="utf-8")
+    except Exception as exc:
+        report.write_text(json.dumps({"status": "observer_error",
+                                      "error_type": type(exc).__name__}), encoding="utf-8")
+    finally:
+        _quality_slot.release()
