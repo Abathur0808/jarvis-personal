@@ -85,6 +85,11 @@ class VoiceActivityDetector:
     def in_speech(self) -> bool:
         return self._in_speech
 
+    @property
+    def capture_token(self):
+        """Opaque identity of the current utterance, changed by reset/end."""
+        return self._buffer if self._in_speech else None
+
     def process(self, block: np.ndarray, *, conversational: bool = False) -> tuple[str | None, np.ndarray | None]:
         """Procesa un bloque de audio.
 

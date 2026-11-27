@@ -272,9 +272,12 @@ class VoiceManager:
         chat_stream_fn: Callable[..., Any] | None = None,
         fish_ws: Any | None = None,
         config_path: Path | None = None,
+        streaming_stt: Any | None = None,
     ) -> None:
         self._audio = audio
         self._stt = stt
+        # Whisper remains the onboarding engine and batch fallback.
+        self._streaming_stt = streaming_stt
         self._tts = tts
         self._tts_alt = tts_alt  # motor alternativo (piper si primario es edge)
         # Motores por proveedor ('fish' | 'edge' | 'piper') para selección
@@ -1049,6 +1052,8 @@ class VoiceManager:
             target=self._worker_loop, name="jarvis-voice", daemon=True
         )
         self._worker.start()
+        if self._streaming_stt is not None:
+            self._streaming_stt.start()
         # Precargar el modelo STT en segundo plano (evita latencia inicial)
         threading.Thread(
             target=self._warmup_stt, name="jarvis-stt-warmup", daemon=True
@@ -1315,6 +1320,8 @@ class VoiceManager:
         self._phrase_warmup_cancel.set()
         self._stop_event.set()
         self._speak_cancel.set()
+        if self._streaming_stt is not None:
+            self._streaming_stt.abort_capture()
         self._stop_device_watcher()
         self._audio.stop_capture()
         self._audio.stop_playback()
@@ -1622,6 +1629,8 @@ class VoiceManager:
         grabándose durante esta suspensión. No detiene Fish/TTS.
         """
         self._onboarding_audio_pause.set()
+        if self._streaming_stt is not None:
+            self._streaming_stt.abort_capture()
         while True:
             try:
                 self._segment_queue.get_nowait()
@@ -1724,14 +1733,33 @@ class VoiceManager:
                             )
         ack_boundary = self._wake_ack_until
         if block_end_ts <= ack_boundary:
+            if self._streaming_stt is not None:
+                self._streaming_stt.abort_capture()
             return
         if self._vad_ack_boundary != ack_boundary:
             self._vad.reset()
             self._vad_ack_boundary = ack_boundary
-        if self.state.state == VoiceState.LISTENING:
+        stream = self._streaming_stt
+        before = self._vad.capture_token if stream is not None else None
+        capture_state = self.state.state
+        if capture_state == VoiceState.LISTENING:
             event, segment = self._vad.process(block, conversational=True)
         else:
             event, segment = self._vad.process(block)
+        stream_ticket = None
+        if stream is not None:
+            allowed = (
+                capture_state in (VoiceState.LISTENING, VoiceState.STANDBY)
+                and self.state.state == capture_state
+                and not fd_active and not discontinuity
+                and not self._stop_event.is_set()
+                and now >= self._echo_until
+            )
+            stream_ticket = stream.observe(
+                before=before, after=self._vad.capture_token, event=event,
+                block=block, segment=segment, allowed=allowed,
+                sample_rate=self.config.sample_rate,
+            )
         if self.state.state == VoiceState.SPEAKING and self._speaking_since is None:
             self._speaking_since = now
             # Salud AEC por turno: el cancelador se re-converge en cada
@@ -1936,7 +1964,9 @@ class VoiceManager:
             try:
                 # MARK 7.16: marcar como no-barge-in (False) para usar
                 # initial_prompt normal en STT.
-                self._segment_queue.put_nowait((segment, False))
+                self._segment_queue.put_nowait(
+                    (segment, False, stream_ticket) if stream_ticket is not None else (segment, False)
+                )
             except queue.Full:
                 pass
 
@@ -1966,14 +1996,19 @@ class VoiceManager:
             else:
                 self._listening_since = None
             try:
-                segment, is_barge_in = self._segment_queue.get(timeout=0.5)
+                item = self._segment_queue.get(timeout=0.5)
+                segment, is_barge_in = item[:2]
+                stream_ticket = item[2] if len(item) > 2 else None
             except queue.Empty:
                 continue
             try:
                 if getattr(self, "_onboarding_audio_pause", None) is not None \
                         and self._onboarding_audio_pause.is_set():
                     continue
-                self._handle_segment(segment, is_barge_in=is_barge_in)
+                if stream_ticket is None:
+                    self._handle_segment(segment, is_barge_in=is_barge_in)
+                else:
+                    self._handle_segment(segment, is_barge_in=is_barge_in, stream_ticket=stream_ticket)
             except Exception as exc:  # noqa: BLE001
                 self._last_error = str(exc)
                 self.state.set(VoiceState.ERROR)
@@ -1985,7 +2020,8 @@ class VoiceManager:
                         else VoiceState.LISTENING
                     )
 
-    def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False) -> None:
+    def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False,
+                        stream_ticket=None) -> None:
         if getattr(self, "_onboarding_audio_pause", None) is not None \
                 and self._onboarding_audio_pause.is_set():
             return
@@ -2008,7 +2044,8 @@ class VoiceManager:
                 self.state.set(VoiceState.STANDBY)
                 return
             self.state.set(VoiceState.PROCESSING)
-            transcript = self._transcribe(segment)
+            transcript = (self._transcribe(segment, stream_ticket=stream_ticket)
+                          if stream_ticket is not None else self._transcribe(segment))
             if self._stop_event.is_set():
                 return
             # E6-M1.5: instrumentación verificable de cada segmento STANDBY.
@@ -2114,6 +2151,7 @@ class VoiceManager:
             transcript = self._transcribe(
                 segment,
                 initial_prompt=initial_prompt,
+                **({"stream_ticket": stream_ticket} if stream_ticket is not None else {}),
             )
             if self._stop_event.is_set():
                 return
@@ -2395,27 +2433,47 @@ class VoiceManager:
         segment: np.ndarray,
         *,
         initial_prompt: str | None = None,
+        stream_ticket=None,
     ) -> str:
         stt_start = time.perf_counter()
+        text = None
+        used_stream = False
+        stream = self._streaming_stt
+        if stream is not None:
+            if stream_ticket is not None:
+                try:
+                    text = stream_ticket.resolve(timeout=0.75)
+                    used_stream = True
+                    stream.last_engine = "moonshine"
+                    self._cycle_event("stt_stream_completed", model=stream.engine.model_size)
+                except Exception as exc:
+                    self._cycle_event("stt_stream_fallback", reason=str(exc)[:160])
+            if not used_stream:
+                stream.fallbacks += 1
+                stream.last_engine = "whisper"
         try:
             # STT permite un prompt opcional; los motores que implementan
             # el protocolo base pueden aceptar solo audio y sample_rate.
-            transcribe = self._stt.transcribe
-            if initial_prompt is not None:
-                transcribe = getattr(self._stt, "transcribe_conversation", transcribe)
-            text = _call_compatible(
-                transcribe,
-                ((segment,), {"sample_rate": self.config.sample_rate,
-                              "initial_prompt": initial_prompt}),
-                ((segment,), {"sample_rate": self.config.sample_rate}),
-            )
+            if not used_stream:
+                transcribe = self._stt.transcribe
+                if initial_prompt is not None:
+                    transcribe = getattr(self._stt, "transcribe_conversation", transcribe)
+                text = _call_compatible(
+                    transcribe,
+                    ((segment,), {"sample_rate": self.config.sample_rate,
+                                  "initial_prompt": initial_prompt}),
+                    ((segment,), {"sample_rate": self.config.sample_rate}),
+                )
         except STTError as exc:
             self._last_error = str(exc)
             return ""
         stt_ms = (time.perf_counter() - stt_start) * 1000
         self.metrics["stt_ms_total"] += stt_ms
         self.last_stage_ms["stt"] = round(stt_ms, 1)
-        if hasattr(self._stt, "last_transcribe_ms"):
+        if used_stream:
+            self.metrics["stt_device"] = "cpu"
+            self.metrics["stt_model"] = "moonshine-" + stream.engine.model_size
+        elif hasattr(self._stt, "last_transcribe_ms"):
             self.last_stage_ms["stt"] = round(
                 self._stt.last_transcribe_ms, 1
             )
@@ -2429,7 +2487,8 @@ class VoiceManager:
                 "ts": time.time(),
                 "text": text,
                 "state": self.state.state.value,
-                "ms": round(getattr(self._stt, "last_transcribe_ms", 0.0), 1),
+                "ms": round(stt_ms if used_stream else getattr(self._stt, "last_transcribe_ms", 0.0), 1),
+                "engine": "moonshine" if used_stream else getattr(self._stt, "name", "whisper"),
             }
         )
         if len(self._stt_log) > 200:
@@ -3777,6 +3836,7 @@ class VoiceManager:
                 "last_error": getattr(self._pick_tts(), "last_error", None),
             },
             "last_error": self._last_error,
+            "streaming_stt": self._streaming_stt.status() if self._streaming_stt is not None else {"requested": "whisper"},
             "metrics": dict(self.metrics),
             "phrase_bank": {
                 "ready": self._phrase_cache.ready_count if self._phrase_cache else 0,

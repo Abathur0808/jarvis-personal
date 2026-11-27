@@ -388,6 +388,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     device=voice_cfg.stt_device,
                     download_root=settings.data_dir / "models",
                 )
+                # Explicit opt-in; do not replace onboarding's Whisper engine.
+                streaming_stt = None
+                if os.environ.get("JARVIS_STT_PROVIDER", "whisper").lower() == "moonshine":
+                    from backend.voice.stt.moonshine import MoonshineSTT
+                    from backend.voice.stt.streaming_bridge import StreamingSTTBridge
+                    streaming_stt = StreamingSTTBridge(MoonshineSTT(
+                        os.environ.get("JARVIS_MOONSHINE_MODEL", "tiny")
+                    ))
                 # Proveedores TTS seleccionables:
                 #   fish  -> Fish Audio (voz oficial JARVIS) -> Edge -> Piper
                 #   edge  -> Edge TTS (neural online) -> Piper
@@ -476,6 +484,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     chat_stream_fn=_voice_chat_stream,
                     fish_ws=fish_ws,
                     config_path=settings.data_dir / "voice_config.json",
+                    streaming_stt=streaming_stt,
                 )
                 # Asignar el conversation_manager al voice manager para limpiar historial
                 # Usar el primer conversation_manager disponible
@@ -532,6 +541,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _VOICE_IMPORT_ERROR or "voice_dependencies_unavailable"
             )
         yield
+        voice = getattr(app.state, "voice", None)
+        if voice is not None and getattr(voice, "_streaming_stt", None) is not None:
+            await asyncio.to_thread(voice.stop)
+            await asyncio.to_thread(voice._streaming_stt.close)
         db.close()
 
     def _resolve_audio_devices(voice, audio) -> list[str]:
