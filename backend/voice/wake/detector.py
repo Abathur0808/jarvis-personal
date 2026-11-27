@@ -36,7 +36,9 @@ WAKE_VARIANTS = (
 
 # Errores observados en el diagnóstico real tras eliminar el prompt
 # alucinatorio. Solo se aceptan al inicio, no en menciones incidentales.
-WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis")
+# Familia fonética observada en grabaciones reales: gervies / gerbis.
+# No aceptar expresiones españolas corrientes como "ya veis".
+WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis", "gervies", "gerbis")
 
 # Cortesías iniciales + errores típicos de Whisper («Ode» por «Oye»).
 _COURTESY_PREFIX = (

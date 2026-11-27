@@ -421,7 +421,7 @@ def test_stt_optional_prompt_contract():
     assert calls == [(16000, "Transcripción en español."), (16000, "legacy")]
 
 
-@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis", "Gervies", "Gerbis"])
 def test_wake_observed_prefix_aliases(alias):
     detector = WhisperWakeDetector("jarvis")
     for phrase in (f"¡{alias}!", f"¿{alias}?", f"Oye {alias}."):
@@ -473,3 +473,14 @@ def test_explicit_manager_persists_voice_config(tmp_path):
     mgr.config.tts_provider = "edge"
     mgr.load_persisted_config()
     assert mgr.config.tts_provider == "fish"
+
+
+def test_wake_replays_latest_physical_diagnostic():
+    detector = WhisperWakeDetector("jarvis")
+    assert detector.check("¡Gervies!")
+    assert detector.strip_wake_word("¡Gervies!") == ""
+    assert detector.check("¡Gerbis que eres!")
+    assert detector.strip_wake_word("¡Gerbis que eres!") == "que eres"
+    assert not detector.check("Ya veis")
+    assert not detector.check("Ya ves")
+    assert not detector.check("¡Suscríbete!")

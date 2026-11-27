@@ -588,7 +588,7 @@ def test_legitimate_assistant_name_question_still_works(tmp_path):
     assert queries == ["cómo se llama el asistente?"]
 
 
-@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis", "Gervies", "Gerbis"])
 def test_observed_wake_alias_opens_listening_without_llm(tmp_path, alias):
     vm, audio, stt, queries = _manager(tmp_path, transcript=f"¡{alias}!")
     vm.state.set(VoiceState.STANDBY)
@@ -602,7 +602,7 @@ def test_observed_wake_alias_opens_listening_without_llm(tmp_path, alias):
     assert queries == ["cuéntame algo"]
 
 
-@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis", "Gervies", "Gerbis"])
 def test_observed_wake_alias_with_query(tmp_path, alias):
     vm, audio, stt, queries = _manager(tmp_path, transcript=f"{alias}, cuéntame algo")
     vm.state.set(VoiceState.STANDBY)
