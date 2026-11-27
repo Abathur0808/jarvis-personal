@@ -93,6 +93,9 @@ class AudioManager:
         # opening a conflicting PortAudio/WASAPI stream or changing devices.
         self._sample_tap: queue.Queue[np.ndarray] | None = None
         self._sample_tap_lock = threading.Lock()
+        # El callback PortAudio no debe ocultar sus fallos a las
+        # comprobaciones físicas; se guarda solo el error, jamás PCM.
+        self._last_capture_callback_error: str | None = None
         # E6-M1 barge-in: referencia de reproducción para AEC.
         # Búfer circular con el audio EXACTO que sale por el altavoz,
         # escrito desde el callback de salida (alineación real, no
@@ -246,7 +249,15 @@ class AudioManager:
         como el AVerMedia AM310 (48 kHz nativo)."""
         with self._lock:
             if self._stream is not None:
-                return
+                if bool(getattr(self._stream, "active", False)):
+                    return
+                # Un stream detenido NO equivale a captura activa:
+                # limpiar el handle antiguo antes de abrir de nuevo.
+                try:
+                    self._stream.close()
+                except Exception:
+                    pass
+                self._stream = None
             self._callback = callback
             try:
                 # Detectar frecuencia nativa del dispositivo de entrada.
@@ -265,19 +276,56 @@ class AudioManager:
                 else:
                     self._capture_resampler = None
                 
-                # Abrir stream a frecuencia nativa.
-                # channels=2 para capturar estéreo y convertir a mono después.
-                self._stream = sd.InputStream(
-                    samplerate=self.capture_sample_rate,
-                    blocksize=self.block_size,
-                    device=self.input_device,
-                    channels=2,  # Capturar estéreo para flexibilidad
-                    dtype="float32",
-                    callback=self._on_audio,
-                )
-                self._stream.start()
+                # No todos los micrófonos admiten 2 canales: WASAPI y
+                # AVerMedia AM310 pueden exponer únicamente uno. El antiguo
+                # onboarding grababa mono; no debemos romper el stream de
+                # JARVIS por solicitar estéreo de forma incondicional.
+                try:
+                    input_info = sd.query_devices(self.input_device, "input")
+                    supported = int(input_info.get("max_input_channels", 1))
+                except Exception:
+                    supported = 1
+                channels = 2 if supported >= 2 else 1
+                try:
+                    self._stream = sd.InputStream(
+                        samplerate=self.capture_sample_rate,
+                        blocksize=self.block_size,
+                        device=self.input_device,
+                        channels=channels,
+                        dtype="float32",
+                        callback=self._on_audio,
+                    )
+                    self._stream.start()
+                except Exception:
+                    # Único fallback controlado a mono: no bucles ni
+                    # cambios de dispositivo, samplerate o calibración.
+                    if self._stream is not None:
+                        try:
+                            self._stream.close()
+                        except Exception:
+                            pass
+                        self._stream = None
+                    if channels == 1:
+                        raise
+                    self._stream = sd.InputStream(
+                        samplerate=self.capture_sample_rate,
+                        blocksize=self.block_size,
+                        device=self.input_device,
+                        channels=1,
+                        dtype="float32",
+                        callback=self._on_audio,
+                    )
+                    self._stream.start()
             except Exception as exc:  # noqa: BLE001
+                # Puede haberse construido un InputStream pero fallar start().
+                # No perder su referencia sin cerrar el recurso PortAudio.
+                failed_stream = self._stream
                 self._stream = None
+                if failed_stream is not None:
+                    try:
+                        failed_stream.close()
+                    except Exception:
+                        pass
                 self._callback = None
                 self._capture_resampler = None
                 self.capture_sample_rate = None
@@ -326,7 +374,7 @@ class AudioManager:
         # callback ≈ fin de la captura del bloque) y el status para que el
         # consumidor decida.
         cb = self._callback
-        if cb is not None:
+        if cb is not None or self._sample_tap is not None:
             try:
                 # MARK 7.10.4.2: convertir estéreo a mono con detección de fase.
                 # indata shape: (frames, channels). Canales=2 capturado.
@@ -354,13 +402,17 @@ class AudioManager:
                     # Entregar cada bloque al consumidor.
                     for block in blocks:
                         self._send_capture_tap(block)
-                        cb(block, time.monotonic(), status)
+                        if cb is not None:
+                            cb(block, time.monotonic(), status)
                 else:
                     # Sin remuestreo: entregar bloque directo.
                     self._send_capture_tap(block_native)
-                    cb(block_native, time.monotonic(), status)
-            except Exception:  # noqa: BLE001 - un callback no mata el stream
-                pass
+                    if cb is not None:
+                        cb(block_native, time.monotonic(), status)
+            except Exception as exc:  # noqa: BLE001 - callback no mata el stream
+                self._last_capture_callback_error = (
+                    f"{type(exc).__name__}: {str(exc)[:200]}"
+                )
 
     def _send_capture_tap(self, block: np.ndarray) -> None:
         """Entrega bloques a una prueba explícita sin bloquear PortAudio."""
@@ -385,6 +437,7 @@ class AudioManager:
             raise AudioError("otra prueba de micrófono está en curso")
         tap: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
         try:
+            self._last_capture_callback_error = None
             self._sample_tap = tap
             required = max(1, int(duration * self.sample_rate))
             chunks: list[np.ndarray] = []
@@ -393,7 +446,17 @@ class AudioManager:
             while total < required:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise AudioError("no se recibieron suficientes muestras del micrófono")
+                    detail = self._last_capture_callback_error
+                    if detail:
+                        raise AudioError(
+                            "No llegaron muestras desde el stream activo. "
+                            f"El callback de captura falló: {detail}"
+                        )
+                    raise AudioError(
+                        "No llegaron suficientes muestras del micrófono "
+                        "aunque el stream figura activo. Revise la entrada "
+                        "seleccionada y cualquier aplicación que use el dispositivo."
+                    )
                 try:
                     chunk = tap.get(timeout=min(remaining, 0.5))
                 except queue.Empty:
@@ -599,6 +662,9 @@ class AudioManager:
                         and not self._play_abort.is_set()
                         and state["pos"] < data.size
                     ):
+                        if cancel_check is not None and cancel_check():
+                            stream.abort()
+                            break
                         time.sleep(0.02)
                 finally:
                     try:

@@ -72,14 +72,15 @@ def main() -> None:
     # 2. Backend
     backend = BackendManager()
     if not backend.start():
-        print("ERROR: el backend no respondió en /health.")
+        print("ERROR: backend no disponible, antiguo o sirviendo otra interfaz. Consulte el diagnóstico anterior.")
         lock.release()
         return
 
     # 3. Ventana pywebview
     window = webview.create_window(
         APP_NAME,
-        url=backend.base_url,
+        # URL distinta por build: WebView2 no reutiliza index.html antiguo.
+        url=f"{backend.base_url}/?jarvis_build={backend.local_ui_build()}",
         width=settings.get("width", 1280),
         height=settings.get("height", 800),
         x=settings.get("x"),

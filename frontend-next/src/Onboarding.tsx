@@ -12,6 +12,10 @@ type Status = {
   skipped_steps?: string[];
   progress_percent?: number;
   user_name?: string | null;
+  identity_capture?: {transcription?:string;candidate?:string|null;confirmed?:boolean;confirmed_name?:string} | null;
+  capture_diagnostics?: {source?:string;phase?:string;device_index?:number|null;rms?:number;peak?:number;samples?:number;valid?:boolean;error?:string;detail?:string};
+  training_progress?: {phase?:string;phrase_index?:number;phrase_total?:number;phrase?:string;valid_count?:number;detail?:string;voice_engine?:string;retry_samples_available?:boolean};
+  resistance_results?: Record<string, {captured?:boolean;is_verified?:boolean;similarity?:number;threshold?:number;best_match_id?:string;reason?:string;rms?:number;peak?:number;signal?:{seconds?:number;active_seconds?:number;active_fraction?:number;envelope_contrast_db?:number};focused_similarity_diagnostic_only?:number|null}>;
   is_completed?: boolean;
   waiting_for_user?: boolean;
   is_running?: boolean;
@@ -20,7 +24,7 @@ type Status = {
   instruction?: string;
   last_error?: string;
 };
-type Result = { success?: boolean; message?: string; error?: string; data?: unknown };
+type Result = { success?: boolean; in_progress?: boolean; message?: string; error?: string; data?: unknown; profile_updated?: boolean; greeting_spoken?: boolean; greeting_error?: string | null };
 type Props = { onClose: () => void; onComplete: () => void };
 type Device = { index: number; name: string; stable_id: string; hostapi_name: string; default_samplerate: number };
 type Devices = { inputs?: Device[]; outputs?: Device[]; default_input_id?: string | null };
@@ -59,6 +63,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [trainingJob, setTrainingJob] = useState(false);
   const [selected, setSelected] = useState<StageId>("welcome");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -111,12 +116,49 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   }, []);
 
   useEffect(() => {
+    const candidate = status?.identity_capture?.candidate;
+    if (candidate && !status?.identity_capture?.confirmed) {
+      // Propuesta de Whisper, nunca identidad confirmada sin pulsar el botón.
+      setTypedName(current => current || candidate);
+    }
+  }, [status?.identity_capture?.candidate, status?.identity_capture?.confirmed]);
+
+  useEffect(() => {
     if (!running) return;
+    let missed = 0;
     const timer = window.setInterval(() => {
-      request<Status>("/onboarding/status").then(value => setStatus(value)).catch(() => {});
-    }, 900);
+      request<Status>("/onboarding/status").then(value => {
+        missed = 0;
+        setStatus(value);
+      }).catch(() => {
+        // Un POST largo ya no debe perder cinco grabaciones. Si también
+        // falla el estado reiteradamente, informar caída del backend.
+        if (trainingJob && ++missed >= 8) {
+          setTrainingJob(false);
+          setRunning(false);
+          setError("Se perdió la comunicación con JARVIS durante el registro biométrico. Compruebe el backend; no reinicie ni repita las cinco frases antes de consultar el estado.");
+        }
+      });
+    }, 600);
     return () => window.clearInterval(timer);
-  }, [running]);
+  }, [running, trainingJob]);
+
+  useEffect(() => {
+    if (!trainingJob || !status) return;
+    if ((status.completed_steps || []).includes("biometric_training")) {
+      setTrainingJob(false);
+      setRunning(false);
+      setInfo("Las cinco muestras fueron inscritas correctamente. Puede continuar.");
+      void refresh(true);
+    } else if (
+      (status.failed_steps || []).includes("biometric_training")
+      && status.is_running === false
+    ) {
+      setTrainingJob(false);
+      setRunning(false);
+      setError(status.last_error || "El registro de voz falló. Revise el error de SpeechBrain.");
+    }
+  }, [trainingJob, status, refresh]);
 
   useEffect(() => {
     if (selected !== "microphone_setup") return;
@@ -129,7 +171,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       if (!active) return;
       setAudioDevices(devices);
       setAudioConfig(config);
-      setMicChoice(config.input_device_id || (config.input_device_mode === "auto" ? "auto" : "system"));
+      setMicChoice(config.input_device_mode === "auto" ? "auto" : config.input_device_mode === "system" ? "system" : (config.input_device_id || "auto"));
     }).catch(e => { if (active) setError(e instanceof Error ? e.message : "No se pudieron listar dispositivos."); })
       .finally(() => { if (active) setMicLoading(false); });
     return () => { active = false; };
@@ -176,7 +218,11 @@ export default function Onboarding({ onClose, onComplete }: Props) {
       const result = await request<Result>("/onboarding/identity/text", "POST", {name});
       if (!result.success) throw new Error(result.error || "No se pudo guardar su nombre.");
       await refresh(true);
-      setInfo("Identidad escrita registrada. No se ha realizado reconocimiento biométrico.");
+      if (result.greeting_spoken) {
+        setInfo("Nombre confirmado: " + name + ". JARVIS ya lo ha pronunciado y lo utilizará en las conversaciones. No se ha registrado biometría.");
+      } else {
+        setError("Nombre " + name + " guardado correctamente, pero JARVIS no pudo pronunciarlo: " + (result.greeting_error || "el motor de salida no confirmó audio") + ". Puede continuar sin borrar su identidad y revisar la voz antes del entrenamiento.");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo registrar su identidad.");
     } finally { setRunning(false); }
@@ -185,9 +231,9 @@ export default function Onboarding({ onClose, onComplete }: Props) {
   const confirmReady = async () => {
     if (acknowledging || !status?.waiting_for_user) return;
     setAcknowledging(true);
+    setInfo("Preparando el micrófono. Espere a que aparezca GRABANDO antes de decir su nombre.");
     try {
       await request("/onboarding/user_response", "POST");
-      setInfo("Confirmación enviada. Escuche la indicación de JARVIS y diga su nombre al comenzar la captura.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo confirmar.");
     } finally {
@@ -214,6 +260,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
 
   const executeStep = async () => {
     if (!status?.available || running || status.is_completed) return;
+    let startedBackground = false;
     setRunning(true);
     setError("");
     setInfo("");
@@ -223,8 +270,24 @@ export default function Onboarding({ onClose, onComplete }: Props) {
         const begun = await request<Result>("/onboarding/begin", "POST");
         if (!begun.success) throw new Error(begun.error || begun.message || "No fue posible iniciar.");
       }
-      const result = await request<Result>("/onboarding/step/" + selected, "POST");
+      const result = await request<Result>(
+        "/onboarding/step/" + selected
+          + (selected === "biometric_training" ? "?background=true" : ""),
+        "POST",
+      );
+      if (selected === "biometric_training" && result.in_progress) {
+        startedBackground = true;
+        setTrainingJob(true);
+        setInfo("JARVIS está realizando el entrenamiento y registrará su voz al terminar las cinco frases. La ventana seguirá mostrando el progreso.");
+        return;
+      }
       const current = await refresh(result.success === true);
+      if (selected === "identity" && result.error === "identity_confirmation_required") {
+        const proposed = current.identity_capture?.candidate;
+        if (proposed) setTypedName(value => value || proposed);
+        setInfo("JARVIS reconoció un nombre, pero necesita su confirmación. Revise el nombre en pantalla, corríjalo si corresponde y pulse «Confirmar nombre».");
+        return;
+      }
       if (!result.success || (current.failed_steps ?? []).includes(selected)) {
         throw new Error(result.error || "Esta etapa no se completó. Revise las indicaciones e inténtelo nuevamente.");
       }
@@ -232,7 +295,7 @@ export default function Onboarding({ onClose, onComplete }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo completar la etapa.");
     } finally {
-      setRunning(false);
+      if (!startedBackground) setRunning(false);
     }
   };
 
@@ -354,30 +417,80 @@ export default function Onboarding({ onClose, onComplete }: Props) {
             </div>
             {selected === "microphone_setup" && !status?.is_completed && <div className="onboard-device-panel">
               <div className="onboard-device-heading"><Mic size={15}/><strong>DISPOSITIVOS DE ENTRADA DETECTADOS</strong><span>{micLoading ? "CONSULTANDO" : audioDevices?.inputs?.length ?? 0} MICRÓFONOS</span></div>
-              <p>Seleccione su dispositivo real antes de la prueba. El sistema no escogerá el primero por usted.</p>
+              <p>JARVIS usa automáticamente la entrada predeterminada del sistema, sin preferir fabricantes. Puede escoger otro micrófono cuando lo necesite. La prueba confirma que llega señal y no modifica la voz ni el historial.</p>
               <div className="onboard-device-controls">
                 <select aria-label="Micrófono para JARVIS" value={micChoice} onChange={e => setMicChoice(e.target.value)} disabled={micLoading||running}>
                   <option value="" disabled>Seleccione un micrófono</option>
                   <option value="system">Predeterminado de Windows</option>
-                  <option value="auto">Selección automática actual</option>
+                  <option value="auto">Automático (predeterminado del sistema y recuperación)</option>
                   {(audioDevices?.inputs ?? []).map(d => <option key={d.stable_id} value={d.stable_id}>{d.name} · {d.hostapi_name} · {Math.round(d.default_samplerate)} Hz</option>)}
                 </select>
-                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_id || (audioConfig?.input_device_mode==="auto" ? "auto" : "system"))}>Aplicar elección</button>
+                <button type="button" onClick={applyMicrophone} disabled={micLoading||micTesting||running||!micChoice||micChoice === (audioConfig?.input_device_mode === "auto" ? "auto" : audioConfig?.input_device_mode === "system" ? "system" : (audioConfig?.input_device_id || "auto"))}>Aplicar elección</button>
               </div>
               <div className="onboard-device-test">
                 <button type="button" onClick={testSelectedMicrophone} disabled={micLoading||running||micTesting}>
-                  {micTesting ? "Capturando señal…" : "Probar micrófono actual (3 s)"}
+                  {micTesting ? "Capturando señal…" : "Comprobar señal de la entrada activa (3 s)"}
                 </button>
                 <small>Prueba independiente: funciona aunque esta etapa figure completada anteriormente. Hable al pulsar. No guarda audio ni borra el progreso.</small>
               </div>
               <small>El cambio solo se guardará si pulsa «Aplicar elección». La prueba del paso se ejecuta por separado y no recalibra AEC.</small>
             </div>}
-            {selected === "identity" && !completed.has("identity") && !status?.is_completed && <div className="onboard-device-panel">
-              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>IDENTIDAD SIN MICRÓFONO</strong></div>
-              <p>Si JARVIS no entiende su voz, escriba su nombre. La identidad escrita no confirma biometría.</p>
+            {selected === "biometric_training" && status?.training_progress && status.training_progress.phrase_index !== undefined && status.training_progress.phrase_index > 0 && <div className="onboard-device-panel" role="status" aria-live="polite">
+              <div className="onboard-device-heading"><Mic size={15}/><strong>ENTRENAMIENTO · FRASE {status.training_progress.phrase_index} DE {status.training_progress.phrase_total ?? 5}</strong></div>
+              <p>{status.user_name ? status.user_name + ", " : ""}{status.training_progress.phase === "speaking"
+                ? "escuche a JARVIS antes de hablar."
+                : status.training_progress.phase === "recording"
+                  ? "GRABANDO · Repita ahora la frase durante cinco segundos."
+                  : status.training_progress.phase === "captured"
+                    ? "Frase recibida. Preparando la siguiente."
+                    : status.training_progress.phase === "enrolling"
+                      ? "Registrando las muestras recibidas."
+                      : status.training_progress.phase === "error"
+                        ? "La etapa se detuvo para evitar grabar a ciegas."
+                        : "Estado del entrenamiento."}</p>
+              <p><strong>«{status.training_progress.phrase || "Esperando frase"}»</strong></p>
+              <small>Muestras recibidas: {status.training_progress.valid_count ?? 0} / 5{status.training_progress.voice_engine ? " · Voz utilizada: " + status.training_progress.voice_engine : ""}</small>
+              {status.training_progress.retry_samples_available && <p>Las cinco grabaciones están conservadas temporalmente en la memoria de JARVIS. Si falla la inscripción, pulse «Ejecutar esta etapa» para reintentar solamente el registro, sin volver a grabar.</p>}
+              {status.training_progress.detail && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/>{status.training_progress.detail}</div>}
+            </div>}
+            {selected === "resistance_tests" && status?.resistance_results && Object.keys(status.resistance_results).length > 0 && <div className="onboard-device-panel" role="status">
+              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>RESULTADO DE VERIFICACIÓN DE VOZ</strong></div>
+              {Object.entries(status.resistance_results).map(([key, sample]) =>
+                <p key={key}><strong>{key === "sample_1" ? "Muestra 1" : key === "sample_2" ? "Muestra 2" : key}</strong>{" · "}
+                  {sample.captured === false ? "Sin audio válido: " + (sample.reason ?? "no detectado")
+                    : sample.similarity != null && sample.threshold != null
+                      ? "Similitud " + sample.similarity.toFixed(3) + " / umbral " + sample.threshold.toFixed(3)
+                        + " · " + (sample.is_verified ? "Identidad confirmada" : "No confirmada")
+                      : sample.is_verified ? "Identidad confirmada" : "No confirmada"}
+                  {sample.signal && <small> · Variación de señal: {sample.signal.active_seconds?.toFixed(2) ?? "?"} s de {sample.signal.seconds?.toFixed(2) ?? "?"} s (estimación por energía; no identifica voz)</small>}
+                  {sample.focused_similarity_diagnostic_only != null && <small> · Similitud de recorte experimental: {sample.focused_similarity_diagnostic_only.toFixed(3)} (solo diagnóstico; no autoriza identidad)</small>}
+                </p>
+              )}
+              <small>Estas cifras no son grabaciones de voz. El perfil biométrico original permanece guardado y no se modifica en esta prueba.</small>
+            </div>}
+            {selected === "identity" && running && status?.capture_diagnostics?.phase === "recording" && <div className="onboard-alert onboard-recording" role="status" aria-live="assertive"><Mic size={18}/><strong>● GRABANDO · DIGA SU NOMBRE AHORA</strong></div>}
+            {selected === "identity" && status?.capture_diagnostics?.error && <div className="onboard-alert error" role="status">
+              <AlertTriangle size={17}/>
+              <span>
+                Diagnóstico de micrófono: {status.capture_diagnostics.source || "sin fuente"} ·
+                dispositivo {status.capture_diagnostics.device_index ?? "Windows"} ·
+                RMS {status.capture_diagnostics.rms ?? "sin audio"} ·
+                pico {status.capture_diagnostics.peak ?? "sin audio"}.
+                {status.capture_diagnostics.detail && " " + status.capture_diagnostics.detail}
+              </span>
+            </div>}
+            {selected === "identity" && <div className="onboard-device-panel">
+              <div className="onboard-device-heading"><ShieldCheck size={15}/><strong>CONFIRMACIÓN DE IDENTIDAD</strong></div>
+              {status?.user_name && <p>Nombre guardado actualmente: <strong>{status.user_name}</strong>. Puede corregirlo aquí sin reiniciar el resto de la configuración.</p>}
+              {status?.identity_capture && !status.identity_capture.confirmed && <p>
+                Reconocimiento anterior: «{status.identity_capture.transcription||"Sin transcripción"}».
+                {status.identity_capture.candidate ? " Propuesta: "+status.identity_capture.candidate+"." : " No fue reconocido un nombre fiable."}
+                {" "}No se guardará hasta que usted lo confirme.
+              </p>}
+              <p>Escriba y confirme el nombre con el que JARVIS debe dirigirse a usted. No implica registro biométrico.</p>
               <div className="onboard-device-controls">
-                <input type="text" maxLength={80} value={typedName} placeholder="Nombre para JARVIS" onChange={e=>setTypedName(e.target.value)} disabled={running}/>
-                <button type="button" onClick={saveTypedIdentity} disabled={running||blocked||typedName.trim().length<2||status?.status==="failed"}>Guardar identidad</button>
+                <input type="text" maxLength={80} value={typedName} placeholder="Escriba aquí su nombre correcto" onChange={e=>setTypedName(e.target.value)} disabled={running}/>
+                <button type="button" onClick={saveTypedIdentity} disabled={running||blocked||typedName.trim().length<2||status?.status==="failed"}>{completed.has("identity")?"Corregir nombre":"Confirmar nombre"}</button>
               </div>
             </div>}
             {!status?.is_completed && <div className="onboard-safety">
@@ -385,22 +498,22 @@ export default function Onboarding({ onClose, onComplete }: Props) {
                 ? "Esta etapa usa dispositivos de audio y puede capturar su voz. Solo comenzará al pulsar «Ejecutar esta etapa»."
                 : "El onboarding no modifica dispositivos al abrirse. Esta etapa puede reproducir la voz de JARVIS solamente al ejecutarla."}</span>
             </div>}
-            {running && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
+            {(running || (selected === "biometric_training" && failed.has("biometric_training"))) && status?.instruction && <div className="onboard-live" role="status" aria-live="polite">
               <span><Radio size={13}/> INSTRUCCIÓN EN CURSO</span>
               <p>{status.instruction}</p>
-              {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Estoy listo para responder <Check size={14}/></button>}
+              {status.waiting_for_user && <button type="button" onClick={confirmReady} disabled={acknowledging}>Empezar grabación de nombre (7 s) <Mic size={14}/></button>}
             </div>}
             {status?.status === "failed" && <div className="onboard-alert onboard-recover-note" role="status">
               <ShieldCheck size={17}/><span>JARVIS conserva {completed.size} etapas de una configuración anterior que se interrumpió. Puede recuperarlas sin reiniciar el asistente ni volver a calibrar sus dispositivos.</span>
             </div>}
             {loading && <div className="onboard-alert"><LoaderCircle size={17} className="onboard-spin"/> Consultando estado guardado…</div>}
             {!!error && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{error}</span></div>}
-            {!error && status?.last_error && running && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
+            {!error && status?.last_error && (running || failed.has(selected)) && <div className="onboard-alert error" role="alert"><AlertTriangle size={17}/> <span>{status.last_error}</span></div>}
             {!!info && !error && <div className="onboard-alert success"><ShieldCheck size={17}/><span>{info}</span></div>}
             {running && status?.waiting_for_user && !status.instruction && <div className="onboard-ready-panel">
               <p>JARVIS está esperando su confirmación para continuar con el registro de identidad.</p>
               <button type="button" onClick={confirmReady} disabled={acknowledging}>
-                <Check size={16}/> Estoy listo para responder
+                <Mic size={16}/> Empezar grabación de nombre (7 s)
               </button>
             </div>}
             {!loading && <div className="onboard-actions">

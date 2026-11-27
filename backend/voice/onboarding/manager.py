@@ -72,17 +72,63 @@ class OnboardingManager:
         self._waiting_for_user = False
         self._last_instruction: str = ""
         self._last_setup_error: str = ""
+        # Diagnóstico no sensible de captura (sin guardar PCM).
+        self._last_capture_info: dict[str, Any] = {}
+        # Progreso efímero de las cinco frases. Solo metadatos visibles;
+        # nunca almacenar muestras PCM del entrenamiento en el estado UI.
+        self._training_progress: dict[str, Any] = {}
+        # Reutilización SOLO en RAM durante el proceso actual: evita
+        # volver a pronunciar cinco frases si falla la inscripción del
+        # modelo tras una captura válida. Nunca se escribe PCM a disco.
+        self._pending_biometric_samples: tuple[str, list[np.ndarray]] | None = None
     
-    async def _speak(self, text: str) -> None:
-        """Hace que JARVIS hable usando el VoiceManager."""
-        if self._voice_manager and hasattr(self._voice_manager, 'speak_text'):
+    async def _speak(self, text: str) -> bool:
+        """Reproduce el TTS real sin bloquear el backend; comunica fallos."""
+        if self._voice_manager and hasattr(self._voice_manager, "speak_text"):
             try:
-                # speak_text es síncrono, lo ejecutamos en un thread separado
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, self._voice_manager.speak_text, text)
+                # El método puede devolver None en dobles de pruebas
+                # antiguos; solo False explícito es fallo de playback.
+                voice = self._voice_manager
+                provider = getattr(getattr(voice, "config", None), "tts_provider", "")
+                # El usuario eligió Fish: durante el onboarding no cambiar
+                # silenciosamente a Edge/Piper (otra voz). Si Fish falla,
+                # comunicar el error y dejar que el usuario decida.
+                fish_only = getattr(voice, "speak_text_strict_fish", None)
+                if provider == "fish" and callable(fish_only):
+                    played = await asyncio.to_thread(fish_only, text)
+                else:
+                    played = await asyncio.to_thread(voice.speak_text, text)
+                if played is False:
+                    reason = str(getattr(voice, "_last_error", "TTS falló"))
+                    if provider == "fish":
+                        self._show_error(
+                            "Fish Audio no pudo reproducir la indicación: "
+                            + reason + ". No se cambió a otra voz."
+                        )
+                    else:
+                        self._show_error(
+                            "No se pudo reproducir la voz de JARVIS: " + reason
+                        )
+                    return False
+                if self._training_progress:
+                    if provider == "fish" and callable(fish_only):
+                        # Se reprodujo con motor estricto, no leer el
+                        # último motor (posiblemente Edge) del fallback.
+                        self._training_progress["voice_engine"] = "fish-audio"
+                    else:
+                        pick = getattr(voice, "_pick_tts", None)
+                        if callable(pick):
+                            engine = pick()
+                            active = getattr(engine, "active", engine)
+                            self._training_progress["voice_engine"] = str(
+                                getattr(active, "name", type(active).__name__)
+                            )
+                return True
             except Exception as exc:
-                # Si falla el TTS, continuar sin voz
-                print(f"Warning: TTS failed during onboarding: {exc}")
+                self._show_error(f"TTS del onboarding falló: {exc}")
+                return False
+        self._show_error("No está disponible el motor de voz de JARVIS.")
+        return False
     
     async def _transcribe_audio(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
         """Transcribe audio a texto usando STT."""
@@ -99,7 +145,9 @@ class OnboardingManager:
             )
             return text.strip()
         except Exception as exc:
-            print(f"Warning: STT failed during onboarding: {exc}")
+            detail = f"{type(exc).__name__}: {str(exc)[:220]}"
+            self._last_capture_info["stt_error"] = detail
+            self._show_error(f"Whisper no pudo transcribir la muestra: {detail}")
             return ""
     
     async def _wait_for_user_response(self, timeout: float = 30.0) -> bool:
@@ -172,12 +220,25 @@ class OnboardingManager:
         remuestreando después. Nunca cambia dispositivos ni AEC.
         """
         manager = self._audio_manager
+        self._last_capture_info = {
+            "requested_seconds": float(duration),
+            "sample_rate": int(sample_rate),
+            "require_voice": bool(require_voice),
+            "phase": "preparing",
+        }
         if manager is None:
+            self._last_capture_info["error"] = "audio_manager_unavailable"
             self._show_error("El motor de audio no está disponible.")
             return None
         try:
             stream = getattr(manager, "_stream", None)
-            if stream is not None and bool(getattr(stream, "active", False)):
+            active = stream is not None and bool(getattr(stream, "active", False))
+            self._last_capture_info["device_index"] = getattr(manager, "input_device", None)
+            self._last_capture_info["source"] = "active_stream" if active else "native_capture"
+            if active:
+                # Captura compartida: no competir con VoiceManager por
+                # la misma interfaz WASAPI/PortAudio.
+                self._last_capture_info["phase"] = "recording"
                 audio = await asyncio.to_thread(
                     manager.record_from_active_capture, duration
                 )
@@ -191,37 +252,74 @@ class OnboardingManager:
                 if native_sr < 8000:
                     raise RuntimeError("Frecuencia nativa de micrófono inválida")
 
-                def capture() -> np.ndarray:
-                    recording = sd.rec(
-                        max(1, int(native_sr * duration)),
-                        samplerate=native_sr,
-                        channels=1,
-                        dtype="float32",
-                        device=device,
-                    )
-                    sd.wait()
-                    return np.asarray(recording, dtype=np.float32).reshape(-1)
+                def capture() -> tuple[np.ndarray, int]:
+                    # Restaurar primero la ruta mono/16k que el onboarding
+                    # utilizaba cuando SÍ capturaba. Dispositivos que solo
+                    # soportan 48k pasan a su frecuencia nativa una vez.
+                    rates = [sample_rate]
+                    if native_sr != sample_rate:
+                        rates.append(native_sr)
+                    errors: list[str] = []
+                    for rate in rates:
+                        try:
+                            recording = sd.rec(
+                                max(1, int(rate * duration)),
+                                samplerate=rate,
+                                channels=1,
+                                dtype="float32",
+                                device=device,
+                            )
+                            sd.wait()
+                            return np.asarray(recording, dtype=np.float32).reshape(-1), rate
+                        except Exception as exc:
+                            errors.append(f"{rate} Hz: {type(exc).__name__} {str(exc)[:140]}")
+                            try:
+                                sd.stop()
+                            except Exception:
+                                pass
+                    raise RuntimeError("No se pudo grabar en mono: " + "; ".join(errors))
 
-                audio = await asyncio.to_thread(capture)
-                input_rate = native_sr
+                self._last_capture_info["phase"] = "recording"
+                audio, input_rate = await asyncio.to_thread(capture)
 
             if input_rate != sample_rate:
                 audio = manager._resample(audio, input_rate, sample_rate)
             audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+            finite = bool(audio.size and np.all(np.isfinite(audio)))
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if finite else 0.0
+            peak = float(np.max(np.abs(audio))) if finite else 0.0
+            self._last_capture_info.update({
+                "source_sample_rate": int(input_rate),
+                "samples": int(audio.size),
+                "rms": round(rms, 6),
+                "peak": round(peak, 6),
+                "valid": False,
+            })
             if not self._validate_audio_quality(
                 audio, sample_rate, require_voice=require_voice
             ):
-                rms = float(np.sqrt(np.mean(audio.astype(np.float64)**2))) if audio.size else 0.0
+                reason = (
+                    "Se recibió audio sin voz suficiente"
+                    if finite else "El micrófono no entregó muestras válidas"
+                )
+                self._last_capture_info["error"] = "invalid_signal"
+                self._last_capture_info["phase"] = "invalid"
                 self._show_error(
-                    f"Captura recibida, pero sin voz suficiente (RMS {rms:.4f}). "
-                    "Compruebe el micrófono activo y hable durante la grabación."
-                    if require_voice else "No se recibieron muestras de micrófono válidas."
+                    f"{reason} del dispositivo {getattr(manager, 'input_device', 'predeterminado')}: "
+                    f"RMS {rms:.5f}, pico {peak:.5f}, muestras {audio.size}, "
+                    f"fuente {self._last_capture_info['source']}. "
+                    "Hable mientras la pantalla muestre GRABANDO."
                 )
                 return None
+            self._last_capture_info["valid"] = True
+            self._last_capture_info["phase"] = "completed"
             return audio
         except Exception as exc:
+            self._last_capture_info["error"] = type(exc).__name__
+            self._last_capture_info["phase"] = "error"
+            self._last_capture_info["detail"] = str(exc)[:240]
             self._show_error(
-                f"Fallo al capturar audio del micrófono seleccionado: {exc}"
+                f"No se pudo capturar desde el micrófono seleccionado: {exc}"
             )
             return None
 
@@ -272,9 +370,23 @@ class OnboardingManager:
             await self._run_resistance_tests_step()
             await self._run_diagnostics_step()
             await self._run_completion_step()
-            
+
+            # La ruta antigua de onboarding completo también debe
+            # respetar el contrato del endpoint /onboarding/finish:
+            # no declarar éxito si falló alguna etapa o no abrió el mic.
+            incomplete = [
+                step.value for step in OnboardingStep
+                if step not in self._state_manager.state.completed_steps
+            ]
+            if incomplete or self._state_manager.state.failed_steps:
+                return OnboardingResult(
+                    success=False,
+                    message="Onboarding incompleto: faltan etapas verificadas",
+                    error=", ".join(incomplete) or "failed_steps",
+                )
+
             self._state_manager.complete_onboarding()
-            
+
             return OnboardingResult(
                 success=True,
                 message="Onboarding completed successfully",
@@ -341,15 +453,21 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        # Capturar audio del usuario diciendo su nombre
-        self._show_instruction("Perfecto, ahora di tu nombre...")
-        await self._speak("Perfecto, ahora di tu nombre.")
-        
-        # Capturar audio real
-        audio = await self._capture_audio_sample(duration=5.0, sample_rate=16000)
-        
+        # Tras pulsar «Estoy listo», grabar SIN otra frase TTS.
+        # Antes, JARVIS decía «Perfecto, ahora di tu nombre», y el
+        # usuario hablaba durante el TTS, antes de que se abriera la
+        # grabación. Mostrar GRABANDO sin bloquear con reproducción.
+        self._show_instruction(
+            "GRABANDO · Diga su nombre ahora, señor. "
+            "Dispone de 7 segundos; no hay ninguna voz de JARVIS sonando."
+        )
+        audio = await self._capture_audio_sample(duration=7.0, sample_rate=16000)
+
         if audio is None:
-            self._show_error("No pude capturar tu voz. Por favor, inténtalo de nuevo.")
+            # No sobrescribir el error real (RMS, dispositivo o PortAudio)
+            # con el antiguo mensaje genérico «No pude capturar tu voz».
+            if not self._last_setup_error:
+                self._show_error("La captura no entregó una muestra válida.")
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
@@ -357,74 +475,108 @@ class OnboardingManager:
         transcribed_text = await self._transcribe_audio(audio, sample_rate=16000)
         
         if not transcribed_text:
-            self._show_error("No pude entender lo que dijiste. Por favor, inténtalo de nuevo.")
+            if not self._last_capture_info.get("stt_error"):
+                self._show_error(
+                    "No hubo una transcripción reconocible. "
+                    "Puede volver a decir su nombre o escribirlo en pantalla."
+                )
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
             return
         
-        # Extraer nombre del texto transcrito
-        # Buscar patrones como "me llamo X", "soy X", "mi nombre es X", o simplemente "X"
+        # IMPORTANTE: un resultado de STT nunca es identidad confirmada.
+        # Guardar solo la propuesta, para que el usuario pueda corregirla
+        # desde React antes de incorporar un nombre al estado persistente.
         user_name = self._extract_name_from_text(transcribed_text)
-        
+        self._state_manager.set_test_result("identity_capture", {
+            "transcription": transcribed_text[:200],
+            "candidate": user_name,
+            "confirmed": False,
+            "source": "stt",
+        })
+        if user_name:
+            self._state_manager.clear_step_failure(OnboardingStep.IDENTITY)
+            self._show_instruction(
+                f"He entendido «{user_name}». Por favor, confirme o corrija "
+                "su nombre en la pantalla para que pueda dirigirme a usted "
+                "correctamente."
+            )
+            # Voz explícita de la PROPUESTA; solo la confirmación de UI
+            # tiene permiso de actualizar perfil y memoria conversacional.
+            await self._speak(
+                f"He entendido {user_name}. ¿Es correcto, señor? "
+                "Confirme el nombre en pantalla."
+            )
+        else:
+            self._show_instruction(
+                f"Señor, el reconocimiento transcribió «{transcribed_text[:120]}». "
+                "No parece un nombre. Escríbalo en la pantalla para continuar."
+            )
+            self._show_error(
+                "La transcripción no contiene un nombre fiable. "
+                "Escriba y confirme su nombre; no se guardará texto ambiguo."
+            )
+        # La propuesta reconocida es un paso PENDIENTE de confirmación,
+        # no una prueba STT fallida. No borrar nombre ni declarar completo.
         if not user_name:
-            self._show_error(f"No pude identificar tu nombre en: '{transcribed_text}'. Por favor, inténtalo de nuevo.")
             self._state_manager.mark_step_failed(OnboardingStep.IDENTITY)
-            return
-        
-        # La identidad de onboarding NO debe crear otro user_id y perder
-        # contexto/permisos: conservar el perfil local usado por VoiceManager.
-        voice_config = getattr(self._voice_manager, "config", None)
-        user_id = (
-            getattr(voice_config, "user_id", None)
-            or self._state_manager.state.user_id
-            or "default"
-        )
-        self._state_manager.set_user_info(user_name, user_id)
-        
-        greeting_message = (
-            f"Es un placer, señor {user_name}. Su identidad ha quedado registrada. "
-            "El reconocimiento biométrico es opcional y puede realizarlo cuando prefiera."
-        )
-        self._show_instruction(greeting_message)
-        await self._speak(greeting_message)
-        
-        self._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
-    
+
     def _extract_name_from_text(self, text: str) -> str | None:
-        """Extrae el nombre del usuario del texto transcrito."""
-        text = text.strip()
-        text_lower = text.lower()
-        
-        # Patrones comunes para extraer nombres
-        patterns = [
-            r"me llamo\s+([a-záéíóúñ]+)",
-            r"soy\s+([a-záéíóúñ]+)",
-            r"mi nombre es\s+([a-záéíóúñ]+)",
-            r"me dice\s+([a-záéíóúñ]+)",
-            r"soy el\s+([a-záéíóúñ]+)",
-            r"soy la\s+([a-záéíóúñ]+)",
-        ]
-        
+        """Extrae una propuesta de nombre, nunca la confirma.
+
+        Solo acepta 1-3 palabras o expresiones de identidad reconocibles;
+        descarta interrogaciones/palabras de relleno, p. ej. «como¿».
+        """
         import re
-        for pattern in patterns:
-            match = re.search(pattern, text_lower)
-            if match:
-                name = match.group(1).capitalize()
-                return name
-        
-        # Si no hay patrón, asumir que el texto es el nombre
-        # Filtrar palabras comunes que no son nombres
-        common_words = {"hola", "buenos", "buenas", "días", "tardes", "noches", "jarvis", "por", "favor"}
-        words = text.split()
-        for word in words:
-            word_clean = word.strip(".,!?;:").lower()
-            if word_clean not in common_words and len(word_clean) > 1:
-                return word_clean.capitalize()
-        
-        return None
-    
+        import unicodedata
+
+        clean = text.strip().strip("¡!¿?.,:; ").strip()
+        normalized = "".join(
+            c for c in unicodedata.normalize("NFKD", clean.casefold())
+            if not unicodedata.combining(c)
+        )
+        if not normalized:
+            return None
+
+        stop = {
+            "como", "que", "quien", "cuando", "donde", "porque", "por",
+            "favor", "hola", "jarvis", "oye", "si", "no", "bueno",
+            "listo", "gracias", "perdon", "escucha", "escuchame",
+            "nombre", "llamo", "dime", "digo", "soy", "yo", "aqui",
+            "esta", "estas", "me", "de", "el", "la", "un", "una",
+        }
+        prefix = re.match(
+            r"^(?:(?:me llamo|mi nombre es|me dicen|me dice|soy)\s+)(.+)$",
+            normalized,
+        )
+        if prefix:
+            normalized = prefix.group(1).strip()
+        words = normalized.split()
+        if not 1 <= len(words) <= 3:
+            return None
+        if any(word in stop or not re.fullmatch(r"[a-z]+", word) for word in words):
+            return None
+        if len(words[0]) < 2:
+            return None
+        return " ".join(word.capitalize() for word in words)
+
     async def _run_biometric_training_step(self) -> None:
         """Paso 3: Entrenamiento biométrico con audio real y personalidad de JARVIS."""
         self._state_manager.update_step(OnboardingStep.BIOMETRIC_TRAINING)
+
+        user_id = self._state_manager.state.user_id or "default"
+        pending = self._pending_biometric_samples
+        if pending is not None and pending[0] == user_id:
+            self._training_progress.update({
+                "phase": "enrolling", "valid_count": len(pending[1]),
+                "retry_samples_available": True,
+            })
+            self._show_instruction(
+                "Las cinco frases ya fueron capturadas. Reintentando solo "
+                "el registro biométrico, sin volver a abrir el micrófono."
+            )
+            await self._register_biometric_samples(pending[1], 16000)
+            return
+
         biometric_message = (
             "Excelente. Ahora viene la parte más importante: voy a aprender a reconocer tu voz.\n\n"
             "Te voy a pedir que repitas algunas frases que te diré. "
@@ -436,8 +588,18 @@ class OnboardingManager:
         self._update_progress(30, "Entrenamiento biométrico")
         
         # Hacer que JARVIS hable
-        await self._speak(biometric_message)
-        
+        if (await self._speak(biometric_message)) is False:
+            self._show_instruction(
+                "No se pudo reproducir la explicación del entrenamiento. "
+                "Revise la salida de voz antes de empezar las cinco frases."
+            )
+            self._training_progress = {
+                "phase": "error", "phrase_index": 0, "phrase_total": 5,
+                "detail": self._last_setup_error,
+            }
+            self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
+            return
+
         if self._speaker_verifier is None:
             self._show_error("Speaker verification not available")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
@@ -448,6 +610,36 @@ class OnboardingManager:
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
             return
         
+        # Verificar que ECAPA-TDNN puede cargar ANTES de pedir cinco
+        # grabaciones. La primera descarga/carga de SpeechBrain puede
+        # fallar por versiones, permisos de cache o memoria. Así el
+        # usuario no tiene que repetir cinco frases inútilmente.
+        load_model = getattr(self._speaker_verifier, "_load_model", None)
+        if callable(load_model):
+            self._training_progress = {
+                "phase": "preparing_model", "phrase_index": 0,
+                "phrase_total": 5, "valid_count": 0,
+            }
+            self._show_instruction(
+                "Preparando el modelo biométrico ECAPA-TDNN. "
+                "Todavía no hable; JARVIS avisará cuando comience la frase 1."
+            )
+            try:
+                await asyncio.to_thread(load_model)
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {str(exc)[:350]}"
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    "No pude preparar SpeechBrain para registrar su voz. "
+                    f"{detail}. No se solicitó ninguna grabación."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
         # Frases para entrenamiento
         phrases = [
             "Hola JARVIS, soy yo.",
@@ -459,78 +651,160 @@ class OnboardingManager:
         
         audio_samples = []
         sample_rate = 16000
-        
+        name = (self._state_manager.state.user_name or "").strip()
+        address = f"{name}, " if name else "Señor, "
+
         for i, phrase in enumerate(phrases):
-            instruction = (
-                f"Frase {i+1} de {len(phrases)}: Por favor, repite exactamente:\n"
-                f"'{phrase}'\n\n"
-                "Tienes unos segundos para hablar. ¡Adelante!"
+            self._training_progress = {
+                "phase": "speaking", "phrase_index": i + 1,
+                "phrase_total": len(phrases), "phrase": phrase,
+                "valid_count": len(audio_samples),
+            }
+            self._show_instruction(
+                f"{address}frase {i+1} de {len(phrases)}. "
+                f"Escuche primero a JARVIS: «{phrase}». "
+                "Espere a que termine de hablar; después aparecerá GRABANDO."
             )
-            self._show_instruction(instruction)
-            self._update_progress(30 + (i / len(phrases)) * 20, f"Frase {i+1}/{len(phrases)}")
-            
-            # Hacer que JARVIS diga la frase
-            await self._speak(f"Repite: {phrase}")
-            
-            # Esperar un momento para que el usuario se prepare
-            await asyncio.sleep(2)
-            
-            # Capturar audio real
-            audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
-            
+            self._update_progress(
+                30 + (i / len(phrases)) * 20,
+                f"Frase {i+1}/{len(phrases)}: anunciando",
+            )
+
+            # No grabar a ciegas: si no sonó la explicación, el usuario
+            # no sabe qué debe repetir. El fallo se muestra y la etapa
+            # se puede reintentar sin borrar identidad ni memoria.
+            spoken = await self._speak(
+                f"{address}repita después de escucharme. Frase {i+1}: {phrase}"
+            )
+            if spoken is False:
+                detail = self._last_setup_error or "No se reprodujo audio."
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    f"No pude pronunciar la frase {i+1}/{len(phrases)}. "
+                    f"{detail} No se grabó nada; no tiene que adivinar la frase."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
+            self._training_progress["phase"] = "recording"
+            self._show_instruction(
+                f"GRABANDO · {name + ', ' if name else 'Señor, '}"
+                f"repita AHORA la frase {i+1}/{len(phrases)}: «{phrase}». "
+                "Tiene cinco segundos."
+            )
+            audio = await self._capture_audio_sample(
+                duration=5.0, sample_rate=sample_rate
+            )
             if audio is None:
-                self._show_error(f"No pude capturar la frase {i+1}. Por favor, inténtalo de nuevo.")
-                # Reintentar una vez
-                await asyncio.sleep(1)
-                audio = await self._capture_audio_sample(duration=5.0, sample_rate=sample_rate)
-                if audio is None:
-                    self._show_error(f"No pude capturar la frase {i+1} después de reintentar")
-                    continue
-            
+                detail = (
+                    self._last_setup_error or
+                    "No se recibió una señal de voz válida."
+                )
+                self._training_progress.update({
+                    "phase": "error", "detail": detail,
+                })
+                self._show_error(
+                    f"Falló la captura de la frase {i+1}/{len(phrases)}. "
+                    f"{detail} El entrenamiento se detuvo para que pueda "
+                    "corregir la entrada antes de reintentar."
+                )
+                self._state_manager.mark_step_failed(
+                    OnboardingStep.BIOMETRIC_TRAINING
+                )
+                return
+
             audio_samples.append(audio)
-            self._show_instruction(f"✓ Frase {i+1} capturada correctamente. ¡Perfecto!")
-            await asyncio.sleep(1)
-        
-        # Verificar que tenemos suficientes muestras válidas
-        if len(audio_samples) < 3:
-            self._show_error("No pude capturar suficientes frases. Por favor, inténtalo de nuevo.")
+            self._training_progress.update({
+                "phase": "captured", "valid_count": len(audio_samples),
+            })
+            self._show_instruction(
+                f"Frase {i+1}/{len(phrases)} recibida, {name or 'señor'}. "
+                "JARVIS continuará con la siguiente frase."
+            )
+
+        # Se solicitaron cinco frases: no inscribir perfil parcial como
+        # si fuera el entrenamiento completo de cinco muestras.
+        if len(audio_samples) != len(phrases):
+            self._show_error("Entrenamiento incompleto: faltan frases de voz.")
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
             return
-        
-        # Registrar hablante
+
+        self._training_progress.update({"phase": "enrolling"})
+
+        # Guardar muestras únicamente en memoria hasta que el modelo
+        # confirme la inscripción, para poder reintentar esta operación.
+        self._pending_biometric_samples = (user_id, audio_samples)
+        await self._register_biometric_samples(audio_samples, sample_rate)
+
+    async def _register_biometric_samples(
+        self, audio_samples: list[np.ndarray], sample_rate: int
+    ) -> None:
+        """Inscripción ECAPA con muestras capturadas, sin nueva grabación."""
+        name = (self._state_manager.state.user_name or "").strip()
+        user_id = self._state_manager.state.user_id or "default"
+        self._training_progress.update({
+            "phase": "enrolling", "valid_count": len(audio_samples),
+            "retry_samples_available": True,
+        })
         try:
-            speaker_id = f"speaker_{self._state_manager.state.user_id}"
-            self._speaker_verifier.register_speaker(
+            speaker_id = f"speaker_{user_id}"
+            speaker_embedding = await asyncio.to_thread(
+                self._speaker_verifier.register_speaker,
                 speaker_id=speaker_id,
                 audio_samples=audio_samples,
                 sample_rate=sample_rate,
             )
-            
-            # Crear perfil
+
             if self._speaker_profile_manager:
                 self._speaker_profile_manager.create_profile(
                     speaker_id=speaker_id,
-                    name=self._state_manager.state.user_name or "Usuario",
+                    name=name or "Usuario",
                     is_primary=True,
                 )
-            
+
             self._state_manager.set_primary_speaker(speaker_id)
             self._state_manager.add_registered_speaker(speaker_id)
-            
+            self._pending_biometric_samples = None
+            self._training_progress.update({
+                "phase": "completed", "retry_samples_available": False,
+            })
+            self._state_manager.set_test_result("biometric_training_result", {
+                "registered": True,
+                "samples": int(speaker_embedding.sample_count),
+            })
+            self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
+
             success_message = (
-                f"¡Excelente trabajo! He aprendido a reconocer tu voz con "
-                f"{len(audio_samples)} muestras. Tu perfil biométrico está listo y seguro.\n\n"
-                "Ahora puedo identificarte y responder solo a ti."
+                f"Excelente, {name or 'señor'}. He registrado su voz con "
+                f"{speaker_embedding.sample_count} muestras válidas. "
+                "Su perfil biométrico quedó guardado para las verificaciones "
+                "de voz de JARVIS."
             )
             self._show_instruction(success_message)
+            # El registro ya se guardó: si el TTS de confirmación falla,
+            # mostrar la incidencia sin deshacer la inscripción.
             await self._speak(success_message)
-            
-            self._state_manager.mark_step_completed(OnboardingStep.BIOMETRIC_TRAINING)
-        
         except Exception as exc:
-            self._show_error(f"Error durante el entrenamiento biométrico: {exc}")
+            detail = f"{type(exc).__name__}: {str(exc)[:350]}"
+            self._training_progress.update({
+                "phase": "error", "detail": detail,
+                "retry_samples_available": self._pending_biometric_samples is not None,
+            })
+            self._state_manager.set_test_result(
+                "biometric_training_last_error",
+                {"stage": "enrolling", "detail": detail[:350]},
+            )
+            self._show_error(
+                "Las cinco muestras llegaron, pero falló el registro ECAPA-TDNN: "
+                f"{detail}. Si JARVIS sigue abierto, puede reintentar "
+                "solo la inscripción sin repetir las frases."
+            )
             self._state_manager.mark_step_failed(OnboardingStep.BIOMETRIC_TRAINING)
-    
+
     async def _run_microphone_setup_step(self) -> None:
         """Primero verificar entrada actual, sin escoger el primer micrófono.
 
@@ -724,9 +998,11 @@ class OnboardingManager:
         self._state_manager.mark_step_completed(OnboardingStep.ENVIRONMENTAL_CALIBRATION)
     
     async def _run_wake_word_setup_step(self) -> None:
-        """Comprueba pronunciación transcrita; no finge wake engine probado."""
-        import re
-        import unicodedata
+        """Comprueba STT + detector wake REAL usado por VoiceManager.
+
+        No confunde esta comprobación guiada con una captura wake continua
+        extremo a extremo; esta se valida durante conversación normal.
+        """
 
         step = OnboardingStep.WAKE_WORD_SETUP
         self._state_manager.update_step(step)
@@ -762,17 +1038,20 @@ class OnboardingManager:
                 continue
             recognized = await self._transcribe_audio(audio, sample_rate=16000)
             transcriptions.append(recognized)
-            simplified = "".join(
-                c for c in unicodedata.normalize("NFKD", recognized.lower())
-                if not unicodedata.combining(c)
-            )
-            if re.search(r"\b(?:jarvis|yarvis)\b", simplified):
-                successful += 1
+            detector = getattr(self._voice_manager, "_wake", None)
+            if detector is not None and callable(getattr(detector, "check", None)):
+                if detector.check(recognized):
+                    successful += 1
 
         detection_rate = successful / attempts
         self._state_manager.set_test_result("wake_word_setup", {
-            "check_type": "stt_transcription",
-            "wake_engine_verified": False,
+            "check_type": "guided_stt_plus_real_wake_detector",
+            "wake_engine_verified": bool(
+                callable(getattr(
+                    getattr(self._voice_manager, "_wake", None), "check", None
+                ))
+            ),
+            "live_wake_stream_verified": False,
             "detection_rate": detection_rate,
             "successful_detections": successful,
             "total_attempts": attempts,
@@ -781,9 +1060,9 @@ class OnboardingManager:
         })
         if successful:
             self._show_instruction(
-                "El micrófono y STT transcribieron 'JARVIS'. "
-                "Esto NO certifica el detector de activación; ese componente "
-                "debe validarse aparte durante el uso normal."
+                "El micrófono, STT y detector de activación de JARVIS "
+                "reconocieron su palabra en la prueba guiada. La captura "
+                "continua se verifica después al conversar normalmente."
             )
             self._state_manager.mark_step_completed(step)
         else:
@@ -821,38 +1100,126 @@ class OnboardingManager:
                 f"Muestra {i+1}/2: cuando termine la indicación, hable "
                 "normalmente durante cinco segundos."
             )
-            await self._speak(
+            if not await self._speak(
                 "Señor, hable cuando termine mi indicación."
-            )
+            ):
+                # Si Fish falla, no grabar sin avisar ni continuar como
+                # si la orden se hubiera pronunciado.
+                self._state_manager.set_test_result("resistance_tests", results)
+                self._show_error(
+                    "La prueba no pudo continuar porque Fish Audio no "
+                    "pronunció la indicación. Revise la voz en Configuración."
+                )
+                self._state_manager.mark_step_failed(step)
+                return
             audio = await self._capture_audio_sample(duration=5.0)
+            key = f"sample_{i+1}"
             if audio is None:
+                details = dict(self._last_capture_info)
+                results[key] = {
+                    "captured": False,
+                    "is_verified": False,
+                    "reason": details.get("error", "invalid_voice_sample"),
+                    "rms": details.get("rms"),
+                    "peak": details.get("peak"),
+                    "source": details.get("source"),
+                }
                 continue
             try:
                 result = await asyncio.to_thread(
                     self._speaker_verifier.verify_speaker,
                     audio, sample_rate=16000
                 )
-                results[f"sample_{i+1}"] = {
-                    "is_verified": bool(result.is_verified),
+                same_user = (
+                    bool(result.is_verified)
+                    and result.speaker_id == speaker_id
+                )
+                details = dict(self._last_capture_info)
+                # El audio puede venir de un micrófono integrado, USB o
+                # móvil. Informar calidad acústica sin depender de la
+                # marca y sin cambiar el umbral de autenticación.
+                signal_report = None
+                focus_score = None
+                try:
+                    from backend.voice.speaker.portable_audio import (
+                        analyze_voice_signal, focus_active_region,
+                    )
+                    signal_report = analyze_voice_signal(
+                        audio, sample_rate=16000
+                    ).to_dict()
+                    # SOLO diagnóstico: experimentar con extremos sin
+                    # habla para conocer si el silencio afecta a ECAPA.
+                    # Jamás usar este score para marcar un PASS: necesita
+                    # evaluación adicional contra hablantes impostores.
+                    if not same_user:
+                        focused = focus_active_region(audio, 16000)
+                        if focused is not None:
+                            focused_result = await asyncio.to_thread(
+                                self._speaker_verifier.verify_speaker,
+                                focused, sample_rate=16000,
+                            )
+                            focus_score = float(focused_result.best_match_score)
+                except Exception:
+                    # El diagnóstico no debe cambiar el resultado oficial.
+                    pass
+                results[key] = {
+                    "captured": True,
+                    "is_verified": same_user,
                     "confidence": float(result.confidence),
                     "speaker_id": result.speaker_id,
+                    # Guardar diagnóstico no sensible (NO guardar PCM
+                    # ni embeddings de la grabación de comprobación).
+                    "best_match_id": result.best_match_id,
+                    "similarity": float(result.best_match_score),
+                    "threshold": float(result.threshold),
+                    "rms": details.get("rms"),
+                    "peak": details.get("peak"),
+                    "source": details.get("source"),
+                    "signal": signal_report,
+                    "focused_similarity_diagnostic_only": focus_score,
                 }
             except Exception as exc:
+                results[key] = {
+                    "captured": True,
+                    "is_verified": False,
+                    "reason": f"{type(exc).__name__}: {str(exc)[:160]}",
+                }
+                self._state_manager.set_test_result("resistance_tests", results)
                 self._show_error(f"Falló la verificación biométrica: {exc}")
                 self._state_manager.mark_step_failed(step)
                 return
 
         self._state_manager.set_test_result("resistance_tests", results)
-        # No inventar un PASS cuando no se capturó ningún audio.
-        if results and all(r["is_verified"] for r in results.values()):
+        # Dos grabaciones VÁLIDAS de la identidad inscrita, no 1/2 ni una
+        # coincidencia con otro hablante. El umbral NO se reduce.
+        if len(results) == 2 and all(
+            r.get("captured") and r.get("is_verified")
+            for r in results.values()
+        ):
             self._show_instruction(
-                "Las muestras capturadas corresponden al perfil registrado. "
+                "Ambas muestras corresponden al perfil registrado. "
                 "La prueba no ha evaluado voces de terceros."
             )
             self._state_manager.mark_step_completed(step)
         else:
+            summary = []
+            for key, result in results.items():
+                if not result.get("captured"):
+                    summary.append(
+                        f"{key}: audio no válido ({result.get('reason')})"
+                    )
+                elif result.get("similarity") is not None:
+                    summary.append(
+                        f"{key}: similitud {result['similarity']:.3f} "
+                        f"(umbral {result['threshold']:.3f}); "
+                        f"identidad {result.get('best_match_id') or 'sin coincidencia'}"
+                    )
+                else:
+                    summary.append(f"{key}: error al comparar la voz")
+            detail = "; ".join(summary) or "ninguna grabación válida"
             self._show_error(
-                "No se pudo confirmar el perfil de voz con las muestras capturadas."
+                "No se pudo confirmar su identidad biométrica: " + detail
+                + ". Se conserva su perfil y sus etapas anteriores."
             )
             self._state_manager.mark_step_failed(step)
 
@@ -1136,101 +1503,52 @@ class OnboardingManager:
         self._update_progress(100, "Completado")
         
         # Hacer que JARVIS hable el mensaje final
-        await self._speak(speak_message)
-        
+        spoken = await self._speak(speak_message)
+        if spoken is False:
+            self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
+            return
+
         # Conservamos las conversaciones normales después de configurar voz:
         # no deben eliminarse en la finalización del onboarding.
         
-        # TODO: Implementar notificación de finalización
-        await asyncio.sleep(3)
-        
-        # CRÍTICO: Restaurar el estado de voz a STANDBY después del onboarding
-        # Esto asegura que JARVIS vuelva a escuchar la wake word correctamente
-        await self._restore_voice_state()
-        
+        # El onboarding no está listo hasta que VoiceManager abre de
+        # verdad el micrófono. Cambiar solo VoiceState a STANDBY dejaba
+        # la aplicación aparentemente preparada, pero sin escuchar.
+        if not await self._restore_voice_state():
+            self._state_manager.mark_step_failed(OnboardingStep.COMPLETION)
+            return
+
         self._state_manager.mark_step_completed(OnboardingStep.COMPLETION)
     
-    async def _restore_voice_state(self) -> None:
-        """Restaura el estado de voz a STANDBY después del onboarding.
-        
-        Esto es crítico para asegurar que:
-        1. El estado de voz no quede en SPEAKING indefinidamente
-        2. El wake word detector esté activo
-        3. Los recursos temporales se liberen correctamente
-        4. No haya contaminación entre conversaciones
-        """
-        try:
-            if self._voice_manager is None:
-                print("Warning: Voice manager not available for state restoration")
-                return
-            
-            # 1. Asegurar que el estado de voz esté en STANDBY
-            # Si está en SPEAKING, esperar a que termine o forzar la finalización
-            if hasattr(self._voice_manager, 'state') and self._voice_manager.state:
-                current_state = self._voice_manager.state.state
-                
-                # Si está en SPEAKING, esperar a que termine la reproducción
-                if hasattr(self._voice_manager.state, 'SPEAKING') and current_state == self._voice_manager.state.SPEAKING:
-                    print("Voice manager still in SPEAKING state, waiting for completion...")
-                    # Esperar hasta 5 segundos a que termine la reproducción
-                    for _ in range(50):  # 50 * 0.1s = 5s
-                        await asyncio.sleep(0.1)
-                        if hasattr(self._voice_manager, 'state') and self._voice_manager.state:
-                            current_state = self._voice_manager.state.state
-                            if current_state != self._voice_manager.state.SPEAKING:
-                                break
-                
-                # Forzar el estado a STANDBY si está en un estado incorrecto
-                if hasattr(self._voice_manager.state, 'STANDBY'):
-                    # Verificar si el estado actual es válido para STANDBY
-                    valid_states = [
-                        getattr(self._voice_manager.state, 'STANDBY', None),
-                        getattr(self._voice_manager.state, 'LISTENING', None),
-                        getattr(self._voice_manager.state, 'DISABLED', None),
-                    ]
-                    
-                    if current_state not in valid_states:
-                        print(f"Forcing voice state to STANDBY from {current_state}")
-                        self._voice_manager.state.set(self._voice_manager.state.STANDBY)
-            
-            # 2. Limpiar cualquier tarea asíncrona pendiente del onboarding
-            if hasattr(self, '_current_task') and self._current_task:
-                if not self._current_task.done():
-                    self._current_task.cancel()
-                    try:
-                        await self._current_task
-                    except asyncio.CancelledError:
-                        pass
-                self._current_task = None
-            
-            # 3. Limpiar colas temporales del onboarding
-            if hasattr(self, '_segment_queue') and self._segment_queue:
-                # Vaciar la cola de segmentos
-                while not self._segment_queue.empty():
-                    try:
-                        self._segment_queue.get_nowait()
-                    except queue.Empty:
-                        break
-            
-            # 4. Asegurar que el wake word detector esté activo
-            if hasattr(self._voice_manager, '_wake') and self._voice_manager._wake:
-                # Verificar que el detector esté en modo correcto
-                if hasattr(self._voice_manager.config, 'wake_mode'):
-                    if self._voice_manager.config.wake_mode == "whisper":
-                        # Asegurar que esté en STANDBY para detección de wake word
-                        if hasattr(self._voice_manager.state, 'STANDBY'):
-                            self._voice_manager.state.set(self._voice_manager.state.STANDBY)
-            
-            # Nunca cambiar VoiceConfig.user_id a partir del onboarding.
-            # Ese ID controla conversaciones, memoria y permisos: pertenece
-            # a la configuración real del usuario, no a la captura del nombre.
+    async def _restore_voice_state(self) -> bool:
+        """Tras el onboarding, conectar el motor de voz a su stream real.
 
-            print("Voice state restored to STANDBY after onboarding")
-            
+        No fuerza estados, no elimina mensajes/colas de conversaciones,
+        no toca biometría y no asume que STANDBY significa que hay audio.
+        """
+        voice = self._voice_manager
+        if voice is None or getattr(voice, "_audio", None) is None:
+            self._show_error("Motor de voz no disponible al terminar el onboarding.")
+            return False
+        try:
+            # start() es idempotente solo cuando existe captura activa;
+            # realizar en otro hilo para no bloquear FastAPI ni la UI.
+            await asyncio.to_thread(voice.start)
+            stream = getattr(voice._audio, "_stream", None)
+            if stream is None or not bool(getattr(stream, "active", False)):
+                self._show_error(
+                    "La configuración terminó, pero el micrófono aún no está "
+                    "capturando. No se marcará listo hasta abrirlo."
+                )
+                return False
+            return True
         except Exception as exc:
-            print(f"Warning: Failed to restore voice state: {exc}")
-            # No fallar el onboarding por esto, solo registrar el error
-    
+            self._show_error(
+                "No se pudo iniciar la escucha al terminar el onboarding: "
+                f"{type(exc).__name__}: {str(exc)[:240]}"
+            )
+            return False
+
     async def run_single_step(self, step: OnboardingStep) -> OnboardingResult:
         """Ejecuta un solo paso del onboarding."""
         if self._is_running:
@@ -1243,7 +1561,19 @@ class OnboardingManager:
         self._is_running = True
         self._last_setup_error = ""
         self._last_instruction = ""
-        
+
+        # La captura guiada necesita el MISMO stream físico, pero el
+        # STT de wake/conversación no debe procesar simultáneamente las
+        # cinco frases del entrenamiento. AudioManager hace capture tap
+        # antes del callback VoiceManager: no interrumpe la grabación.
+        voice_paused = False
+        if step in (
+            OnboardingStep.BIOMETRIC_TRAINING, OnboardingStep.RESISTANCE_TESTS
+        ):
+            voice = self._voice_manager
+            if voice is not None and hasattr(voice, "pause_for_onboarding"):
+                voice.pause_for_onboarding()
+                voice_paused = True
         try:
             if step == OnboardingStep.WELCOME:
                 await self._run_welcome_step()
@@ -1272,6 +1602,17 @@ class OnboardingManager:
             
             failed = step in self._state_manager.state.failed_steps
             completed = step in self._state_manager.state.completed_steps
+            if step == OnboardingStep.IDENTITY and not failed and not completed:
+                capture = self._state_manager.state.test_results.get(
+                    "identity_capture", {}
+                )
+                if capture.get("candidate") and not capture.get("confirmed"):
+                    return OnboardingResult(
+                        success=False,
+                        message="Nombre reconocido, pendiente de confirmación.",
+                        error="identity_confirmation_required",
+                        data={"state": self._state_manager.state.to_dict()},
+                    )
             if failed or not completed:
                 return OnboardingResult(
                     success=False,
@@ -1294,8 +1635,10 @@ class OnboardingManager:
             )
         
         finally:
+            if voice_paused and self._voice_manager is not None:
+                self._voice_manager.resume_after_onboarding()
             self._is_running = False
-    
+
     def get_status(self) -> dict[str, Any]:
         """Obtiene el estado actual del onboarding."""
         state = self._state_manager.state
@@ -1308,6 +1651,17 @@ class OnboardingManager:
             "failed_steps": [s.value for s in state.failed_steps],
             "skipped_steps": [s.value for s in state.skipped_steps],
             "user_name": state.user_name,
+            "identity_capture": state.test_results.get("identity_capture"),
+            "capture_diagnostics": dict(self._last_capture_info),
+            "resistance_results": state.test_results.get("resistance_tests"),
+            "training_progress": {
+                **self._training_progress,
+                "retry_samples_available": bool(
+                    self._pending_biometric_samples
+                    and self._pending_biometric_samples[0] ==
+                    (state.user_id or "default")
+                ),
+            },
             "is_first_run": self._state_manager.is_first_run(),
             "is_completed": self._state_manager.is_completed(),
             "waiting_for_user": self._waiting_for_user,
@@ -1320,4 +1674,7 @@ class OnboardingManager:
         """Reinicia el onboarding (sin tocar perfiles ni audio existentes)."""
         self._last_instruction = ""
         self._last_setup_error = ""
+        self._training_progress = {}
+        self._pending_biometric_samples = None
+        self._last_capture_info = {}
         self._state_manager.reset_onboarding()

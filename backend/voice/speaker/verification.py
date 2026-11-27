@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,11 +32,12 @@ class SpeakerEmbedding:
     
     def to_dict(self) -> dict[str, Any]:
         return {
-            "speaker_id": self.speaker_id,
-            "embedding": self.embedding.tolist(),
-            "created_at": self.created_at,
-            "sample_count": self.sample_count,
-            "quality_score": self.quality_score,
+            "speaker_id": str(self.speaker_id),
+            "embedding": np.asarray(self.embedding, dtype=np.float32).reshape(-1).tolist(),
+            "created_at": float(self.created_at),
+            "sample_count": int(self.sample_count),
+            # np.mean(float32[]) devuelve np.float32: json.dump() no lo admite.
+            "quality_score": float(self.quality_score),
         }
     
     @classmethod
@@ -42,9 +45,9 @@ class SpeakerEmbedding:
         return cls(
             speaker_id=data["speaker_id"],
             embedding=np.array(data["embedding"], dtype=np.float32),
-            created_at=data["created_at"],
-            sample_count=data.get("sample_count", 1),
-            quality_score=data.get("quality_score", 0.0),
+            created_at=float(data["created_at"]),
+            sample_count=int(data.get("sample_count", 1)),
+            quality_score=float(data.get("quality_score", 0.0)),
         )
 
 
@@ -62,11 +65,11 @@ class VerificationResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "is_verified": self.is_verified,
-            "confidence": self.confidence,
+            "confidence": float(self.confidence),
             "speaker_id": self.speaker_id,
             "best_match_id": self.best_match_id,
-            "best_match_score": self.best_match_score,
-            "threshold": self.threshold,
+            "best_match_score": float(self.best_match_score),
+            "threshold": float(self.threshold),
         }
 
 
@@ -110,16 +113,48 @@ class SpeakerVerifier:
             return
         
         try:
-            from speechbrain.pretrained import EncoderClassifier
-            
-            # Cargar modelo pre-entrenado
-            self._model = EncoderClassifier.from_hparams(
-                source=self.MODEL_ID,
-                savedir=str(self._model_cache_dir / "ecapa_tdnn"),
-                run_opts={"device": str(self._device)},
-            )
+            # SpeechBrain 1.x trasladó esta API a inference.classifiers.
+            # Mantener compatibilidad con instalaciones anteriores.
+            try:
+                from speechbrain.inference.classifiers import EncoderClassifier
+            except ImportError:
+                from speechbrain.pretrained import EncoderClassifier
+
+            kwargs: dict[str, Any] = {
+                "source": self.MODEL_ID,
+                "savedir": str(self._model_cache_dir / "ecapa_tdnn"),
+                "run_opts": {"device": str(self._device)},
+            }
+            # En Windows sin permisos de administrador los enlaces
+            # simbólicos del cache de Hugging Face pueden fallar con
+            # WinError 1314. COPY es la política soportada por SpeechBrain
+            # cuando from_hparams expone local_strategy.
+            import os
+            import inspect
+            if os.name == "nt":
+                try:
+                    from speechbrain.utils.fetching import LocalStrategy
+                    if "local_strategy" in inspect.signature(
+                        EncoderClassifier.from_hparams
+                    ).parameters:
+                        kwargs["local_strategy"] = LocalStrategy.COPY
+                except (ImportError, ValueError, TypeError):
+                    pass
+
+            self._model = EncoderClassifier.from_hparams(**kwargs)
         except Exception as exc:
-            raise RuntimeError(f"Failed to load speaker verification model: {exc}") from exc
+            detail = str(exc)
+            if "1314" in detail or "privilege" in detail.lower():
+                detail = (
+                    "SpeechBrain no pudo preparar archivos del modelo en Windows "
+                    "(WinError 1314, enlaces simbólicos). Revise la versión "
+                    "de SpeechBrain o habilite la compatibilidad de copia. "
+                    + detail[:200]
+                )
+            raise RuntimeError(
+                "No se pudo cargar ECAPA-TDNN para registrar la voz: "
+                f"{type(exc).__name__}: {detail[:320]}"
+            ) from exc
     
     def _load_embeddings(self) -> None:
         """Carga embeddings guardados desde disco."""
@@ -134,11 +169,47 @@ class SpeakerVerifier:
                 pass  # Si falla, empezar con embeddings vacíos
     
     def _save_embeddings(self) -> None:
-        """Guarda embeddings a disco."""
+        """Persistir embeddings como JSON válido, sin truncar el original.
+
+        Serializar primero para detectar tipos NumPy incompatibles ANTES
+        de abrir el archivo de destino. Un reemplazo atómico protege
+        cualquier perfil anterior si ocurre un error de escritura.
+        """
         embeddings_file = self._model_cache_dir / "embeddings.json"
         data = {sid: emb.to_dict() for sid, emb in self._embeddings.items()}
-        with open(embeddings_file, "w") as f:
-            json.dump(data, f, indent=2)
+        serialized = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)
+        self._model_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        pending: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8",
+                dir=self._model_cache_dir, prefix=".embeddings-",
+                suffix=".tmp", delete=False,
+            ) as output:
+                pending = output.name
+                output.write(serialized)
+                output.flush()
+                os.fsync(output.fileno())
+
+            # En el fallo reportado, json.dump() pudo dejar el archivo
+            # original TRUNCADO. Preservar esos bytes para diagnóstico.
+            if embeddings_file.is_file():
+                try:
+                    json.loads(embeddings_file.read_text(encoding="utf-8"))
+                except (ValueError, UnicodeError):
+                    invalid = embeddings_file.with_name(
+                        f"embeddings.invalid-{int(time.time() * 1000)}.json"
+                    )
+                    embeddings_file.replace(invalid)
+            os.replace(pending, embeddings_file)
+            pending = None
+        finally:
+            if pending is not None:
+                try:
+                    os.unlink(pending)
+                except OSError:
+                    pass
     
     def extract_embedding(self, audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
         """Extrae embedding de voz de un segmento de audio.
@@ -175,7 +246,7 @@ class SpeakerVerifier:
         speaker_id: str,
         audio_samples: list[np.ndarray],
         sample_rate: int = 16000,
-        quality_threshold: float = 0.3,
+        quality_threshold: float = 0.0007,
     ) -> SpeakerEmbedding:
         """Registra un nuevo hablante con múltiples muestras.
         
@@ -191,23 +262,42 @@ class SpeakerVerifier:
         if not audio_samples:
             raise ValueError("No audio samples provided")
         
-        # Validar calidad de muestras
-        valid_samples = []
-        for sample in audio_samples:
-            # Verificar duración mínima (0.5s)
-            duration = len(sample) / sample_rate
-            if duration < 0.5:
+        # MARK VIII: verificar con la MISMA escala física (PCM normalizado)
+        # que el onboarding. El umbral anterior (RMS 0.3) descartaba casi
+        # cualquier voz normal. Un quality score 0..1 NO es un nivel RMS.
+        if sample_rate <= 0:
+            raise ValueError("sample_rate inválido")
+        if not 0 < quality_threshold < 1:
+            raise ValueError("quality_threshold debe ser un nivel RMS PCM entre 0 y 1")
+        valid_samples: list[np.ndarray] = []
+        diagnostics: list[str] = []
+        for index, original in enumerate(audio_samples, 1):
+            sample = np.asarray(original, dtype=np.float32).reshape(-1)
+            if sample.size < sample_rate // 2:
+                diagnostics.append(f"{index}:duración_insuficiente")
                 continue
-            
-            # Verificar nivel de señal
-            rms = np.sqrt(np.mean(sample ** 2))
-            if rms < quality_threshold:
+            if not np.all(np.isfinite(sample)):
+                diagnostics.append(f"{index}:muestras_no_finitas")
                 continue
-            
+            peak = float(np.max(np.abs(sample)))
+            if peak > 1.05:
+                diagnostics.append(f"{index}:clipping_{peak:.3f}")
+                continue
+            rms = float(np.sqrt(np.mean(sample.astype(np.float64) ** 2)))
+            # Alineado con OnboardingManager._validate_audio_quality:
+            # RMS >= 0.0007 y pico >= 0.003. Una muestra demasiado
+            # débil puede ser silencio/ruido ambiente; no se inscribe.
+            if rms < quality_threshold or peak < 0.003:
+                diagnostics.append(f"{index}:rms_{rms:.4f}_pico_{peak:.4f}")
+                continue
             valid_samples.append(sample)
-        
+
         if not valid_samples:
-            raise ValueError("No valid audio samples after quality check")
+            raise ValueError(
+                "No valid audio samples after quality check "
+                f"(umbral RMS {quality_threshold:.4f}, pico 0.003; "
+                f"muestras: {', '.join(diagnostics)})"
+            )
         
         # Extraer embeddings de cada muestra
         embeddings = []
@@ -228,7 +318,7 @@ class SpeakerVerifier:
             score = min(rms * 10, 1.0) * min(peak * 5, 1.0)
             quality_scores.append(score)
         
-        avg_quality = np.mean(quality_scores) if quality_scores else 0.0
+        avg_quality = float(np.mean(quality_scores)) if quality_scores else 0.0
         
         # Crear embedding del hablante
         speaker_embedding = SpeakerEmbedding(
@@ -356,9 +446,9 @@ class SpeakerVerifier:
         emb = self._embeddings[speaker_id]
         return {
             "speaker_id": speaker_id,
-            "sample_count": emb.sample_count,
-            "quality_score": emb.quality_score,
-            "created_at": emb.created_at,
+            "sample_count": int(emb.sample_count),
+            "quality_score": float(emb.quality_score),
+            "created_at": float(emb.created_at),
             "embedding_dim": len(emb.embedding),
         }
     

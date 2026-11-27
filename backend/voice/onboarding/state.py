@@ -264,6 +264,16 @@ class OnboardingStateManager:
         self._state.mark_step_failed(step)
         self._save_state()
     
+    def clear_step_failure(self, step: OnboardingStep) -> None:
+        """Quita un fallo antiguo sin marcar la etapa como completada.
+
+        Útil cuando Whisper ya reconoció un candidato de nombre, pero
+        todavía debe confirmarlo el usuario en la interfaz.
+        """
+        self._state.failed_steps.discard(step)
+        self._state.last_updated = time.time()
+        self._save_state()
+
     def skip_step(self, step: OnboardingStep) -> None:
         """Registra una omisión voluntaria sin certificar pruebas físicas."""
         self._state.completed_steps.add(step)

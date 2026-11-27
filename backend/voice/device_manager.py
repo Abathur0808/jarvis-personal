@@ -205,7 +205,8 @@ class DeviceManager:
           - 'manual': usa ``manual_stable_id`` (si existe).
           - 'aver': prefiere AVerMedia; si no está, cae a 'auto'.
           - 'intel': prefiere Intel/Realtek; si no está, cae a 'auto'.
-          - 'auto': prefiere AVerMedia, luego Intel, luego cualquier entrada.
+          - 'auto': predeterminado del sistema, luego entradas compatibles
+            según host API; NUNCA favorece una marca.
           - 'system': usa el predeterminado de Windows.
 
         Devuelve (index, mode_used, stable_id). ``mode_used`` es el modo
@@ -248,24 +249,40 @@ class DeviceManager:
                 return d.index, "intel", d.stable_id
             preference = "auto"
 
-        # auto: AVerMedia -> Intel -> cualquier entrada -> default Windows.
-        # MARK 7.10.3-C1.1: preferir WASAPI para AVerMedia.
-        aver_devices = [d for d in devices if d.kind == "aver"]
-        wasapi_aver = [d for d in aver_devices if "WASAPI" in d.hostapi_name]
-        if wasapi_aver:
-            best = max(wasapi_aver, key=lambda d: d.default_samplerate)
-            return best.index, "auto", best.stable_id
-        if aver_devices:
-            return aver_devices[0].index, "auto", aver_devices[0].stable_id
-        d = self.find_by_kind("intel", "input")
-        if d is not None:
+        # auto: orden genérico y agnóstico al fabricante.
+        # El predeterminado del SO es la intención primaria del usuario.
+        # WASAPI/CoreAudio/ALSA/PulseAudio se priorizan respecto a
+        # compatibilidad legacy solo cuando falta el default.
+        ordered = self.input_candidates()
+        if ordered:
+            d = ordered[0]
             return d.index, "auto", d.stable_id
-        # Cualquier entrada (excluyendo las ya clasificadas si hay otras).
-        idx = self.default_input_index()
-        if idx is not None:
-            sid = next((d.stable_id for d in devices if d.index == idx), None)
-            return idx, "auto", sid
-        return devices[0].index, "auto", devices[0].stable_id
+        return None, "none", None
+
+    def input_candidates(self) -> list[DeviceInfo]:
+        """Ordena entradas SIN depender de fabricantes ni índices fijos.
+
+        El dispositivo predeterminado es primero. En los demás se priorizan
+        API nativas y entradas de micrófono sobre mapeadores genéricos.
+        El orden es determinista y sirve para recuperación acotada cuando
+        PortAudio no puede abrir una entrada. NO prueba acústica ni habla.
+        """
+        inputs = self.input_devices()
+        default = self.default_input_index()
+        apis = ("wasapi", "core audio", "coreaudio", "alsa", "pulse", "pipewire",
+                "directsound", "mme", "wdm-ks")
+        def key(d: DeviceInfo) -> tuple[int, int, int, int]:
+            api = d.hostapi_name.casefold()
+            api_rank = next((i for i, name in enumerate(apis) if name in api), len(apis))
+            # Mappers, loopbacks y nombres sintéticos después de entradas
+            # con etiquetas genéricas de micrófono (sin asumir fabricante).
+            name = d.name.casefold()
+            mic = any(word in name for word in
+                      ("mic", "micro", "input", "entrada", "capture", "captura"))
+            pseudo = any(word in name for word in ("mapper", "asignador", "primary sound"))
+            return (0 if d.index == default else 1, 1 if pseudo else 0,
+                    0 if mic else 1, api_rank)
+        return sorted(inputs, key=key)
 
     # -- selección de salida ---------------------------------------------
 

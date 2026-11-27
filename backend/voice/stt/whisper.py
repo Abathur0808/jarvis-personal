@@ -1,7 +1,7 @@
 """STT local con faster-whisper (CTranslate2).
 
 - Modelo configurable: 'tiny' (~75MB), 'base' (~145MB), 'small' (~460MB).
-- `device='auto'` (defecto): CUDA si hay GPU + runtimes; si no, CPU int8.
+- `device='auto'`: CPU int8 en Windows para evitar abortos nativos por DLL cuDNN mezcladas; en otros sistemas CUDA si está disponible. `device='cuda'` explícito conserva GPU.
 - GPU CUDA con float16 (~10-14x más rápido que CPU int8 en RTX 2070,
   ver e3-stt-optimizacion-informe.md). Fallback automático a CPU.
 - Idioma español por defecto; VAD interno de whisper desactivado porque
@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -86,10 +87,15 @@ class FasterWhisperSTT:
         )
         self.pad_ms = pad_ms
         self.beam_size = beam_size
+        self._load_lock = threading.Lock()
         self._model = None
         self.last_transcribe_ms: float = 0.0
 
     def load(self) -> None:
+        with self._load_lock:
+            self._load_once()
+
+    def _load_once(self) -> None:
         if self._model is not None:
             return
         try:
@@ -131,6 +137,17 @@ class FasterWhisperSTT:
         if self.device != "auto":
             ct = self.compute_type or ("float16" if self.device == "cuda" else "int8")
             return self.device, ct
+        # Seguridad Windows: CTranslate2 puede cargar el modelo CUDA
+        # correctamente y abortar Python SIN EXCEPCIÓN en la primera
+        # transcripción cuando otra DLL cuDNN aparece antes en PATH.
+        # El usuario reprodujo: "Could not load symbol cudnnGetLibConfig.
+        # Error code 127" y desaparición completa de FastAPI.
+        # `auto` debe elegir una ruta estable: CPU/int8 mientras la
+        # instalación CUDA/cuDNN de Windows no esté validada. Si una
+        # instalación ya funciona en GPU, el usuario puede seleccionar
+        # explícitamente `JARVIS_STT_DEVICE=cuda` para conservarla.
+        if os.name == "nt":
+            return "cpu", "int8"
         if cuda_available():
             return "cuda", self.compute_type or "float16"
         return "cpu", self.compute_type or "int8"
@@ -166,12 +183,16 @@ class FasterWhisperSTT:
             "ready": self._model is not None,
         }
 
+    def transcribe_conversation(self, audio: np.ndarray, *, sample_rate: int, initial_prompt: str | None) -> str:
+        return self.transcribe(audio, sample_rate=sample_rate, initial_prompt=initial_prompt, conversational=True)
+
     def transcribe(
         self,
         audio: np.ndarray,
         *,
         sample_rate: int,
         initial_prompt: str | None = None,
+        conversational: bool = False,
     ) -> str:
         if self._model is None:
             self.load()
@@ -182,7 +203,7 @@ class FasterWhisperSTT:
             audio = _resample(audio, sample_rate, 16000)
         audio = audio.astype(np.float32)
         # Padding de silencio: Whisper rinde mal con clips <1s sin contexto
-        if self.pad_ms > 0:
+        if self.pad_ms > 0 and (not conversational or audio.size < 16000):
             n = int(16000 * self.pad_ms / 1000)
             audio = np.concatenate(
                 [np.zeros(n, np.float32), audio, np.zeros(n, np.float32)]
@@ -197,15 +218,19 @@ class FasterWhisperSTT:
         prompt = initial_prompt if initial_prompt is not None else self.initial_prompt
         start = time.perf_counter()
         try:
-            segments, _info = self._model.transcribe(
-                audio,
-                language=self.language,
-                beam_size=self.beam_size,
-                vad_filter=False,     # ya segmentamos con nuestro VAD
-                condition_on_previous_text=False,
-                initial_prompt=prompt,
-            )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
+            options = dict(language=self.language, vad_filter=False,
+                           condition_on_previous_text=False, initial_prompt=prompt)
+            fast = conversational and self.beam_size > 1
+            if fast:
+                segments, _ = self._model.transcribe(audio, beam_size=1, temperature=0.0, **options)
+                decoded = list(segments)
+                # Un fragmento dudoso merece la misma búsqueda que antes.
+                fast = bool(decoded) and all(seg.text.strip() and seg.avg_logprob >= -1.0
+                                             and seg.compression_ratio <= 2.4 for seg in decoded)
+            if not fast:
+                segments, _ = self._model.transcribe(audio, beam_size=self.beam_size, **options)
+                decoded = list(segments)
+            text = " ".join(seg.text.strip() for seg in decoded).strip()
         except Exception as exc:  # noqa: BLE001
             raise STTError(f"error de transcripción: {exc}") from exc
         self.last_transcribe_ms = (time.perf_counter() - start) * 1000

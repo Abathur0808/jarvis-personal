@@ -62,8 +62,10 @@ try:
     from backend.voice.tts.fish_ws import FishAudioWebSocketTTS
     from backend.voice.tts.local import PiperTTS
     _VOICE_AVAILABLE = True
-except Exception:  # noqa: BLE001
+    _VOICE_IMPORT_ERROR = None
+except Exception as exc:  # no ocultar dependencias fallidas
     _VOICE_AVAILABLE = False
+    _VOICE_IMPORT_ERROR = f"{type(exc).__name__}: {str(exc)[:260]}"
 
 
 class ChatRequest(BaseModel):
@@ -347,6 +349,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
+        app.state.voice_init_error = None
+        app.state.voice_start_error = None
         if _VOICE_AVAILABLE:
             try:
                 voices_dir = settings.data_dir / "voices"
@@ -467,8 +471,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         name="jarvis-piper-warmup", daemon=True,
                     ).start()
                 _resolve_audio_devices(app.state.voice, audio)
-            except Exception:  # noqa: BLE001 - voz opcional
+
+                # Cuando una instalación ya terminó el onboarding, abrir
+                # la escucha REAL al reiniciar. El estado de onboarding
+                # solo autoriza este inicio; no se crean perfiles nuevos
+                # ni se reejecutan calibraciones.
+                state_path = settings.data_dir / "onboarding_state.json"
+                if state_path.is_file():
+                    try:
+                        saved_onboarding = json.loads(
+                            state_path.read_text(encoding="utf-8")
+                        )
+                        if saved_onboarding.get("status") == "completed":
+                            try:
+                                await asyncio.to_thread(app.state.voice.start)
+                                stream = getattr(audio, "_stream", None)
+                                if not bool(getattr(stream, "active", False)):
+                                    raise RuntimeError("capture_stream_not_active")
+                            except Exception as start_exc:
+                                app.state.voice_start_error = (
+                                    f"{type(start_exc).__name__}: "
+                                    f"{str(start_exc)[:260]}"
+                                )
+                    except (OSError, ValueError, TypeError) as state_exc:
+                        app.state.voice_start_error = (
+                            f"onboarding_state_read_error: {state_exc}"
+                        )
+            except Exception as exc:  # voz opcional, pero error visible
                 app.state.voice = None
+                app.state.voice_init_error = (
+                    f"{type(exc).__name__}: {str(exc)[:300]}"
+                )
+                import traceback
+                traceback.print_exc()
+        else:
+            app.state.voice_init_error = (
+                _VOICE_IMPORT_ERROR or "voice_dependencies_unavailable"
+            )
         yield
         db.close()
 
@@ -544,10 +583,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Salud ----------
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        import hashlib
+        import os
+
+        ui_file = Path(__file__).resolve().parents[2] / "frontend-next" / "dist" / "index.html"
+        ui_sha = (
+            hashlib.sha256(ui_file.read_bytes()).hexdigest()[:16]
+            if ui_file.is_file() else None
+        )
         return {
             "ok": True,
             "version": "0.2.0",
             "provider": app.state.brain.active_provider_name,
+            # Si el servidor antiguo sigue ocupando 47821, su /health no
+            # devuelve estas marcas y no debe hacerse pasar por MARK VIII.
+            "runtime_build": "mark-viii-identity-confirm-v1",
+            "ui_build": ui_sha,
+            "pid": os.getpid(),
         }
 
     @app.get("/chat/history")
@@ -910,29 +962,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def voice_status() -> dict[str, Any]:
         voice = app.state.voice
         if voice is None:
-            return {"available": False, "state": "disabled"}
-        return {"available": True, **voice.status()}
+            return {
+                "available": False,
+                "state": "disabled",
+                "last_error": getattr(
+                    app.state, "voice_init_error", "voice_unavailable"
+                ),
+                "stream_connected": False,
+            }
+        return {
+            "available": True,
+            **voice.status(),
+            "startup_error": getattr(app.state, "voice_start_error", None),
+        }
 
     @app.post("/voice/start")
     async def voice_start() -> dict[str, Any]:
         voice = _voice()
         try:
-            voice.start()
+            # FastAPI no debe bloquear su loop mientras se inicializan
+            # dispositivos, modelos y streams de captura.
+            await asyncio.to_thread(voice.start)
+            stream = getattr(voice._audio, "_stream", None)
+            if stream is None or not bool(getattr(stream, "active", False)):
+                raise RuntimeError("voice_started_without_active_capture")
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"ok": True, "state": voice.state.state.value}
+        app.state.voice_start_error = None
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": True,
+        }
 
     @app.post("/voice/stop")
     async def voice_stop() -> dict[str, Any]:
         voice = _voice()
-        voice.stop()
-        return {"ok": True, "state": voice.state.state.value}
+        await asyncio.to_thread(voice.stop)
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": False,
+        }
 
     @app.post("/voice/push-to-talk")
     async def voice_push_to_talk() -> dict[str, Any]:
         voice = _voice()
+        # Pulsar PTT cuando JARVIS no está escuchando debe abrir el
+        # micrófono real primero; antes respondía ok=True sin hacerlo.
+        stream = getattr(voice._audio, "_stream", None)
+        if not bool(getattr(stream, "active", False)):
+            try:
+                await asyncio.to_thread(voice.start)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"ptt_capture_unavailable: {exc}",
+                ) from exc
+        stream = getattr(voice._audio, "_stream", None)
+        if not bool(getattr(stream, "active", False)):
+            raise HTTPException(
+                status_code=503, detail="ptt_capture_stream_not_active"
+            )
         voice.push_to_talk()
-        return {"ok": True, "state": voice.state.state.value}
+        return {
+            "ok": True, "state": voice.state.state.value,
+            "stream_connected": True,
+        }
 
     @app.get("/voice/devices")
     async def voice_devices() -> dict[str, Any]:
@@ -1151,14 +1245,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         text = "Hola Diego. Soy JARVIS. El dispositivo de audio está funcionando correctamente."
         import asyncio as _aio
 
-        def _run() -> None:
-            voice.speak_text(text)
-
-        await _aio.to_thread(_run)
+        played = await _aio.to_thread(voice.speak_text, text)
         return {
-            "ok": voice._last_error is None,
+            "ok": bool(played),
             "output_device": voice.config.output_device,
-            "error": voice._last_error,
+            "error": None if played else (voice._last_error or "tts_playback_failed"),
         }
 
     @app.post("/voice/stt/warmup")
@@ -1242,9 +1333,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         voice = _voice()
         try:
-            await asyncio.to_thread(voice.speak_text, req.text)
+            played = await asyncio.to_thread(voice.speak_text, req.text)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if not played:
+            raise HTTPException(
+                status_code=502,
+                detail=voice._last_error or "tts_playback_failed",
+            )
         return {"ok": True}
 
     # ---------- Centro de inteligencia ----------
@@ -1450,7 +1546,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------- Onboarding de voz ----------
     try:
         from backend.voice.onboarding.manager import OnboardingManager
-        from backend.voice.onboarding.state import OnboardingStep, OnboardingStatus
+        from backend.voice.onboarding.state import (
+            OnboardingStep, OnboardingStatus, OnboardingStateManager
+        )
         
         # Inicializar componentes de onboarding
         app.state.onboarding_manager = None
@@ -1474,6 +1572,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # NO crear SileroVAD en GET /status: su constructor carga
                 # un modelo físico y podía bloquear u ocultar el onboarding.
                 app.state.onboarding_manager = OnboardingManager(
+                    state_manager=OnboardingStateManager(
+                        settings.data_dir / "onboarding_state.json"
+                    ),
                     audio_manager=voice._audio if voice else None,
                     speaker_verifier=None,
                     speaker_profile_manager=None,
@@ -1499,8 +1600,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         profiles_dir=Path("data/speaker_profiles")
                     )
                 if app.state.speaker_verifier is None:
+                    # Aislar ECAPA-TDNN de Whisper/otras tareas CUDA.
+                    # En Windows una segunda carga CUDA puede competir
+                    # por VRAM y terminar el proceso sin excepción Python.
+                    # CPU mantiene biometría local; no modifica la
+                    # selección del STT, TTS ni agente.
+                    # Opt-in avanzado: JARVIS_SPEAKER_DEVICE=cuda
+                    # (o auto) para revertir este aislamiento.
+                    import os
+                    speaker_device = os.getenv(
+                        "JARVIS_SPEAKER_DEVICE", "cpu"
+                    ).strip().lower() or "cpu"
+                    if speaker_device not in ("cpu", "cuda", "auto"):
+                        speaker_device = "cpu"
                     app.state.speaker_verifier = SpeakerVerifier(
-                        device="auto", threshold=0.5,
+                        device=speaker_device, threshold=0.5,
                         model_cache_dir=Path("data/speaker_models"),
                     )
                 manager._speaker_profile_manager = app.state.speaker_profile_manager
@@ -1589,8 +1703,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "missing": missing,
                     "failed": [s.value for s in manager.state.failed_steps],
                 }
+            # La verificación final debe mantener la misma garantía que
+            # la última etapa: escucha REAL, no estado visual STANDBY.
+            voice = app.state.voice
+            if voice is None:
+                return {"success": False, "error": "voice_engine_unavailable"}
+            try:
+                await asyncio.to_thread(voice.start)
+                if not bool(getattr(getattr(voice._audio, "_stream", None),
+                                    "active", False)):
+                    raise RuntimeError("capture_stream_not_active")
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "error": "voice_capture_unavailable",
+                    "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
+                }
             manager._state_manager.complete_onboarding()
-            return {"success": True, "status": "completed"}
+            app.state.voice_start_error = None
+            return {
+                "success": True, "status": "completed",
+                "stream_connected": True,
+            }
 
         @app.post("/onboarding/identity/text")
         async def onboarding_identity_text(payload: dict[str, str] = Body(...)) -> dict[str, Any]:
@@ -1605,26 +1739,76 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=503, detail="onboarding_not_available")
             if manager._is_running:
                 raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
-            if manager.state.status != OnboardingStatus.IN_PROGRESS:
+            already_completed = OnboardingStep.IDENTITY in manager.state.completed_steps
+            if manager.state.status not in (OnboardingStatus.IN_PROGRESS, OnboardingStatus.COMPLETED):
                 raise HTTPException(status_code=409, detail="onboarding_not_started")
             expected = next(
                 (step for step in OnboardingStep if step not in manager.state.completed_steps),
                 None,
             )
-            if expected != OnboardingStep.IDENTITY:
+            # Un perfil de identidad importado de un onboarding viejo puede
+            # corregirse incluso si esa etapa está completada.
+            if not already_completed and expected != OnboardingStep.IDENTITY:
                 raise HTTPException(status_code=409, detail="onboarding_step_out_of_order")
             name = str(payload.get("name", "")).strip()
-            if not 2 <= len(name) <= 80 or any(ord(c) < 32 for c in name):
-                raise HTTPException(status_code=422, detail="Nombre inválido (2-80 caracteres)")
+            import re
+            if (not 2 <= len(name) <= 80 or
+                not re.fullmatch(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?:[ -][A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+){0,3}", name)):
+                raise HTTPException(status_code=422, detail="Escriba un nombre válido (solo letras y espacios)")
+            if name.casefold() in ("como", "cómo", "que", "qué", "hola", "jarvis"):
+                raise HTTPException(status_code=422, detail="Confirme un nombre, no una frase de reconocimiento")
             current_user = getattr(getattr(app.state.voice, "config", None), "user_id", None)
-            manager._state_manager.set_user_info(
-                name, current_user or manager.state.user_id or "default"
+            user_id = current_user or manager.state.user_id or "default"
+            # Un nombre CONFIRMADO debe llegar tanto a VoiceManager
+            # como a los prompts de conversación. No confundirlo con la
+            # transcripción propuesta, que por sí sola NO cambia el perfil.
+            # ensure() solo crea si falta; nunca resetea permisos de un
+            # perfil existente ni sus preferencias guardadas.
+            app.state.profiles.ensure(user_id)
+            profile_updated = (
+                app.state.profiles.update_display_name(user_id, name) is not None
             )
+            manager._state_manager.set_user_info(name, user_id)
             manager._state_manager.set_test_result(
-                "identity_input", {"method": "typed", "voice_verified": False}
+                "identity_input", {"method": "typed_confirmed", "voice_verified": False}
             )
+            previous = manager.state.test_results.get("identity_capture", {})
+            manager._state_manager.set_test_result("identity_capture", {
+                **previous, "confirmed": True, "confirmed_name": name,
+            })
             manager._state_manager.mark_step_completed(OnboardingStep.IDENTITY)
-            return {"success": True, "status": manager.get_status()}
+
+            # El usuario debe OÍR su nombre una vez confirmado, no solo
+            # verlo en React. Si falla Fish/altavoz, conservar la identidad
+            # y devolver un diagnóstico concreto, sin fingir una locución.
+            greeting_spoken = False
+            greeting_error = None
+            voice = app.state.voice
+            if voice is not None:
+                try:
+                    greeting_spoken = bool(await asyncio.to_thread(
+                        voice.speak_text,
+                        f"Entendido, {name}. Ya he confirmado su nombre. "
+                        "Me dirigiré a usted por su nombre a partir de ahora."
+                    ))
+                    if not greeting_spoken:
+                        greeting_error = (
+                            voice._last_error or "tts_playback_failed"
+                        )
+                except Exception as exc:
+                    greeting_error = (
+                        f"{type(exc).__name__}: {str(exc)[:180]}"
+                    )
+            else:
+                greeting_error = "voice_engine_unavailable"
+
+            return {
+                "success": True,
+                "status": manager.get_status(),
+                "profile_updated": profile_updated,
+                "greeting_spoken": greeting_spoken,
+                "greeting_error": greeting_error,
+            }
 
         @app.post("/onboarding/skip/{step_name}")
         async def onboarding_skip_step(step_name: str) -> dict[str, Any]:
@@ -1657,8 +1841,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"success": True, "skipped": step.value, "status": manager.get_status()}
 
         @app.post("/onboarding/step/{step_name}")
-        async def onboarding_run_step(step_name: str) -> dict[str, Any]:
-            """Ejecuta un solo paso del onboarding."""
+        async def onboarding_run_step(
+            step_name: str, background: bool = False
+        ) -> dict[str, Any]:
+            """Ejecuta etapa; biometría opcionalmente en tarea asincrónica.
+
+            Evita mantener un POST abierto durante captura y descarga ECAPA.
+            GET /onboarding/status comunica el progreso y el resultado.
+            """
             _init_onboarding_components()
             if app.state.onboarding_manager is None:
                 raise HTTPException(status_code=503, detail="onboarding_not_available")
@@ -1671,7 +1861,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manager = app.state.onboarding_manager
             if manager.state.status != OnboardingStatus.IN_PROGRESS:
                 raise HTTPException(status_code=409, detail="onboarding_not_started")
-            if manager._is_running:
+            active = getattr(manager, "_current_task", None)
+            if manager._is_running or (
+                active is not None and not active.done()
+            ):
                 raise HTTPException(status_code=409, detail="onboarding_step_in_progress")
             expected = next(
                 (s for s in OnboardingStep if s not in manager.state.completed_steps),
@@ -1686,6 +1879,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if (step == OnboardingStep.BIOMETRIC_TRAINING or
                 (step == OnboardingStep.RESISTANCE_TESTS and manager.state.primary_speaker_id)):
                 _ensure_onboarding_speakers()
+            if background and step == OnboardingStep.BIOMETRIC_TRAINING:
+                # Una etapa antes fallida no debe disparar una falsa alarma
+                # de fallo mientras comienza el nuevo intento.
+                manager._state_manager.clear_step_failure(step)
+                # Sin duplicar operaciones: trabajo servidor único,
+                # estado del onboarding accesible mientras se registra.
+                manager._current_task = asyncio.create_task(
+                    manager.run_single_step(step),
+                    name="jarvis-voice-enrollment",
+                )
+                return {
+                    "success": True,
+                    "in_progress": True,
+                    "message": "Entrenamiento iniciado, consulte /onboarding/status",
+                }
             result = await manager.run_single_step(step)
             # El manager puede registrar un paso fallido sin lanzar una
             # excepción. No reportarlo como exitoso a la interfaz.
