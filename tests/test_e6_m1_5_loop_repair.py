@@ -166,12 +166,27 @@ def test_standby_wake_word_alone_no_llm(tmp_path):
 
 
 def test_standby_wake_word_with_query_accepted(tmp_path):
-    """«JARVIS, ¿qué hora es?» -> consulta procesada."""
-    vm, _, _ = _manager(tmp_path, transcript="JARVIS, ¿qué hora es?")
+    """Una consulta no directa activa el cerebro tras la wake word."""
+    vm, _, _ = _manager(tmp_path, transcript="JARVIS, explícame cómo funciona un motor")
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(_seg())
     assert _events_of(vm, "wake_query_accepted")
     assert _events_of(vm, "chat_started")
+
+
+def test_standby_wake_word_time_uses_direct_route(tmp_path, monkeypatch):
+    """La hora se responde localmente sin LLM y vuelve a escucha."""
+    vm, _, _ = _manager(tmp_path, transcript="JARVIS, ¿qué hora es?")
+    spoken = []
+    monkeypatch.setattr(vm, "_speak_streaming", spoken.append)
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(_seg())
+    assert _events_of(vm, "wake_query_accepted")
+    assert not _events_of(vm, "chat_started")
+    assert len(spoken) == 1 and spoken[0].startswith("Son ")
+    assert vm._transcript_log[-1]["provider"] == "direct"
+    assert vm.state.state == VoiceState.LISTENING
+    assert _events_of(vm, "turn_ended")
 
 
 @pytest.mark.parametrize("remainder", [
