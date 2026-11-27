@@ -312,6 +312,18 @@ class AgentManager:
             if context:
                 self._emit(task, "context_loaded", chars=len(context))
 
+            # The local actions have a dedicated explicit voice route. Do not
+            # plan unrelated tools or fabricate success for a computer command.
+            from backend.computer.actions import action_kind
+            from backend.computer.voice_route import desktop_demo_intent
+            if action_kind(task.objective) in ("recycle", "open", "search") and not desktop_demo_intent(task.objective):
+                task.state = TaskState.FAILED
+                task.error = "Acción disponible únicamente por la ruta local de voz; ninguna herramienta fue ejecutada aquí."
+                task.summary = task.error
+                task.finished_at = time.time()
+                self._emit(task, "task_finished", state=task.state.value, summary=task.summary)
+                self._persist(task)
+                return
             # 1. COMPRENDER + PLANIFICAR
             task.state = TaskState.PLANNING
             self._emit(task, "planning", objective=task.objective)

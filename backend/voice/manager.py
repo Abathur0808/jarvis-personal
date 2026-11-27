@@ -1321,6 +1321,9 @@ class VoiceManager:
     def _stop_locked(self) -> None:
         self._phrase_warmup_cancel.set()
         self._stop_event.set()
+        actions = getattr(self, "_computer_actions", None)
+        if actions is not None:
+            actions.clear()
         self._speak_cancel.set()
         if self._streaming_stt is not None:
             self._streaming_stt.abort_capture()
@@ -1631,6 +1634,9 @@ class VoiceManager:
         grabándose durante esta suspensión. No detiene Fish/TTS.
         """
         self._onboarding_audio_pause.set()
+        actions = getattr(self, "_computer_actions", None)
+        if actions is not None:
+            actions.clear()
         if self._streaming_stt is not None:
             self._streaming_stt.abort_capture()
         while True:
@@ -1991,6 +1997,7 @@ class VoiceManager:
                     self._listening_since = now
                 elif (
                     now - self._listening_since > self.config.listen_timeout_s
+                    and not self._has_pending_confirmation()
                 ):
                     self._listening_since = None
                     self._cycle_event("listen_timeout")
@@ -2421,12 +2428,22 @@ class VoiceManager:
             else VoiceState.LISTENING
         )
 
+    def _has_pending_confirmation(self) -> bool:
+        actions = getattr(self, "_computer_actions", None)
+        if actions is not None and actions.pending(self.config.user_id) is not None:
+            return True
+        check = getattr(self, "_pending_memory_check", None)
+        try:
+            return bool(check and check(self.config.user_id))
+        except Exception:
+            return False
+
     def _conversation_idle_state(self) -> VoiceState:
         """Estado de idle-conversación: LISTENING si conversation_mode
         (ventana de follow-ups), si no el idle-espera."""
         return (
             VoiceState.LISTENING
-            if self.config.conversation_mode
+            if self.config.conversation_mode or self._has_pending_confirmation()
             else self._idle_state()
         )
 
@@ -2697,7 +2714,9 @@ class VoiceManager:
         query_start = time.perf_counter()
         
         # Intentar manejar consultas directas primero
-        direct_response = self._handle_direct_query(text)
+        actions = getattr(self, "_computer_actions", None)
+        pending_action = actions is not None and actions.pending(self.config.user_id) is not None
+        direct_response = None if pending_action else self._handle_direct_query(text)
         if direct_response is not None:
             self._transcript_log.append(
                 {"ts": time.time(), "direction": "user", "text": text}
@@ -3853,6 +3872,7 @@ class VoiceManager:
             "wake_word": self.config.wake_word,
             "user_id": self.config.user_id,
             "conversation_mode": self.config.conversation_mode,
+            "confirmation_pending": self._has_pending_confirmation(),
             "stt": (
                 self._stt.status()
                 if hasattr(self._stt, "status")

@@ -36,6 +36,8 @@ def action_kind(text):
             return "recycle"
         if re.search(r"\b(?:abre|abrir|navega|navegar|entra|entrar|accede|ve a|ir)\b", q):
             return "open"
+        if re.match(r"^(?:escribe|ejecuta)\b", q) and not re.search(r"\b(?:archivo|aplicacion|escritorio|computador|programa|comando|terminal|prueba|navegador)\b", q):
+            return None
         return "unsupported"
     if re.match(r"^(?:busca|buscar) (?:en el navegador|en google) ", q):
         return "search"

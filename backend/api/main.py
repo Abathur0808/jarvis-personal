@@ -39,6 +39,7 @@ from backend.brain.manager import BrainManager
 from backend.brain.tools import ToolRegistry, Tool
 from backend.brain.web import research, search_web, wants_web
 from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
+from backend.computer.actions import VoiceActions, action_kind
 from backend.core.config import BrainConfig, Settings, load_settings
 from backend.memory.conversation import ConversationManager
 from backend.memory.database import Database
@@ -366,6 +367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.agent.restore()
         agent_loop = asyncio.get_running_loop()
+        app.state.computer_actions = VoiceActions()
 
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
@@ -457,6 +459,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield {"type": "fragment", "text": result["reply"]}
                     yield {"type": "done", "reply": result["reply"], "provider": "agent", "stats": {}}
 
+                async def _voice_computer(user_id: str, text: str, thread_id: str | None):
+                    voice = app.state.voice
+                    def allowed():
+                        profile = app.state.profiles.get(user_id)
+                        return bool(
+                            voice is not None and voice.config.user_id == user_id
+                            and not voice._stop_event.is_set()
+                            and not voice._onboarding_audio_pause.is_set()
+                            and profile is not None and not profile.is_minor
+                            and profile.permissions in ("standard", "admin")
+                            and not _web_private()
+                            and os.getenv("JARVIS_COMPUTER_USE") == "1"
+                        )
+                    result = await asyncio.to_thread(
+                        app.state.computer_actions.run, user_id, thread_id, text, allowed,
+                        memory_pending=bool(app.state.memory_service.pending_voice_proposal(user_id)),
+                    )
+                    # A history write failure cannot turn a verified operation
+                    # into an apparent hang or trigger another operation.
+                    try:
+                        app.state.memory.add_message(user_id, "user", text, thread_id=thread_id, provider="agent")
+                        app.state.memory.add_message(user_id, "assistant", result, thread_id=thread_id, provider="agent")
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).exception("computer action history write failed")
+                    return {"reply": result, "provider": "agent"}
+
+                async def _voice_computer_stream(user_id: str, text: str, thread_id: str | None):
+                    result = await _voice_computer(user_id, text, thread_id)
+                    yield {"type": "fragment", "text": result["reply"]}
+                    yield {"type": "done", "reply": result["reply"], "provider": "agent", "stats": {}}
+
                 async def _voice_chat(user_id: str, text: str, thread_id: str | None = None):
                     profile = app.state.profiles.ensure(user_id)
                     conv = _conversation(user_id)
@@ -464,8 +498,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if app.state.computer_actions.pending(user_id):
+                        return await _voice_computer(user_id, text, thread_id)
                     if desktop_demo_intent(text):
                         return await _voice_desktop_demo(user_id, text, thread_id)
+                    if action_kind(text):
+                        return await _voice_computer(user_id, text, thread_id)
                     if wants_web(text):
                         spoken, _ = await _research_turn(user_id, text, thread_id)
                         return {"reply": spoken, "provider": "web"}
@@ -487,8 +525,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if app.state.computer_actions.pending(user_id):
+                        return _voice_computer_stream(user_id, text, thread_id)
                     if desktop_demo_intent(text):
                         return _voice_desktop_stream(user_id, text, thread_id)
+                    if action_kind(text):
+                        return _voice_computer_stream(user_id, text, thread_id)
                     if wants_web(text):
                         return _research_stream(user_id, text, thread_id)
                     return conv.chat_stream(
@@ -530,6 +572,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     elif app.state.conversations:
                         app.state.voice._conversation_manager = next(iter(app.state.conversations.values()))
                 app.state.voice.load_persisted_config()
+                if "JARVIS_CONVERSATION_MODE" in os.environ:
+                    app.state.voice.config.conversation_mode = os.environ["JARVIS_CONVERSATION_MODE"] == "1"
                 # Calentar Piper en segundo plano: si se usa como motor
                 # principal o como fallback, la primera síntesis no paga
                 # la carga del modelo ONNX.
@@ -538,6 +582,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         target=lambda: piper.load(),
                         name="jarvis-piper-warmup", daemon=True,
                     ).start()
+                app.state.voice._computer_actions = app.state.computer_actions
+                app.state.voice._pending_memory_check = lambda uid: bool(app.state.memory_service.pending_voice_proposal(uid))
                 _resolve_audio_devices(app.state.voice, audio)
 
                 # Cuando una instalación ya terminó el onboarding, abrir
@@ -716,6 +762,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def chat(req: ChatRequest) -> ChatResponse:
         profile = app.state.profiles.ensure(req.user_id)
 
+        # Text chat does not authorize a local voice file operation. Never
+        # simulate an unexecuted computer action as a conversational reply.
+        if action_kind(req.message) in ("recycle", "open", "search") and not desktop_demo_intent(req.message):
+            return ChatResponse(reply="Señor, use el canal de voz para las acciones locales habilitadas. No he ejecutado ningún cambio desde este chat.", provider="agent", user_id=req.user_id)
         if wants_web(req.message) and req.mode in ("auto", "chat"):
             _, full = await _research_turn(req.user_id, req.message, req.thread_id)
             return ChatResponse(reply=full, provider="web", user_id=req.user_id)

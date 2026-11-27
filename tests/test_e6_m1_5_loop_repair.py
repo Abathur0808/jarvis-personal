@@ -321,3 +321,22 @@ def test_nonempty_conversation_stream_no_wake_requirement(tmp_path, monkeypatch)
     monkeypatch.setattr(stt, "transcribe", lambda *a, **k: pytest.fail("unexpected fallback"))
     assert vm._transcribe(_seg(), stream_ticket=ticket) == "qué hora es"
     assert vm._streaming_stt.fallbacks == 0
+
+
+def test_pending_confirmation_keeps_listening_without_wake(tmp_path):
+    vm, _, _ = _manager(tmp_path, conversation_mode=False)
+    vm._pending_memory_check = lambda user: True
+    vm.state.set(VoiceState.SPEAKING)
+    vm._resume_after_speech()
+    assert vm.state.state == VoiceState.LISTENING
+    vm._pending_memory_check = lambda user: False
+    assert vm._conversation_idle_state() == VoiceState.STANDBY
+
+
+def test_pending_computer_action_keeps_listening(tmp_path):
+    from types import SimpleNamespace
+    vm, _, _ = _manager(tmp_path, conversation_mode=False)
+    vm._computer_actions = SimpleNamespace(pending=lambda user: object())
+    assert vm._conversation_idle_state() == VoiceState.LISTENING
+    vm._computer_actions = SimpleNamespace(pending=lambda user: None)
+    assert vm._conversation_idle_state() == VoiceState.STANDBY

@@ -75,3 +75,8 @@ def test_recycle_unverified_never_claim_success(monkeypatch):
     monkeypatch.setattr(a, "recycle_target", Mock(return_value=False))
     router.run("u", "t", "mueve cap1.png de mi escritorio a la papelera", lambda: True)
     assert "no pude verificar" in router.run("u", "t", "sí autorizo", lambda: True)
+
+
+def test_normal_creative_request_not_intercepted():
+    assert a.action_kind("escribe un poema") is None
+    assert a.action_kind("ejecuta una tarea") is None
