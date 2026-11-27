@@ -40,9 +40,11 @@ def fixture_ref(snapshot):
     return refs[0]
 
 
-def _wait_window(desktop, pid, title, timeout=8):
+def _wait_window(desktop, pid, title, timeout=8, *, cancel_check=lambda: False):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancel_check():
+            raise ComputerError("Fixture cancelled")
         matches = [w for w in desktop.list_windows()
                    if w.get("pid") == pid and w.get("title") == title
                    and w.get("accessible") is True and not w.get("minimized")]
@@ -54,7 +56,9 @@ def _wait_window(desktop, pid, title, timeout=8):
     raise ComputerError("Fixture window not found")
 
 
-def desktop_demo():
+def desktop_demo(*, cancel_check=lambda: False):
+    if cancel_check():
+        return {"ok": False, "error": "Fixture cancelled"}
     if os.name != "nt":
         return {"ok": False, "error": "Windows fixture required"}
     if not _SLOT.acquire(blocking=False):
@@ -67,20 +71,24 @@ def desktop_demo():
             marker = Path(temp) / "clicked.txt"
             title = "JARVIS Lab " + uuid.uuid4().hex[:12]
             exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            if cancel_check():
+                raise ComputerError("Fixture cancelled")
             proc = subprocess.Popen(
                 [str(exe), "-NoProfile", "-NonInteractive", "-STA", "-File",
                  str(_FIXTURE), "-Title", title, "-Marker", str(marker)],
                 shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
             try:
-                window = _wait_window(desktop, proc.pid, title)
+                window = _wait_window(desktop, proc.pid, title, cancel_check=cancel_check)
                 ref = fixture_ref(desktop.snapshot(window))
                 # Revalidate exact process/window identity. No --headed, no
                 # global mouse/keyboard, no other app. One invocation only.
-                if proc.poll() is not None or _wait_window(desktop, proc.pid, title, 2) != window:
+                if proc.poll() is not None or _wait_window(desktop, proc.pid, title, 2, cancel_check=cancel_check) != window:
                     raise ComputerError("Fixture identity changed")
+                if cancel_check():
+                    raise ComputerError("Fixture cancelled")
                 desktop._json(["click", ref])
-                _wait_window(desktop, proc.pid, title + " OK", 4)
+                _wait_window(desktop, proc.pid, title + " OK", 4, cancel_check=cancel_check)
                 verified = marker.is_file() and marker.read_text(encoding="utf-8") == title
                 if not verified:
                     raise ComputerError("Fixture click not independently verified")

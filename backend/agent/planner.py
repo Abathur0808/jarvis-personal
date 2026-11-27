@@ -18,6 +18,7 @@ from typing import Any
 
 from backend.agent.models import Step, new_task_id
 from backend.brain.tools import ToolRegistry
+from backend.computer.voice_route import desktop_demo_intent
 
 MAX_PLAN_STEPS = 5
 
@@ -149,7 +150,7 @@ async def plan_objective(
     """
     # Explicit test intent only. Never let model-generated text invoke the fixture.
     demo = registry.get("computer_desktop_demo")
-    if demo and re.fullmatch(r"\s*(?:realiza |ejecuta |haz |inicia )?(?:la )?prueba de control de escritorio(?: de jarvis)?[.!]?\s*", objective, re.I):
+    if demo and desktop_demo_intent(objective):
         return [Step(id="s1", description="Prueba control de escritorio",
                      tool=demo.name, params={}, risk=demo.risk)], 0
     # 1. Intentar plan con LLM

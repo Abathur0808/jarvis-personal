@@ -38,6 +38,7 @@ from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
 from backend.brain.tools import ToolRegistry, Tool
 from backend.brain.web import research, search_web, wants_web
+from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
 from backend.core.config import BrainConfig, Settings, load_settings
 from backend.memory.conversation import ConversationManager
 from backend.memory.database import Database
@@ -364,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             load_fn=_agent_load,
         )
         app.state.agent.restore()
+        agent_loop = asyncio.get_running_loop()
 
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
@@ -425,6 +427,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     tts = piper
                 audio = AudioManager(sample_rate=voice_cfg.sample_rate)
 
+                async def _voice_desktop_demo(user_id: str, text: str, thread_id: str | None):
+                    def allowed():
+                        voice = app.state.voice
+                        profile = app.state.profiles.get(user_id)
+                        return bool(
+                            voice is not None and voice.config.user_id == user_id
+                            and profile is not None and not profile.is_minor
+                            and profile.permissions in ("standard", "admin")
+                            and not _web_private()
+                            and app.state.tools.get("computer_desktop_demo") is not None
+                        )
+
+                    def cancelled():
+                        voice = app.state.voice
+                        return voice is None or voice._speak_cancel.is_set()
+
+                    def record_user():
+                        app.state.memory.add_message(user_id, "user", text, thread_id=thread_id, provider="agent")
+
+                    reply = await dispatch_demo(
+                        agent_loop, app.state.agent, user_id,
+                        allowed=allowed, cancelled=cancelled, record_user=record_user,
+                    )
+                    return {"reply": reply, "provider": "agent"}
+
+                async def _voice_desktop_stream(user_id: str, text: str, thread_id: str | None):
+                    result = await _voice_desktop_demo(user_id, text, thread_id)
+                    yield {"type": "fragment", "text": result["reply"]}
+                    yield {"type": "done", "reply": result["reply"], "provider": "agent", "stats": {}}
+
                 async def _voice_chat(user_id: str, text: str, thread_id: str | None = None):
                     profile = app.state.profiles.ensure(user_id)
                     conv = _conversation(user_id)
@@ -432,6 +464,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if desktop_demo_intent(text):
+                        return await _voice_desktop_demo(user_id, text, thread_id)
                     if wants_web(text):
                         spoken, _ = await _research_turn(user_id, text, thread_id)
                         return {"reply": spoken, "provider": "web"}
@@ -453,6 +487,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if thread_id is None:
                         import uuid
                         thread_id = f"voice_{uuid.uuid4().hex[:8]}"
+                    if desktop_demo_intent(text):
+                        return _voice_desktop_stream(user_id, text, thread_id)
                     if wants_web(text):
                         return _research_stream(user_id, text, thread_id)
                     return conv.chat_stream(

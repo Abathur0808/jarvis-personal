@@ -496,6 +496,8 @@ class AgentManager:
             exec_params = dict(step.params)
             if step.tool in ("recall_memory", "commitments_list"):
                 exec_params["user_id"] = task.user_id
+            if step.tool == "computer_desktop_demo":
+                exec_params["cancel_check"] = lambda: task.cancel_requested or time.time() > deadline
             last_error: str | None = None
             # Side-effecting laboratory action is single-shot; never retry a click.
             attempts = 1 if step.tool == "computer_desktop_demo" else self.limits.max_retries + 1
