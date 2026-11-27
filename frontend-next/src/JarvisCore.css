@@ -1,0 +1,34 @@
+.jarvis-core {
+  width: min(100%, 440px);
+  aspect-ratio: 1;
+  position: relative;
+  isolation: isolate;
+  flex: 0 0 auto;
+}
+
+.jarvis-core canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.jarvis-core__visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-core canvas { opacity: 0.9; }
+}
+
+/* The standalone v0 plasma replaces the old layered reactor. */
+.m8-reactor--plasma .jarvis-core { width: 100%; max-width: 640px; }
+.jarvis-core--fallback canvas { visibility: hidden; }
+.jarvis-core__fallback { position:absolute; inset:15%; border-radius:50%; background:radial-gradient(circle at 42% 35%,#5aa8e8,#1757a2 38%,#091e4b 72%,#030b19); box-shadow:0 0 35px #226bd044; }

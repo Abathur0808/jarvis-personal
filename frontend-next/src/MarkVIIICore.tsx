@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode, type CSSProperties } from "react";
 import { Activity, AudioLines, Cpu, Globe2, Mic, Pause, Play, Radio, ShieldCheck, Volume2, Waves } from "lucide-react";
-import Orb from "./Orb";
+import { JarvisCore } from "./JarvisCore";
+import { plasmaSignal, type PlasmaSettings } from "./plasmaSettings";
 import "./mark-viii.css";
 
 type Props = {
@@ -17,6 +18,8 @@ type Props = {
   onPushToTalk: () => void;
   onToggleChat: () => void;
   onOpenOnboarding: () => void;
+  plasmaSettings: PlasmaSettings;
+  onOpenCalibration: () => void;
   children?: ReactNode;
 };
 
@@ -30,12 +33,13 @@ const clamp = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 
 
 export default function MarkVIIICore({
   state, amplitude, micLevel, provider, ttsProvider, connected, voiceAvailable,
-  listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, children,
+  listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, plasmaSettings, onOpenCalibration, children,
 }: Props) {
   const speaking = state === "speaking";
   const hearing = state === "listening";
   const level = clamp(speaking ? amplitude : hearing ? micLevel : 0);
   const activity = clamp(level * 1.3);
+  const plasma = plasmaSignal(state, micLevel, amplitude);
   const bars = useMemo(() => Array.from({ length: 38 }, (_, i) => {
     // Posiciones deterministas: amplitud 0 produce una línea, no voz simulada.
     return 0.25 + Math.abs(Math.sin(i * 1.71) * Math.cos(i * 0.79)) * 0.75;
@@ -47,39 +51,13 @@ export default function MarkVIIICore({
     <div className="m8-nebula" aria-hidden="true" />
     <div className="m8-top-caption">
       <div><span className="m8-line-glow" /><span className="m8-superlabel">J.A.R.V.I.S</span><small>PERSONAL INTELLIGENCE SYSTEM</small></div>
-      <div className="m8-revision">NÚCLEO <i/> <strong>MARK VIII</strong><button className="m8-onboarding-shortcut" onClick={onOpenOnboarding}>CONFIGURACIÓN INICIAL</button></div>
+      <div className="m8-revision">NÚCLEO <i/> <strong>PLASMA 01.04</strong><button className="m8-onboarding-shortcut" onClick={onOpenCalibration}>CALIBRAR NÚCLEO</button><button className="m8-onboarding-shortcut" onClick={onOpenOnboarding}>CONFIGURACIÓN INICIAL</button></div>
     </div>
 
     <div className="m8-center">
-      <div className="m8-reactor" aria-label={"Núcleo JARVIS: " + label} role="img">
-        <div className="m8-orbit m8-orbit-a" aria-hidden="true" />
-        <div className="m8-orbit m8-orbit-b" aria-hidden="true" />
-        <div className="m8-orbit m8-orbit-c" aria-hidden="true" />
-        <div className="m8-outer-dial" aria-hidden="true" />
-        <div className="m8-outer-dial m8-outer-dial-b" aria-hidden="true" />
-        <div className="m8-reactor-body" aria-hidden="true">
-          <div className="m8-metal-band">
-            <div className="m8-rim-studs">
-              {Array.from({ length: 32 }, (_, i) => <span key={i} style={{ transform: "rotate(" + i * 11.25 + "deg) translateY(-46.5%)" }} />)}
-            </div>
-          </div>
-          <div className="m8-ring m8-ring-one" />
-          <div className="m8-ring m8-ring-two" />
-          <div className="m8-ring m8-ring-three" />
-          <div className="m8-core-glass">
-            <div className="m8-orb-canvas"><Orb state={state} amplitude={level} luminosity={2.12} transparent /></div>
-            <div className="m8-core-reflection" />
-          </div>
-          <div className="m8-pylon m8-pylon-top"><span /></div>
-          <div className="m8-pylon m8-pylon-right"><span /></div>
-          <div className="m8-pylon m8-pylon-bottom"><span /></div>
-          <div className="m8-pylon m8-pylon-left"><span /></div>
-        </div>
-        <div className="m8-ripple m8-ripple-one" />
-        <div className="m8-ripple m8-ripple-two" />
-        <div className="m8-reaction-halo" />
+      <div className="m8-reactor m8-reactor--plasma">
+        <JarvisCore {...plasma} {...plasmaSettings} />
       </div>
-      <div className="m8-reactor-floor" aria-hidden="true"><span/><span/><span/></div>
     </div>
 
     <aside className="m8-left-hud" aria-label="Estados de JARVIS">
@@ -137,7 +115,7 @@ export default function MarkVIIICore({
       </div>
     </div>
 
-    <div className="m8-bottom-label"><span><Waves size={13}/> NÚCLEO AUDIO-REACTIVO</span><span><ShieldCheck size={13}/> SISTEMA PRIVADO</span><span>MARK VIII / REACTOR LIVE</span></div>
+    <div className="m8-bottom-label"><span><Waves size={13}/> NÚCLEO AUDIO-REACTIVO</span><span><ShieldCheck size={13}/> SISTEMA PRIVADO</span><span>PLASMA 01.04 / REACTOR LIVE</span></div>
     {showChat && <div className="m8-chat-drawer"><div className="m8-chat-drawer-head"><span>CANAL DE COMUNICACIÓN</span><button onClick={onToggleChat}>CERRAR ×</button></div>{children}</div>}
   </div>;
 }

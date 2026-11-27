@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import ts from 'typescript'
+const source = fs.readFileSync(new URL('../src/plasmaSettings.ts', import.meta.url), 'utf8')
+const result = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
+const m = await import('data:text/javascript;base64,' + Buffer.from(result.outputText).toString('base64'))
+assert.deepEqual(m.decodePlasma(null), m.DEFAULT_PLASMA)
+assert.deepEqual(m.decodePlasma('broken'), m.DEFAULT_PLASMA)
+assert.deepEqual(m.decodePlasma('{"version":2,"settings":{"hue":180}}'), m.DEFAULT_PLASMA)
+assert.deepEqual(m.decodePlasma(m.encodePlasma({...m.DEFAULT_PLASMA,hue:222,quality:'eco',paused:true})), {...m.DEFAULT_PLASMA,hue:222,quality:'eco',paused:true})
+assert.equal(m.normalizePlasma({brightness:999}).brightness,100)
+assert.equal(m.normalizePlasma({hue:-10}).hue,180)
+assert.equal(m.normalizePlasma({speed:'20'}).speed,45)
+assert.equal(m.normalizePlasma({halo:NaN}).halo,38)
+assert.deepEqual(m.plasmaSignal('speaking',0.9,0.2),{state:'speaking',audioLevel:0.2})
+assert.deepEqual(m.plasmaSignal('listening',0.4,0.9),{state:'listening',audioLevel:0.4})
+assert.deepEqual(m.plasmaSignal('processing',0.4,0.9),{state:'thinking',audioLevel:0})
+assert.deepEqual(m.plasmaSignal('disabled',0.4,0.9),{state:'idle',audioLevel:0})
+assert.deepEqual(m.plasmaSignal('speaking',0,NaN),{state:'speaking',audioLevel:0})
+console.log('Plasma settings and signal: 13 assertions passed')
