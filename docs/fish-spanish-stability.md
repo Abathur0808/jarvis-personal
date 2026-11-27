@@ -1,0 +1,4 @@
+# Fish Audio Spanish stability
+Observed: long Spanish text in history, user hears unintelligible foreign-sounding syllables. Previous diagnostic showed Fish WS only; no recorded audio establishes the acoustic cause.
+Same model, voice reference, protocol, sample rate, chunking, cancellation and playback. Explicit es-MX text normalization (Fish documents Mexican number readings), temperature 0.5 and top_p 0.6 as candidate values. Remove presentation markup from speech only; the stream pump cleans before queueing to preserve recovery indices. HTTP and WS adapters clean defensively. No changes to UI, STT, wake, playback or cloud configuration.
+The language field only affects normalization/alignment, not acoustic language. Verify mocked tests then listen to long answers; if still defective, compare concatenated raw Fish WS audio against HTTP WAV and in-app audio with identical text and voice.

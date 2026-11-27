@@ -45,6 +45,7 @@ from backend.voice.state import VoiceState, VoiceStateManager
 from backend.voice.stt.base import STTEngine, STTError
 from backend.voice.tts.base import TTSEngine, TTSError
 from backend.voice.tts.segmenter import split_for_tts
+from backend.voice.tts.fish_speech_text import fish_speech_text
 from backend.voice.vad.detector import VadConfig, VoiceActivityDetector
 from backend.voice.wake.ack import (
     ACK_PHRASES,
@@ -2826,7 +2827,14 @@ class VoiceManager:
                         async for ev in stream:
                             if self._speak_cancel.is_set():
                                 break
-                            if ev.get("type") == "fragment" and (ev.get("text") or "").strip():
+                            if ev.get("type") == "fragment":
+                                frag = (ev.get("text") or "").strip()
+                                if self.config.tts_provider == "fish":
+                                    # Clean before queueing to preserve WS recovery indices.
+                                    frag = fish_speech_text(frag)
+                                if not frag:
+                                    continue
+                                ev = {**ev, "text": frag}
                                 first_fragment_deadline.reschedule(None)
                             frag_q.put(ev)
                     frag_q.put({"type": "eos"})

@@ -152,6 +152,9 @@ def test_start_request_fields(ws_server):
     assert req["format"] == "pcm"
     assert req["sample_rate"] == 44100
     assert "latency" in req
+    assert req["language"] == "es-MX"
+    assert req["temperature"] == 0.5
+    assert req["top_p"] == 0.6
 
 
 # ----------------------------------------------------------------------

@@ -21,6 +21,7 @@ import httpx
 import numpy as np
 
 from backend.voice.tts.base import TTSError
+from backend.voice.tts.fish_speech_text import FISH_LANGUAGE, FISH_TEMPERATURE, FISH_TOP_P, fish_speech_text
 
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 FISH_DEFAULT_MODEL = "s2.1-pro-free"
@@ -78,6 +79,9 @@ class FishAudioTTS:
             "reference_id": self.reference_id,
             "has_api_key": bool(self._api_key),
             "sample_rate": self.sample_rate,
+            "normalization_language": FISH_LANGUAGE,
+            "temperature": FISH_TEMPERATURE,
+            "top_p": FISH_TOP_P,
         }
 
     # ------------------------------------------------------------------
@@ -85,7 +89,7 @@ class FishAudioTTS:
     # ------------------------------------------------------------------
 
     def synthesize(self, text: str) -> np.ndarray:
-        text = (text or "").strip()
+        text = fish_speech_text(text)
         if not text:
             return np.zeros(0, dtype=np.float32)
         if not self.is_ready():
@@ -99,6 +103,9 @@ class FishAudioTTS:
             "format": "wav",
             "sample_rate": self.sample_rate,
             "normalize": True,
+            "language": FISH_LANGUAGE,
+            "temperature": FISH_TEMPERATURE,
+            "top_p": FISH_TOP_P,
             "latency": "normal",
         }
         headers = {

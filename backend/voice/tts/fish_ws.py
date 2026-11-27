@@ -34,6 +34,7 @@ from typing import Any, AsyncIterator
 import numpy as np
 
 from backend.voice.tts.base import TTSError
+from backend.voice.tts.fish_speech_text import FISH_LANGUAGE, FISH_TEMPERATURE, FISH_TOP_P, fish_speech_text
 from backend.voice.tts.fish import (
     FISH_DEFAULT_MODEL,
     FISH_SAMPLE_RATE,
@@ -104,6 +105,9 @@ class FishAudioWebSocketTTS:
             "has_api_key": bool(self._api_key),
             "sample_rate": self.sample_rate,
             "transport": "websocket",
+            "normalization_language": FISH_LANGUAGE,
+            "temperature": FISH_TEMPERATURE,
+            "top_p": FISH_TOP_P,
         }
 
     # ------------------------------------------------------------------
@@ -253,6 +257,9 @@ class FishAudioWebSocketTTS:
                 "format": "pcm",
                 "sample_rate": self.sample_rate,
                 "normalize": True,
+                "language": FISH_LANGUAGE,
+                "temperature": FISH_TEMPERATURE,
+                "top_p": FISH_TOP_P,
                 "latency": self.latency,
                 "chunk_length": self.chunk_length,
             }
@@ -271,7 +278,7 @@ class FishAudioWebSocketTTS:
             async for text in texts:
                 if cancel is not None and cancel.is_set():
                     break
-                frag = (text or "").strip()
+                frag = fish_speech_text(text)
                 if not frag:
                     continue
                 try:

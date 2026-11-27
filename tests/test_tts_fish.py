@@ -84,6 +84,9 @@ def test_synthesize_sends_correct_payload(fake_httpx, monkeypatch):
     assert req["json"]["text"] == "Hola, soy Jarvis."
     assert req["json"]["reference_id"] == JARVIS_FISH_REFERENCE_ID
     assert req["json"]["format"] == "wav"
+    assert req["json"]["language"] == "es-MX"
+    assert req["json"]["temperature"] == 0.5
+    assert req["json"]["top_p"] == 0.6
     assert req["json"]["sample_rate"] == FISH_SAMPLE_RATE
     assert req["headers"]["model"] == FISH_DEFAULT_MODEL
     assert req["headers"]["Authorization"] == "Bearer sk-test-secret"
