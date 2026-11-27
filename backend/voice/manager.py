@@ -46,6 +46,7 @@ from backend.voice.stt.base import STTEngine, STTError
 from backend.voice.tts.base import TTSEngine, TTSError
 from backend.voice.tts.segmenter import split_for_tts
 from backend.voice.tts.fish_speech_text import fish_speech_text
+from backend.voice.tts.live_trace import FishLiveTrace
 from backend.voice.vad.detector import VadConfig, VoiceActivityDetector
 from backend.voice.wake.ack import (
     ACK_PHRASES,
@@ -2907,6 +2908,8 @@ class VoiceManager:
             and self._fish_ws.is_ready()
         )
 
+        live_trace = FishLiveTrace.maybe_start(private=self.config.private_mode) if use_ws else None
+
         def _handle_mark(ev: dict) -> None:
             self._cycle_event(
                 f"mark_{ev.get('name')}", ms=ev.get("ms"),
@@ -3025,6 +3028,8 @@ class VoiceManager:
                             since_speech_ms=self._since_speech_ms(),
                         )
                         sent_frags.append(frag)
+                        if live_trace is not None and not self.config.private_mode:
+                            live_trace.fragment(frag)
                         yield frag
                         continue
                     if etype == "done":
@@ -3071,6 +3076,8 @@ class VoiceManager:
                             peak=round(float(np.max(np.abs(audio))), 4) if audio.size else 0.0,
                             rms=round(float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))), 4) if audio.size else 0.0,
                         )
+                        if live_trace is not None and not self.config.private_mode:
+                            live_trace.audio("fish_received", audio, self._fish_ws.sample_rate)
                         first_audio_put = True
                         # Playback backpressure must not block the WS reader event loop.
                         if not await asyncio.to_thread(_put, ("", audio, self._fish_ws.sample_rate)):
@@ -3327,6 +3334,8 @@ class VoiceManager:
                 # MARK 7.6: guardia atómica — play() revalida cancelación
                 # bajo _device_lock justo antes de crear el stream, cerrando
                 # la carrera con un cambio de salida concurrente.
+                if live_trace is not None and not self.config.private_mode:
+                    live_trace.audio("player_input", audio, sr)
                 self._audio.play(
                     audio, sample_rate=sr,
                     cancel_check=lambda: (
@@ -3351,6 +3360,15 @@ class VoiceManager:
             state_box["closed"] = True
             producer.join(timeout=5)
             pump.join(timeout=5)
+            if live_trace is not None:
+                try:
+                    live_trace.finish(
+                        private=self.config.private_mode,
+                        cancelled=self._speak_cancel.is_set(),
+                        session=dict(getattr(self._fish_ws, "last_session", {}) or {}),
+                    )
+                except Exception:
+                    pass  # Diagnostic failures must not affect the turn.
 
         done = state_box["done"]
         stream_error = state_box["stream_error"] or (
