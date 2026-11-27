@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { CoreQuality } from './plasmaSettings'
 import './JarvisCore.css'
 
@@ -73,7 +73,12 @@ void main() {
   screen.x *= u_resolution.x / u_resolution.y;
   vec3 rayOrigin = vec3(0.0, 0.0, 2.85);
   vec3 rayDirection = normalize(vec3(screen * 1.12, -2.55));
-  float radius = 0.83;
+  float speaking = step(2.5, u_mode);
+  float thinking = step(1.5, u_mode) * (1.0 - speaking);
+  float listening = step(0.5, u_mode) * (1.0 - step(1.5, u_mode));
+  float energy = pow(clamp(u_audio, 0.0, 1.0), 0.55);
+  float breathe = 0.018 * sin(u_time * 1.8);
+  float radius = 0.83 + breathe + listening * (0.035 + energy * 0.035) + thinking * 0.028 * sin(u_time * 5.0) + speaking * energy * (0.055 + 0.018 * sin(u_time * 15.0));
   float b = dot(rayOrigin, rayDirection);
   float c = dot(rayOrigin, rayOrigin) - radius * radius;
   float discriminant = b * b - c;
@@ -99,6 +104,7 @@ void main() {
     float t = travel + (float(step) + 0.5) * stepLength;
     vec3 p = rayOrigin + rayDirection * t;
     float drift = u_time;
+    p.xy *= 1.0 + speaking * energy * 0.10 * sin(u_time * 13.0 + p.z * 8.0);
     float warpA = noise3(p * 3.15 + vec3(drift * 0.42, 1.7, drift * 0.26));
     float warpB = noise3(p * 3.15 + vec3(8.2, drift * 0.34, 3.4));
     vec3 q = p + (vec3(warpA, warpB, (warpA - warpB) * 0.72) - 0.5) * (0.12 + twist * 0.13);
@@ -127,7 +133,7 @@ void main() {
     float livingPulse = 0.9 + 0.1 * sin(drift * 1.7 - q.z * 3.8 + q.x * 2.4 + turbulence * 2.0);
     float listeningWave = listeningPulse * (0.35 + 0.65 * u_audio) * exp(-abs(length(q) - (0.63 - mod(drift * 0.22, 0.54))) * 20.0);
     float density = max(ribbons * ripple - cavity * 0.92, 0.0) * livingPulse + listeningWave * 0.3;
-    density *= 1.0 - smoothstep(0.35, 0.88, length(p));
+    density *= (1.0 - smoothstep(0.35, radius + 0.05, length(p))) * (1.0 + 0.35 * speaking * energy + 0.18 * thinking);
 
     float frontness = clamp((p.z + radius) / (2.0 * radius), 0.0, 1.0);
     vec3 ink = hueColor(u_hue - 7.0, 0.98, 0.12 + frontness * 0.06);
@@ -304,9 +310,11 @@ export function JarvisCore({
       lastRender = now
       const dt = Math.min((now - previous) / 1000, 0.05)
       previous = now
-      if (!current.paused && !reducedMotion.matches) elapsed += dt * (0.35 + current.speed * 0.018)
+      const visualState = stateRef.current
+      const rate = visualState === 'thinking' ? 2.5 : visualState === 'listening' ? 1.35 : visualState === 'speaking' ? 1.6 : 0.65
+      if (!current.paused && !reducedMotion.matches) elapsed += dt * (0.35 + current.speed * 0.018) * rate
       const targetAudio = Number.isFinite(current.audioLevel) ? Math.max(0, Math.min(1, current.audioLevel)) : 0
-      smoothAudio += (targetAudio - smoothAudio) * (targetAudio > smoothAudio ? 0.42 : 0.075)
+      smoothAudio += (targetAudio - smoothAudio) * (targetAudio > smoothAudio ? 0.72 : 0.22)
       const stateValue = stateRef.current === 'listening' ? 1 : stateRef.current === 'thinking' ? 2 : stateRef.current === 'speaking' ? 3 : 0
 
       if (previousQuality !== current.quality) resize()
@@ -343,7 +351,7 @@ export function JarvisCore({
   }, [contextVersion])
 
   return (
-    <div className={'jarvis-core' + (ready ? '' : ' jarvis-core--fallback')} role="img" aria-label={`Núcleo de JARVIS: ${state}`}>
+    <div className={'jarvis-core jarvis-core--' + state + (paused ? ' jarvis-core--paused' : '') + (ready ? '' : ' jarvis-core--fallback')} style={{'--core-audio': Math.max(0, Math.min(1, audioLevel || 0))} as CSSProperties} role="img" aria-label={`Núcleo de JARVIS: ${state}`}>
       <canvas ref={canvasRef} aria-hidden="true" />
       {!ready && <span className="jarvis-core__fallback" aria-hidden="true" />}
       <span className="jarvis-core__visually-hidden">Esfera volumétrica de plasma renderizada en WebGL</span>

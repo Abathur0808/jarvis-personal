@@ -12,6 +12,7 @@ type Props = {
   ttsProvider: string;
   connected: boolean;
   voiceAvailable: boolean;
+  confirmationPending?: boolean;
   listening: boolean;
   showChat: boolean;
   onToggleVoice: () => void;
@@ -33,7 +34,7 @@ const clamp = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 
 
 export default function MarkVIIICore({
   state, amplitude, micLevel, provider, ttsProvider, connected, voiceAvailable,
-  listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, plasmaSettings, onOpenCalibration, children,
+  confirmationPending, listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, plasmaSettings, onOpenCalibration, children,
 }: Props) {
   const speaking = state === "speaking";
   const hearing = state === "listening";
@@ -44,7 +45,7 @@ export default function MarkVIIICore({
     // Posiciones deterministas: amplitud 0 produce una línea, no voz simulada.
     return 0.25 + Math.abs(Math.sin(i * 1.71) * Math.cos(i * 0.79)) * 0.75;
   }), []);
-  const label = stateLabels[state] || state.toUpperCase();
+  const label = confirmationPending && state === 'listening' ? 'ESPERANDO AUTORIZACIÓN' : stateLabels[state] || state.toUpperCase();
 
   return <div className={"m8-screen m8-state-" + state + (showChat ? " m8-chat-open" : "")}
     style={{ "--m8-energy": activity, "--m8-voice": level } as CSSProperties}>

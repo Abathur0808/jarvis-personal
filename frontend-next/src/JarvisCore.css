@@ -32,3 +32,13 @@
 .m8-reactor--plasma .jarvis-core { width: 100%; max-width: 640px; }
 .jarvis-core--fallback canvas { visibility: hidden; }
 .jarvis-core__fallback { position:absolute; inset:15%; border-radius:50%; background:radial-gradient(circle at 42% 35%,#5aa8e8,#1757a2 38%,#091e4b 72%,#030b19); box-shadow:0 0 35px #226bd044; }
+
+/* Preserve the original plasma, including when WebGL is unavailable. */
+.jarvis-core__fallback { transition: scale 100ms linear, filter 150ms linear; animation: core-breathe 4s ease-in-out infinite; }
+.jarvis-core--listening .jarvis-core__fallback { animation: core-breathe 1.8s ease-in-out infinite; scale: calc(1 + var(--core-audio, 0) * .15); filter: brightness(1.15); }
+.jarvis-core--thinking .jarvis-core__fallback { animation: core-thinking 1.2s ease-in-out infinite; }
+.jarvis-core--speaking .jarvis-core__fallback { animation: none; scale: calc(1 + var(--core-audio, 0) * .22); filter: brightness(calc(1 + var(--core-audio, 0) * .6)); }
+.jarvis-core--paused .jarvis-core__fallback { animation-play-state: paused; }
+@keyframes core-breathe { 0%,100% { transform: scale(.97); } 50% { transform: scale(1.035); } }
+@keyframes core-thinking { 0%,100% { transform: scale(.95) rotate(-8deg); filter: brightness(.9); } 50% { transform: scale(1.05) rotate(8deg); filter: brightness(1.3); } }
+@media (prefers-reduced-motion: reduce) { .jarvis-core__fallback { animation: none !important; transition: none; } }
