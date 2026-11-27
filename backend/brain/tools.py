@@ -36,6 +36,17 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._register_builtin()
+        # Experimental: expose only sanitized availability, not UI contents.
+        import os
+        if os.getenv("JARVIS_COMPUTER_USE") == "1":
+            from backend.computer.adapters import computer_status
+            self.register(Tool(
+                name="computer_status",
+                description="Comprueba si los motores locales Agent Desktop y Agent Browser responden. No controla aplicaciones ni lee contenido privado.",
+                risk="low",
+                parameters={},
+                handler=computer_status,
+            ))
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
