@@ -2097,14 +2097,20 @@ class VoiceManager:
                 )
                 self.state.set(VoiceState.STANDBY)
                 return
-            if not self._speaker_allowed(segment):
+            remainder = self._wake.strip_wake_word(transcript)
+            # A single wake word is too short for dependable ECAPA identity
+            # matching (real owner scores .371 and .221). Opening a bounded
+            # listening window is not authorization. Every actual command,
+            # including combined wake+query and confirmation, stays gated.
+            if remainder and not self._speaker_allowed(segment):
                 self.state.set(VoiceState.STANDBY)
                 return
             if self._stop_event.is_set():
                 return
             self.metrics["wake_detections"] += 1
             self._cycle_event("wake_word_detected", text=transcript[:120])
-            remainder = self._wake.strip_wake_word(transcript)
+            if not remainder and self._speaker_gate is not None:
+                self._cycle_event("wake_ack_only", reason="verify_next_utterance")
             if not remainder:
                 # Solo la palabra: ack + LISTENING, sin LLM.
                 self._cycle_event("wake_query_empty_rejected", text=transcript[:120])

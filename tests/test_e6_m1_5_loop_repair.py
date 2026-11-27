@@ -360,15 +360,35 @@ def test_background_speaker_cannot_enter_chat_or_extend_window(tmp_path, monkeyp
     assert vm.state.state == VoiceState.STANDBY
 
 
-def test_other_speaker_cannot_wake(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wake", ["yarvis", "¡Jervis!", "¡Gervis!", "Jarvis?"])
+def test_short_wake_ack_does_not_require_speaker_match(tmp_path, monkeypatch, wake):
     from types import SimpleNamespace
-    vm, _, _ = _manager(tmp_path, transcript="Jarvis")
+    vm, _, stt = _manager(tmp_path, transcript=wake)
+    vm._speaker_gate = SimpleNamespace(check=lambda *a: pytest.fail("single wake must not verify"))
+    acks = []
+    monkeypatch.setattr(vm, "_play_wake_ack", lambda: acks.append(True))
+    monkeypatch.setattr(vm, "_run_query", lambda *a: pytest.fail("wake is not a command"))
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(_seg())
+    assert acks == [True]
+    assert vm.state.state == VoiceState.LISTENING
+    assert _events_of(vm, "wake_ack_only")
+    # The next utterance still requires verification, even after an ACK.
     vm._speaker_gate = SimpleNamespace(check=lambda *a: SimpleNamespace(accepted=False, reason="different_speaker", score=.1))
-    monkeypatch.setattr(vm, "_play_wake_ack", lambda: pytest.fail("unverified wake"))
+    stt._transcript = "sí autorizo"
+    vm._handle_segment(_seg())
+    assert _events_of(vm, "speaker_rejected")
+
+
+def test_unverified_combined_wake_and_query_cannot_execute(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    vm, _, _ = _manager(tmp_path, transcript="Jarvis, qué hora es")
+    vm._speaker_gate = SimpleNamespace(check=lambda *a: SimpleNamespace(accepted=False, reason="different_speaker", score=.1))
+    monkeypatch.setattr(vm, "_run_query", lambda *a: pytest.fail("unverified command"))
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(_seg())
     assert vm.state.state == VoiceState.STANDBY
-    assert not _events_of(vm, "wake_word_detected")
+    assert _events_of(vm, "speaker_rejected")
 
 
 def test_pending_confirmation_not_expired_by_normal_timeout(tmp_path):

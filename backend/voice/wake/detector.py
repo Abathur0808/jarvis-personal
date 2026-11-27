@@ -38,14 +38,14 @@ WAKE_VARIANTS = (
 # alucinatorio. Solo se aceptan al inicio, no en menciones incidentales.
 # Familia fonética observada en grabaciones reales: gervies / gerbis.
 # No aceptar expresiones españolas corrientes como "ya veis".
-WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis", "gervies", "gerbis")
+WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis", "gervies", "gerbis", "jervis")
 
 # Cortesías iniciales + errores típicos de Whisper («Ode» por «Oye»).
 _COURTESY_PREFIX = (
     r"(?:hey|ok|okay|hola|oye|ode|o de|hoy|eh|um|a ver|oye que|oiga)?"
 )
 
-_TRAILING_PUNCT = r"[\s,!.:;¡¿-]*"
+_TRAILING_PUNCT = r"[\s,!.:;¡¿?-]*"
 
 
 def _normalize(text: str) -> str:
