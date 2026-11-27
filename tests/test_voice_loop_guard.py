@@ -586,3 +586,26 @@ def test_legitimate_assistant_name_question_still_works(tmp_path):
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(np.zeros(16000, dtype=np.float32))
     assert queries == ["cómo se llama el asistente?"]
+
+
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+def test_observed_wake_alias_opens_listening_without_llm(tmp_path, alias):
+    vm, audio, stt, queries = _manager(tmp_path, transcript=f"¡{alias}!")
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(np.zeros(16000, dtype=np.float32))
+    assert vm.state.state == VoiceState.LISTENING
+    assert vm.metrics["wake_detections"] == 1
+    assert queries == []
+    assert _events_of(vm, "wake_query_empty_rejected")
+    stt._transcript = "cuéntame algo"
+    vm._handle_segment(np.zeros(16000, dtype=np.float32))
+    assert queries == ["cuéntame algo"]
+
+
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+def test_observed_wake_alias_with_query(tmp_path, alias):
+    vm, audio, stt, queries = _manager(tmp_path, transcript=f"{alias}, cuéntame algo")
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(np.zeros(16000, dtype=np.float32))
+    assert queries == ["cuéntame algo"]
+    assert _events_of(vm, "wake_query_accepted")

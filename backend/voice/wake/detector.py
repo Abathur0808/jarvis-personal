@@ -34,6 +34,10 @@ WAKE_VARIANTS = (
     "charvis",
 )
 
+# Errores observados en el diagnóstico real tras eliminar el prompt
+# alucinatorio. Solo se aceptan al inicio, no en menciones incidentales.
+WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis")
+
 # Cortesías iniciales + errores típicos de Whisper («Ode» por «Oye»).
 _COURTESY_PREFIX = (
     r"(?:hey|ok|okay|hola|oye|ode|o de|hoy|eh|um|a ver|oye que|oiga)?"
@@ -70,15 +74,26 @@ class WhisperWakeDetector:
         )
         # Búsqueda de la variante en texto original para el fallback
         self._search = re.compile(rf"\b(?:{pat})\b", re.IGNORECASE)
+        alias_pat = "|".join(re.escape(a) for a in WAKE_PREFIX_ALIASES)
+        self._alias_prefix = re.compile(
+            rf"^[\s¡¿]*{_COURTESY_PREFIX}\s*(?:{alias_pat})\b[\s,!.:;¡¿?—-]*",
+            re.IGNORECASE,
+        )
 
     def check(self, transcript: str) -> bool:
         """True si la transcripción contiene la wake word (normalizada)."""
-        return bool(self._contains.search(_normalize(transcript)))
+        return bool(self._contains.search(_normalize(transcript))
+                    or self._alias_prefix.match(transcript))
 
     def strip_wake_word(self, transcript: str) -> str:
         """Elimina la wake word y la cortesía inicial; devuelve la consulta."""
         # Quitar signos de apertura para que el patrón case al inicio
         text = transcript.strip().strip("¡¿").strip()
+        # Los alias nuevos deben usar exactamente el mismo criterio de
+        # extracción que de activación. No dejar el nombre como consulta.
+        alias = self._alias_prefix.match(text)
+        if alias:
+            return text[alias.end():].strip(" ,.!;:-¡¿")
         # Intento 1: wake word al inicio (con cortesía opcional)
         stripped = self._pattern.sub("", text)
         if stripped != text:

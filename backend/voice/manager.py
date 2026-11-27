@@ -2249,7 +2249,7 @@ class VoiceManager:
 
     # Wake words reconocidas como activación sin consulta (E6-M1.2).
     # Incluye la configurada y el alias jarvis/yarvis.
-    _WAKE_WORD_ONLY_ALIASES = {"jarvis", "yarvis"}
+    _WAKE_WORD_ONLY_ALIASES = {"jarvis", "yarvis", "gerbys", "gervis", "yarbis"}
 
     # E6-M1.3: interjecciones que NO constituyen consulta cuando son el
     # turno completo. Normalizadas (sin acentos/puntuación). Nunca se

@@ -419,3 +419,21 @@ def test_stt_optional_prompt_contract():
     assert _call_compatible(modern, *variants) == "hola"
     assert _call_compatible(legacy, *variants) == "hola"
     assert calls == [(16000, "Transcripción en español."), (16000, "legacy")]
+
+
+@pytest.mark.parametrize("alias", ["Gerbys", "Gervis", "Yarbis"])
+def test_wake_observed_prefix_aliases(alias):
+    detector = WhisperWakeDetector("jarvis")
+    for phrase in (f"¡{alias}!", f"¿{alias}?", f"Oye {alias}."):
+        assert detector.check(phrase)
+        assert detector.strip_wake_word(phrase) == ""
+    phrase = f"¡{alias}! ¿Puedes contarme algo?"
+    assert detector.check(phrase)
+    assert detector.strip_wake_word(phrase) == "Puedes contarme algo?"
+    assert not detector.check(f"El nombre {alias} aparece en un vídeo.")
+    assert not detector.check(f"{alias}ito")
+
+
+@pytest.mark.parametrize("phrase", ["¿Ya ves? ¿Puede decirme la hora?", "¡Suscríbete!", ""])
+def test_wake_does_not_accept_common_words_or_noise(phrase):
+    assert not WhisperWakeDetector("jarvis").check(phrase)
