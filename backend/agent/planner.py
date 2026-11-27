@@ -55,6 +55,8 @@ def _validate_step(raw: dict[str, Any], registry: ToolRegistry, index: int) -> S
     """Valida un paso del LLM contra el registro. Devuelve None si es inválido."""
     tool_name = str(raw.get("tool", "")).strip()
     tool = registry.get(tool_name)
+    if tool_name == "computer_desktop_demo":
+        return None  # Only the explicit, deterministic route above.
     if tool is None:
         return None
     params = raw.get("params") or {}
@@ -145,6 +147,11 @@ async def plan_objective(
 
     generate_fn: callable async (messages, system=...) -> str  (BrainManager.generate)
     """
+    # Explicit test intent only. Never let model-generated text invoke the fixture.
+    demo = registry.get("computer_desktop_demo")
+    if demo and re.fullmatch(r"\s*(?:realiza |ejecuta |haz |inicia )?(?:la )?prueba de control de escritorio(?: de jarvis)?[.!]?\s*", objective, re.I):
+        return [Step(id="s1", description="Prueba control de escritorio",
+                     tool=demo.name, params={}, risk=demo.risk)], 0
     # 1. Intentar plan con LLM
     context_block = f"\nContexto del usuario (memoria aprobada y conversación reciente):\n{context[:1500]}\n" if context else ""
     prompt = _PLAN_PROMPT.format(

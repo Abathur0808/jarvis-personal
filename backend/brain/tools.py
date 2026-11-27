@@ -47,6 +47,14 @@ class ToolRegistry:
                 parameters={},
                 handler=computer_status,
             ))
+            from backend.computer.desktop_demo import desktop_demo
+            self.register(Tool(
+                name="computer_desktop_demo",
+                description="Prueba explícita de control de escritorio JARVIS: abre una ventana de laboratorio, pulsa su botón por accesibilidad y verifica el resultado. No toca otras aplicaciones.",
+                risk="medium",
+                parameters={},
+                handler=desktop_demo,
+            ))
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool

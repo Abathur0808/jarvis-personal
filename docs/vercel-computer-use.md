@@ -7,3 +7,9 @@ Run python -m pytest tests/test_vercel_computer.py -q and python scripts/diagnos
 Optional JARVIS_COMPUTER_USE=1 exposes computer_status to the existing ToolRegistry; this is a sanitized availability check, not proof of launch or control. It does not automatically route voice requests. Default off. No browser profile, remote access, vision model, shell tool, or privileged action.
 
 Next gates: test controlled desktop action in a disposable app; measure resources; connect read-only observations with explicit user consent and privacy filtering; implement adaptive bounded plan/observe/act/verify and approval tied to concrete action, stale refs and cancellation. Never expose arbitrary CLI flags or executable paths to LLM. Browser data untrusted, no real profile until approval and isolation tested. Future cloud uses a locally authenticated executor, not a public CDP or MCP endpoint.
+
+## Native desktop action gate
+
+Run python scripts/diagnose_desktop_action.py. A temporary WinForms window opens (may take focus); a headless Agent Desktop ref click is issued exactly once, and verified by both the changed window title and a unique marker in a temporary directory. Only the child process is terminated on cleanup. No administrator elevation or execution-policy bypass; if Windows refuses the script, report the failure. No external apps, mouse movement, personal data, or model requests. Actual Windows test pending.
+
+With JARVIS_COMPUTER_USE=1, an explicit agent objective "prueba de control de escritorio" routes deterministically to the medium-risk fixture tool, subject to existing profile permissions. No model-generated invocation or retries. Use the existing Agent UI/API. Voice routing is not changed yet: the voice path currently calls conversation/web directly. Do not use the lab while gaming if the temporary window opening could steal focus. No claim of arbitrary app control.

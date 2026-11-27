@@ -497,7 +497,9 @@ class AgentManager:
             if step.tool in ("recall_memory", "commitments_list"):
                 exec_params["user_id"] = task.user_id
             last_error: str | None = None
-            for attempt in range(1, self.limits.max_retries + 2):
+            # Side-effecting laboratory action is single-shot; never retry a click.
+            attempts = 1 if step.tool == "computer_desktop_demo" else self.limits.max_retries + 1
+            for attempt in range(1, attempts + 1):
                 step.attempts = attempt
                 try:
                     # En hilo: una herramienta lenta/bloqueante no debe
@@ -540,6 +542,10 @@ class AgentManager:
         Regla: si recall_memory devolvió un valor, la respuesta ES ese valor
         (nunca se contradice ni se omite). Para el resto, resumen de pasos.
         """
+        for s in task.steps:
+            if s.tool == "computer_desktop_demo" and s.state == StepState.COMPLETED:
+                if (s.result or {}).get("verified") is True:
+                    return "Señor, he pulsado el botón de la ventana de prueba mediante accesibilidad y he verificado el resultado. No he manipulado sus otras aplicaciones."
         for s in task.steps:
             if s.tool == "system_status" and s.state == StepState.COMPLETED:
                 res = s.result or {}
