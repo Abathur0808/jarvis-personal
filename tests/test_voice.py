@@ -484,3 +484,38 @@ def test_wake_replays_latest_physical_diagnostic():
     assert not detector.check("Ya veis")
     assert not detector.check("Ya ves")
     assert not detector.check("¡Suscríbete!")
+
+
+def test_start_refuses_to_resurrect_stopping_worker():
+    import threading
+    from backend.voice.audio import AudioError
+
+    mgr, _, _ = _make_manager([], [])
+    release = threading.Event()
+    old = threading.Thread(target=release.wait, daemon=True)
+    old.start()
+    mgr._worker = old
+    mgr._stop_event.set()
+    try:
+        with pytest.raises(AudioError, match="todavía se está cerrando"):
+            mgr.start()
+        assert mgr._worker is old
+        assert mgr._stop_event.is_set()
+    finally:
+        release.set()
+        old.join(timeout=1)
+
+
+def test_old_progress_default_is_migrated(tmp_path):
+    import json
+    from backend.voice.manager import VoiceConfig, VoiceManager
+
+    path = tmp_path / "voice_config.json"
+    async def chat_fn(user_id, text):
+        return {"reply": "ok", "provider": "fake"}
+    mgr = VoiceManager(audio=FakeAudio(), stt=FakeSTT([]), tts=FakeTTS(),
+                       chat_fn=chat_fn, config=VoiceConfig(), config_path=path)
+    for old, expected in [(8000.0, 1500.0), (3000.0, 3000.0)]:
+        path.write_text(json.dumps({"progress_delay_ms": old}), encoding="utf-8")
+        mgr.load_persisted_config()
+        assert mgr.config.progress_delay_ms == expected

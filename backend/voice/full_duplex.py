@@ -754,8 +754,13 @@ class FullDuplexEngine:
             stream_delay_ms=self.config.stream_delay_ms,
         )
         self.generations = AudioGeneration()
+        # Controller emits synchronously while process_block owns _lock.
+        # Deliver external callbacks only AFTER releasing that lock: the
+        # manager cancels this same engine in its interruption callback.
+        self._on_interruption = on_interruption
+        self._pending_events: list[InterruptionEvent] = []
         self.controller = InterruptionController(
-            self.config.interruption, on_event=on_interruption
+            self.config.interruption, on_event=self._pending_events.append
         )
         self._on_block = on_block
         self._lock = threading.Lock()
@@ -824,7 +829,10 @@ class FullDuplexEngine:
 
         interrupt = False
         with self._lock:
-            if self._speaking:
+            # No interruption while the response is still being generated
+            # or between playback chunks. Keep processing AEC reference,
+            # but require real playback for an automatic cancellation.
+            if self._speaking and playing:
                 interrupt = self.controller.process_block(
                     now=now,
                     near_rms=near_rms,
@@ -836,6 +844,16 @@ class FullDuplexEngine:
                     generation=self._generation,
                     block_ms=block_ms,
                 )
+            else:
+                self.controller.reset()
+            events = self._pending_events[:]
+            self._pending_events.clear()
+        if self._on_interruption is not None:
+            for event in events:
+                try:
+                    self._on_interruption(event)
+                except Exception:  # noqa: BLE001
+                    pass
         self._block_count += 1
         if self._on_block is not None:
             try:

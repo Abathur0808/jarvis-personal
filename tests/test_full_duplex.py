@@ -543,11 +543,12 @@ def test_vm_fd_interruption_transitions_to_listening(tmp_path):
 
     vm, audio = _vm_fd(tmp_path, full_duplex=True)
     vm.state.set(VoiceState.SPEAKING)
+    generation = vm._fd_begin_speaking()
     audio._playing = True
     ev = InterruptionEvent(
         kind="interrupt", ts=time.monotonic(), reason="voz_confirmada",
         speech_ms=200.0, speech_prob=0.9, clean_rms=0.02,
-        double_talk=True, generation=1,
+        double_talk=True, generation=generation,
     )
     vm._on_fd_interruption(ev)
     assert vm.state.state == VoiceState.LISTENING
@@ -1121,3 +1122,52 @@ def test_generation_concurrent_begin_cancel():
     # en cuyo caso igualmente es_current es coherente con _cancelled).
     cur = gen.current
     assert gen.is_current(cur) == (cur not in gen._cancelled)
+
+
+def test_fd_real_callback_can_cancel_without_reentrant_deadlock(tmp_path):
+    import threading
+    from types import SimpleNamespace
+    from backend.voice.state import VoiceState
+
+    vm, audio = _vm_fd(tmp_path, full_duplex=True)
+    engine = vm._fd_engine
+    vm.state.set(VoiceState.SPEAKING)
+    generation = vm._fd_begin_speaking()
+    # Deterministic DSP output; exercise the real controller and callback,
+    # not a direct call to the manager as in the older regression test.
+    engine.aec = SimpleNamespace(
+        process=lambda near, **kw: near,
+        far=SimpleNamespace(get_block=lambda n, now: np.zeros(n, dtype=np.float32)),
+        speech_probability=0.99, error_count=0,
+    )
+    voice = np.full(512, 0.05, dtype=np.float32)
+    for i in range(20):
+        _, interrupted = engine.process_block(voice, now=1.0 + i * 0.032, playing=False)
+        assert not interrupted
+    assert vm.state.state == VoiceState.SPEAKING
+    assert engine.generations.is_current(generation)
+    audio._playing = True
+    def exercise():
+        for i in range(20):
+            engine.process_block(voice, now=2.0 + i * 0.032, playing=True)
+    worker = threading.Thread(target=exercise, daemon=True)
+    worker.start()
+    worker.join(timeout=2)
+    assert not worker.is_alive(), "callback must not wait on its own engine lock"
+    assert vm.state.state == VoiceState.LISTENING
+    assert not engine.generations.is_current(generation)
+    assert audio.stopped == 1
+
+
+def test_fd_stale_interrupt_does_not_cancel_new_generation(tmp_path):
+    from backend.voice.full_duplex import InterruptionEvent
+    from backend.voice.state import VoiceState
+
+    vm, audio = _vm_fd(tmp_path, full_duplex=True)
+    vm.state.set(VoiceState.SPEAKING)
+    old = vm._fd_begin_speaking()
+    new = vm._fd_begin_speaking()
+    vm._on_fd_interruption(InterruptionEvent(kind="interrupt", ts=time.monotonic(), generation=old))
+    assert vm._fd_is_current(new)
+    assert vm.state.state == VoiceState.SPEAKING
+    assert audio.stopped == 0

@@ -141,7 +141,7 @@ class VoiceConfig:
     # recarga en caliente. Si False, la salida es fija (manual/system).
     output_follow_windows: bool = True
     progress_enabled: bool = True        # E5 5F: frase de progreso en turnos lentos
-    progress_delay_ms: float = 8000.0    # E6-M1.1 VOICE: > TTFA Fish WS (~5 s)
+    progress_delay_ms: float = 1500.0    # Cached notice while waiting for real audio
     vad: VadConfig = field(default_factory=VadConfig)
 
 
@@ -325,6 +325,7 @@ class VoiceManager:
         )
         self._segment_queue: queue.Queue[tuple[np.ndarray, bool]] = queue.Queue()
         self._worker: threading.Thread | None = None
+        self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
         # Durante el onboarding, el stream de micrófono sigue abierto
         # para la captura compartida, pero el STT conversacional no debe
@@ -972,7 +973,15 @@ class VoiceManager:
     # ------------------------------------------------------------------
 
     def start(self) -> None:
-        """Activa la escucha. Requiere micrófono disponible."""
+        """Activa la escucha. Nunca inicia dos workers simultáneos."""
+        with self._lifecycle_lock:
+            self._start_locked()
+
+    def _start_locked(self) -> None:
+        if self._worker is not None and self._worker.is_alive():
+            if self._stop_event.is_set():
+                raise AudioError("El turno anterior todavía se está cerrando.")
+            return
         # Un estado STANDBY/LISTENING no es prueba de captura: el
         # onboarding puede haber hecho speak_text() sin abrir un stream.
         stream = getattr(self._audio, "_stream", None)
@@ -980,6 +989,12 @@ class VoiceManager:
         if self.state.is_listening() and capture_active:
             return
         self._stop_event.clear()
+        # A new capture session must not consume segments from a stopped one.
+        while True:
+            try:
+                self._segment_queue.get_nowait()
+            except queue.Empty:
+                break
         self._vad.reset()
         # MARK 7.5: iniciar watcher de dispositivos y aplicar la combinación
         # mic+salida activa (con su calibración AEC3 si existe).
@@ -1293,6 +1308,10 @@ class VoiceManager:
 
     def stop(self) -> None:
         """Detiene la escucha y libera el micrófono."""
+        with self._lifecycle_lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
         self._phrase_warmup_cancel.set()
         self._stop_event.set()
         self._speak_cancel.set()
@@ -1302,7 +1321,11 @@ class VoiceManager:
         self.state.set(VoiceState.DISABLED)
         if self._worker is not None:
             self._worker.join(timeout=3)
-            self._worker = None
+            # A slow STT/TTS call may outlive the join timeout. Preserve the
+            # reference; start() must not clear its stop event and resurrect it.
+            if not self._worker.is_alive():
+                self._worker = None
+        self.state.set(VoiceState.DISABLED)
 
     def push_to_talk(self) -> None:
         """Activación manual: inicia una captura NUEVA (gating real).
@@ -1483,7 +1506,9 @@ class VoiceManager:
             return
         if ev.kind != "interrupt":
             return
-        if self.state.state != VoiceState.SPEAKING:
+        if self.state.state != VoiceState.SPEAKING or not self.config.allow_barge_in:
+            return
+        if ev.generation > 0 and not self._fd_is_current(ev.generation):
             return
         self._latency_mark("fd_interrupt_confirmed")
         self._cycle_event(
@@ -1984,6 +2009,8 @@ class VoiceManager:
                 return
             self.state.set(VoiceState.PROCESSING)
             transcript = self._transcribe(segment)
+            if self._stop_event.is_set():
+                return
             # E6-M1.5: instrumentación verificable de cada segmento STANDBY.
             self._cycle_event("standby_stt_completed", text=transcript[:120])
             if not transcript:
@@ -2088,6 +2115,8 @@ class VoiceManager:
                 segment,
                 initial_prompt=initial_prompt,
             )
+            if self._stop_event.is_set():
+                return
             self._cycle_event("stt_completed", text=transcript[:120])
             # MARK 7.16: para segmentos de barge-in, validación anti-eco
             # más estricta. El segmento fue capturado durante SPEAKING y
@@ -2419,7 +2448,8 @@ class VoiceManager:
         # ya pasaron el filtro anti-eco al capturarse; drenarlos perdía
         # preguntas legítimas del usuario (p.ej. habladas justo cuando
         # terminaba la respuesta anterior).
-        time.sleep(self.config.echo_tail_ms / 1000.0)
+        if self._stop_event.wait(self.config.echo_tail_ms / 1000.0):
+            return
         self._cycle_event("turn_ended")
         # E6-M1.4: tras TTS, LISTENING si hay conversación activa
         # (ventana de follow-ups); si no, idle-espera (STANDBY en whisper).
@@ -3751,6 +3781,10 @@ class VoiceManager:
             "phrase_bank": {
                 "ready": self._phrase_cache.ready_count if self._phrase_cache else 0,
                 "total": len(ALL_PHRASES),
+                "progress_ready": len(self._progress_cache),
+                "progress_total": len(PROGRESS_PHRASES),
+                "progress_enabled": self.config.progress_enabled,
+                "progress_delay_ms": self.config.progress_delay_ms,
             },
             "last_stage_ms": dict(self.last_stage_ms),
             "mic_level": round(self._mic_level, 4),
@@ -3839,6 +3873,9 @@ class VoiceManager:
         for key in self._PERSIST_KEYS:
             if key in data and hasattr(self.config, key):
                 setattr(self.config, key, data[key])
+        # Migrate the previous shipped default; preserve other explicit values.
+        if data.get("progress_delay_ms") == 8000.0:
+            self.config.progress_delay_ms = 1500.0
         self._sync_vad()
         if "wake_mode" in data or "wake_word" in data:
             self._wake = (
