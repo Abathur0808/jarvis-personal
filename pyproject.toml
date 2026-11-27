@@ -42,6 +42,7 @@ dependencies = [
 
 [project.optional-dependencies]
 web = ["ddgs>=9,<11"]
+computer = ["pywin32>=306; platform_system == 'Windows'"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
