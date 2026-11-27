@@ -429,6 +429,9 @@ class VoiceManager:
         self._turn_seq = 0
         self._turn_id: str | None = None
         self._listening_since: float | None = None
+        # Optional local enrolled-speaker gate, installed by API at startup.
+        self._speaker_gate = None
+        self._speaker_gate_status = "disabled"
         self._last_speech_start_ts = 0.0   # monotonic del último speech_start
         self._barge_candidate_ts = 0.0     # speech_start durante SPEAKING (barge-in)
         self._speaking_since: float | None = None  # inicio del turno SPEAKING actual
@@ -1750,7 +1753,7 @@ class VoiceManager:
         stream = self._streaming_stt
         before = self._vad.capture_token if stream is not None else None
         capture_state = self.state.state
-        if capture_state == VoiceState.LISTENING:
+        if capture_state == VoiceState.LISTENING and self._speaker_gate is None:
             event, segment = self._vad.process(block, conversational=True)
         else:
             event, segment = self._vad.process(block)
@@ -1991,14 +1994,13 @@ class VoiceManager:
             now = time.monotonic()
             cur = self.state.state
             if cur == VoiceState.LISTENING:
-                if self._vad.in_speech or not self._segment_queue.empty():
+                if self._listening_since is None:
                     self._listening_since = now
-                elif self._listening_since is None:
+                # In enrolled-speaker mode raw VAD activity is not proof of
+                # interaction. Background conversation cannot extend the window.
+                elif self._speaker_gate is None and (self._vad.in_speech or not self._segment_queue.empty()):
                     self._listening_since = now
-                elif (
-                    now - self._listening_since > self.config.listen_timeout_s
-                    and not self._has_pending_confirmation()
-                ):
+                elif self._listening_expired(now):
                     self._listening_since = None
                     self._cycle_event("listen_timeout")
                     self.state.set(self._idle_state())
@@ -2028,6 +2030,31 @@ class VoiceManager:
                         if self.config.wake_mode == "whisper"
                         else VoiceState.LISTENING
                     )
+
+    def _listening_expired(self, now: float) -> bool:
+        return (
+            self._listening_since is not None
+            and now - self._listening_since > self.config.listen_timeout_s
+            and not self._has_pending_confirmation()
+        )
+
+    def _speaker_allowed(self, segment: np.ndarray) -> bool:
+        gate = self._speaker_gate
+        if gate is None:
+            return True
+        started = time.perf_counter()
+        try:
+            result = gate.check(self.config.user_id, segment, self.config.sample_rate)
+            self._speaker_gate_status = result.reason
+            self._cycle_event("speaker_verified" if result.accepted else "speaker_rejected",
+                              reason=result.reason, score=round(result.score, 3))
+            return bool(result.accepted)
+        except Exception as exc:
+            self._speaker_gate_status = "unavailable"
+            self._cycle_event("speaker_rejected", reason=type(exc).__name__)
+            return False
+        finally:
+            self.last_stage_ms["speaker_verification"] = round((time.perf_counter() - started) * 1000, 1)
 
     def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False,
                         stream_ticket=None) -> None:
@@ -2069,6 +2096,11 @@ class VoiceManager:
                     text=transcript[:120],
                 )
                 self.state.set(VoiceState.STANDBY)
+                return
+            if not self._speaker_allowed(segment):
+                self.state.set(VoiceState.STANDBY)
+                return
+            if self._stop_event.is_set():
                 return
             self.metrics["wake_detections"] += 1
             self._cycle_event("wake_word_detected", text=transcript[:120])
@@ -2131,6 +2163,15 @@ class VoiceManager:
 
         # --- LISTENING: el segmento es la consulta ---
         if state == VoiceState.LISTENING:
+            # Never send a different speaker's audio to the LLM or authorize
+            # operations on that audio. Rejected speech does not refresh time.
+            if not self._speaker_allowed(segment):
+                if self._listening_expired(time.monotonic()):
+                    self._listening_since = None
+                    self.state.set(self._idle_state())
+                return
+            if self._stop_event.is_set():
+                return
             # Loop breaker: tras 2 rechazos anti-eco consecutivos se
             # ignoran segmentos durante 10 s. Garantiza que una falla
             # del AEC/Whisper no pueda encadenar respuestas infinitas;
@@ -3873,6 +3914,7 @@ class VoiceManager:
             "user_id": self.config.user_id,
             "conversation_mode": self.config.conversation_mode,
             "confirmation_pending": self._has_pending_confirmation(),
+            "speaker_gate": {"enabled": self._speaker_gate is not None, "status": self._speaker_gate_status},
             "stt": (
                 self._stt.status()
                 if hasattr(self._stt, "status")

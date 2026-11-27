@@ -340,3 +340,53 @@ def test_pending_computer_action_keeps_listening(tmp_path):
     assert vm._conversation_idle_state() == VoiceState.LISTENING
     vm._computer_actions = SimpleNamespace(pending=lambda user: None)
     assert vm._conversation_idle_state() == VoiceState.STANDBY
+
+
+def test_background_speaker_cannot_enter_chat_or_extend_window(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import time
+    vm, _, _ = _manager(tmp_path, transcript="qué hora es", conversation_mode=True)
+    vm._speaker_gate = SimpleNamespace(check=lambda *a: SimpleNamespace(accepted=False, reason="different_speaker", score=.1))
+    vm.state.set(VoiceState.LISTENING)
+    opened = time.monotonic() - 2
+    vm._listening_since = opened
+    monkeypatch.setattr(vm, "_run_query", lambda *a: pytest.fail("background speech reached chat"))
+    vm._handle_segment(_seg())
+    assert vm._listening_since == opened
+    assert _events_of(vm, "speaker_rejected")
+    assert vm.state.state == VoiceState.LISTENING
+    vm._listening_since = time.monotonic() - vm.config.listen_timeout_s - 1
+    vm._handle_segment(_seg())
+    assert vm.state.state == VoiceState.STANDBY
+
+
+def test_other_speaker_cannot_wake(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    vm, _, _ = _manager(tmp_path, transcript="Jarvis")
+    vm._speaker_gate = SimpleNamespace(check=lambda *a: SimpleNamespace(accepted=False, reason="different_speaker", score=.1))
+    monkeypatch.setattr(vm, "_play_wake_ack", lambda: pytest.fail("unverified wake"))
+    vm.state.set(VoiceState.STANDBY)
+    vm._handle_segment(_seg())
+    assert vm.state.state == VoiceState.STANDBY
+    assert not _events_of(vm, "wake_word_detected")
+
+
+def test_pending_confirmation_not_expired_by_normal_timeout(tmp_path):
+    import time
+    vm, _, _ = _manager(tmp_path)
+    vm._pending_memory_check = lambda user: True
+    vm._listening_since = time.monotonic() - 30
+    assert not vm._listening_expired(time.monotonic())
+    vm._pending_memory_check = lambda user: False
+    assert vm._listening_expired(time.monotonic())
+
+
+def test_verified_speaker_reaches_followup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    vm, _, _ = _manager(tmp_path, transcript="qué hora es")
+    vm._speaker_gate = SimpleNamespace(check=lambda *a: SimpleNamespace(accepted=True, reason="accepted", score=.8))
+    commands = []
+    monkeypatch.setattr(vm, "_run_query", commands.append)
+    vm.state.set(VoiceState.LISTENING)
+    vm._handle_segment(_seg())
+    assert commands == ["qué hora es"]

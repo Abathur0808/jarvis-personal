@@ -582,6 +582,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         target=lambda: piper.load(),
                         name="jarvis-piper-warmup", daemon=True,
                     ).start()
+                # Reuse local onboarding embeddings, CPU only. No new
+                # enrollment, uploads or GPU allocation in live verification.
+                if os.getenv("JARVIS_SPEAKER_GATE", "0") == "1":
+                    from backend.voice.speaker.live_gate import LiveSpeakerGate
+                    app.state.voice._speaker_gate = LiveSpeakerGate(settings.data_dir)
+                    app.state.voice._speaker_gate_status = "waiting_for_sample"
                 app.state.voice._computer_actions = app.state.computer_actions
                 app.state.voice._pending_memory_check = lambda uid: bool(app.state.memory_service.pending_voice_proposal(uid))
                 _resolve_audio_devices(app.state.voice, audio)
