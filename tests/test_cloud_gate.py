@@ -1,0 +1,36 @@
+"""Pruebas de la barrera cloud sin hardware ni claves de proveedores."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.api.cloud_gate import CloudGate
+
+TOKEN = "a" * 48
+
+
+def test_cloud_gate():
+    core = FastAPI()
+
+    @core.post("/chat")
+    def chat():
+        return {"reply": "test"}
+
+    @core.post("/tools/shutdown/run")
+    def tool():
+        raise AssertionError("Una ruta local no debe alcanzarse")
+
+    with TestClient(CloudGate(core, TOKEN)) as client:
+        assert client.get("/health").json() == {"ok": True, "mode": "cloud"}
+        assert client.post("/chat").status_code == 401
+        assert client.post("/chat", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        headers = {"Authorization": "Bearer " + TOKEN}
+        response = client.post("/chat", headers=headers)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert client.post("/tools/shutdown/run", headers=headers).status_code == 404
+        assert client.get("/docs", headers=headers).status_code == 404
+
+
+def test_token_required():
+    with pytest.raises(RuntimeError):
+        CloudGate(FastAPI(), "")

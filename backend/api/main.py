@@ -53,7 +53,10 @@ class BrainConfigRequest(BaseModel):
     fallback_providers: list[str] | None = None
 
 # Voz (Fase 3) — imports tolerantes: la API funciona aunque falte hardware
+_CLOUD_MODE = os.environ.get("JARVIS_CLOUD_MODE") == "1"
 try:
+    if _CLOUD_MODE:
+        raise ImportError("Hardware de voz deshabilitado en modo cloud")
     from backend.voice.audio import AudioManager
     from backend.voice.manager import VoiceConfig, VoiceManager
     from backend.voice.stt.whisper import FasterWhisperSTT
@@ -665,6 +668,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
+        if _CLOUD_MODE:
+            # El despliegue inicial es personal y no ejecuta agentes locales.
+            req = req.model_copy(update={"mode": "chat", "user_id": "default"})
         profile = app.state.profiles.ensure(req.user_id)
 
         if wants_web(req.message) and req.mode in ("auto", "chat"):
@@ -1572,6 +1578,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---------- Onboarding de voz ----------
     try:
+        if _CLOUD_MODE:
+            raise ImportError("Onboarding físico deshabilitado en modo cloud")
         from backend.voice.onboarding.manager import OnboardingManager
         from backend.voice.onboarding.state import (
             OnboardingStep, OnboardingStatus, OnboardingStateManager
