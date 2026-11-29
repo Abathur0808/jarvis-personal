@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/devices"), ("POST", "/account/devices"),
           ("POST", "/device/pair"), ("GET", "/device/me"), ("GET", "/device/memory"),
-          ("POST", "/device/chat/stream")}
+          ("POST", "/device/chat/stream"), ("GET", "/device/snapshot")}
 PAIR_TTL = 600
 DEVICE_TTL = 30 * 86400
 
@@ -210,3 +210,20 @@ def install(accounts):
 
         return StreamingResponse(events(), media_type="application/x-ndjson",
                                  headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
+
+    @app.get("/device/snapshot")
+    async def snapshot(request: Request):
+        """Read-only account view for the paired desktop; no client-supplied UID."""
+        user = device_user(request)
+        uid = user["user_id"]
+        _, profile, memory, service, *_ = accounts._runtime(user)
+        return {
+            "user_id": uid,
+            "email": user["email"],
+            "display_name": profile.display_name,
+            "device_name": user["device_name"],
+            "messages": memory.list_messages(uid, limit=100),
+            "memories": memory.list_memories(uid, shared=False),
+            "items": [item.to_dict() for item in service.list_memories(uid, include_shared=False)],
+        }
