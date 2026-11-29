@@ -1592,6 +1592,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             data = await client.account_snapshot()
         except CloudRequestError:
             return JSONResponse({"linked": True, "state": "unavailable"}, headers=headers)
+        if _web_private():
+            return JSONResponse({"linked": True, "state": "private"}, headers=headers)
         return JSONResponse({"linked": True, "state": "connected", **data}, headers=headers)
 
     @app.get("/cloud/status")
