@@ -318,7 +318,7 @@ class AccountAPI:
             self._runtime(user)[2].remember(uid, "pelicula_favorita", values[0].strip(), shared=False)
             return RedirectResponse("/account/test", 303)
 
-
+        @app.get("/account/history")
         async def history(request: Request):
             user = self._user(request)
             memory = self._runtime(user)[2]
