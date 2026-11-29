@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
+from backend.brain.cloud_client import CloudChatClient, CloudUnavailable, CloudRequestError, eligible, spoken_reply
 from backend.brain.tools import ToolRegistry, Tool
 from backend.brain.web import research, search_web, wants_web
 from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
@@ -182,6 +183,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return bool(app.state.brain.private_mode or
                     (voice is not None and voice.config.private_mode))
 
+    async def _try_cloud(user_id: str, text: str, thread_id: str | None, profile):
+        client = app.state.cloud_client
+        if not eligible(client, user_id=user_id, private=_web_private(), is_minor=profile.is_minor):
+            app.state.cloud_last_route = "local"
+            return None
+        try:
+            result = await client.chat(text, thread_id)
+        except CloudUnavailable:
+            app.state.cloud_last_route = "local_fallback"
+            return None
+        except CloudRequestError:
+            app.state.cloud_last_route = "cloud_error"
+            raise
+        app.state.cloud_last_route = "cloud"
+        # Mirror successful turns for the existing React history only.
+        # Do not extract duplicate local memories or upload the local DB.
+        try:
+            app.state.memory.add_message(user_id, "user", text, thread_id=thread_id, provider="cloud")
+            app.state.memory.add_message(user_id, "assistant", result["reply"], thread_id=thread_id,
+                                         provider="cloud:" + result["provider"])
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("Could not mirror cloud conversation locally")
+        return result
+
+    async def _cloud_voice_stream(user_id, text, thread_id, profile, fallback):
+        try:
+            result = await _try_cloud(user_id, text, thread_id, profile)
+        except CloudRequestError as exc:
+            result = {"reply": str(exc), "provider": "cloud_error"}
+        if result is None:
+            async for event in fallback():
+                yield event
+            return
+        yield {"type": "fragment", "text": spoken_reply(result)}
+        yield {"type": "done", "reply": result["reply"], "provider": result["provider"], "stats": {}}
+
     async def _research_turn(user_id: str, text: str, thread_id: str | None):
         app.state.memory.add_message(user_id, "user", text, thread_id=thread_id)
         spoken, full = await research(text, app.state.brain, private=_web_private())
@@ -203,6 +241,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.profiles = ProfileStore(db)
         app.state.brain = BrainManager(settings.brain)
         app.state.conversations = {}
+        app.state.cloud_config_error = None
+        app.state.cloud_last_route = None
+        try:
+            app.state.cloud_client = CloudChatClient.from_env()
+        except ValueError as exc:
+            app.state.cloud_client = None
+            app.state.cloud_config_error = str(exc)
 
         # Registro de herramientas (Fase: evolución de la inteligencia)
         app.state.tools = ToolRegistry()
@@ -504,6 +549,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return await _voice_desktop_demo(user_id, text, thread_id)
                     if action_kind(text):
                         return await _voice_computer(user_id, text, thread_id)
+                    try:
+                        result = await _try_cloud(user_id, text, thread_id, profile)
+                    except CloudRequestError as exc:
+                        return {"reply": str(exc), "provider": "cloud_error"}
+                    if result is not None:
+                        return {**result, "reply": spoken_reply(result)}
                     if wants_web(text):
                         spoken, _ = await _research_turn(user_id, text, thread_id)
                         return {"reply": spoken, "provider": "web"}
@@ -531,16 +582,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return _voice_desktop_stream(user_id, text, thread_id)
                     if action_kind(text):
                         return _voice_computer_stream(user_id, text, thread_id)
-                    if wants_web(text):
-                        return _research_stream(user_id, text, thread_id)
-                    return conv.chat_stream(
-                        user_id,
-                        text,
-                        thread_id=thread_id,
-                        is_minor=profile.is_minor,
-                        allow_shared_memory=(profile.permissions == "admin"),
-                        user_name=_resolve_user_name(user_id),
-                    )
+                    def fallback():
+                        if wants_web(text):
+                            return _research_stream(user_id, text, thread_id)
+                        return conv.chat_stream(
+                            user_id, text, thread_id=thread_id,
+                            is_minor=profile.is_minor,
+                            allow_shared_memory=(profile.permissions == "admin"),
+                            user_name=_resolve_user_name(user_id),
+                        )
+                    if not eligible(app.state.cloud_client, user_id=user_id,
+                                    private=_web_private(), is_minor=profile.is_minor):
+                        app.state.cloud_last_route = "local"
+                        return fallback()
+                    return _cloud_voice_stream(user_id, text, thread_id, profile, fallback)
 
                 voice_cfg.tts_provider = tts_provider
                 app.state.voice = VoiceManager(
@@ -772,12 +827,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # simulate an unexecuted computer action as a conversational reply.
         if action_kind(req.message) in ("recycle", "open", "search") and not desktop_demo_intent(req.message):
             return ChatResponse(reply="Señor, use el canal de voz para las acciones locales habilitadas. No he ejecutado ningún cambio desde este chat.", provider="agent", user_id=req.user_id)
-        if wants_web(req.message) and req.mode in ("auto", "chat"):
+        # Preserve explicit agent requests and local computer routing.
+        web_request = wants_web(req.message) and req.mode in ("auto", "chat")
+        use_agent = req.mode == "agent" or (req.mode == "auto" and bool(_TASK_RE.search(req.message)))
+        if (web_request or not use_agent) and req.mode in ("auto", "chat") and not desktop_demo_intent(req.message):
+            try:
+                remote = await _try_cloud(req.user_id, req.message, req.thread_id, profile)
+            except CloudRequestError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from None
+            if remote is not None:
+                return ChatResponse(**remote, user_id=req.user_id)
+        if web_request:
             _, full = await _research_turn(req.user_id, req.message, req.thread_id)
             return ChatResponse(reply=full, provider="web", user_id=req.user_id)
 
         # Enrutamiento: modo manual o clasificador automático
-        use_agent = req.mode == "agent" or (req.mode == "auto" and bool(_TASK_RE.search(req.message)))
         if use_agent:
             objective = _resolve_continuity(req.user_id, req.message)
             # Persistir el mensaje del usuario (el resultado se persiste
@@ -1476,6 +1540,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     # ---------- Centro de inteligencia ----------
+    @app.get("/cloud/status")
+    async def cloud_status() -> dict[str, Any]:
+        return {
+            "enabled": app.state.cloud_client is not None,
+            "private_mode": _web_private(),
+            "last_route": app.state.cloud_last_route,
+            "config_error": app.state.cloud_config_error,
+        }
+
     @app.get("/brain/status")
     async def brain_status() -> dict[str, Any]:
         brain = app.state.brain
