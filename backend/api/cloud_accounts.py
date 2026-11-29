@@ -149,6 +149,11 @@ class AccountAPI:
         if request.headers.get("origin") != self.origin:
             raise HTTPException(403, "Origen no autorizado")
 
+    def _form_token(self, request):
+        # Separate purpose-bound token; never expose the HttpOnly session itself.
+        return hmac.new(request.cookies.get(SESSION_COOKIE, "").encode(),
+                        b"jarvis:account:test:v1", hashlib.sha256).hexdigest()
+
     async def _claims(self, code, verifier):
         async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
             result = await client.post("https://oauth2.googleapis.com/token", data={
@@ -279,6 +284,7 @@ class AccountAPI:
             shown = escape(str(value)) if value else "Sin recuerdo guardado"
             name = escape(user["display_name"])
             email = escape(user["email"])
+            csrf = self._form_token(request)
             return HTMLResponse(f"""<!doctype html><html lang="es"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <title>JARVIS - prueba de memoria</title>
@@ -286,6 +292,7 @@ class AccountAPI:
             <p>Cuenta: {name} ({email})</p>
             <p>Película favorita guardada: <strong>{shown}</strong></p>
             <form method="post" action="/account/test">
+            <input type="hidden" name="csrf" value="{csrf}">
             <label for="value">Película favorita</label>
             <input id="value" name="value" maxlength="200" required>
             <button type="submit">Guardar recuerdo</button>
@@ -297,8 +304,13 @@ class AccountAPI:
 
         @app.post("/account/test")
         async def memory_test_save(request: Request):
-            self._csrf(request)
             user = self._user(request)
+            # With Referrer-Policy: no-referrer, browsers may send Origin: null
+            # on HTML navigation POSTs. Require a session-bound CSRF token in
+            # every case, and reject explicitly foreign origins/fetch metadata.
+            if (request.headers.get("origin") not in (None, "null", self.origin)
+                    or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")):
+                raise HTTPException(403, "Origen no autorizado")
             if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
                 raise HTTPException(415, "Formato no admitido")
             raw = bytearray()
@@ -308,12 +320,16 @@ class AccountAPI:
                 raw.extend(chunk)
             try:
                 fields = parse_qs(raw.decode("utf-8"), strict_parsing=True,
-                                  max_num_fields=1, encoding="utf-8", errors="strict")
+                                  max_num_fields=2, encoding="utf-8", errors="strict")
                 values = fields.get("value", [])
                 if len(values) != 1 or not values[0].strip() or len(values[0]) > 200:
                     raise ValueError("invalid")
             except (ValueError, UnicodeError):
                 raise HTTPException(400, "Escribe una película válida") from None
+            tokens = fields.get("csrf", [])
+            if (len(tokens) != 1 or not hmac.compare_digest(
+                    tokens[0].encode("utf-8"), self._form_token(request).encode("ascii"))):
+                raise HTTPException(403, "Formulario vencido o no autorizado. Vuelve a abrir la prueba.")
             uid = user["user_id"]
             self._runtime(user)[2].remember(uid, "pelicula_favorita", values[0].strip(), shared=False)
             return RedirectResponse("/account/test", 303)
