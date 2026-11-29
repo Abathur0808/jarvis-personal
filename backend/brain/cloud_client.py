@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,7 +17,7 @@ class CloudRequestError(Exception):
 
 
 class CloudChatClient:
-    def __init__(self, url: str, token: str, *, transport=None):
+    def __init__(self, url: str, token: str, *, transport=None, account_id: str | None = None):
         url = url.rstrip("/")
         parsed = urlsplit(url)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username
@@ -24,6 +25,12 @@ class CloudChatClient:
             raise ValueError("JARVIS_CLOUD_URL must be an HTTPS origin")
         if len(token) < 32 or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("JARVIS_CLOUD_TOKEN missing or invalid")
+        if account_id is not None:
+            if (url != "https://jarvis-personal.go.altare.global"
+                    or not re.fullmatch(r"g_[a-f0-9]{64}", account_id)
+                    or not re.fullmatch(r"d_[A-Za-z0-9_-]{43}", token)):
+                raise ValueError("Vínculo cloud inválido")
+        self.account_id = account_id
         self._url = url
         self._token = token
         self._transport = transport
@@ -32,12 +39,23 @@ class CloudChatClient:
     def from_env(cls):
         if os.getenv("JARVIS_REMOTE_CHAT", "0") != "1":
             return None
+        if os.getenv("JARVIS_REMOTE_ACCOUNT", "0") == "1":
+            from backend.brain.cloud_credential import read_device_credential
+            record = read_device_credential()
+            return cls(record["origin"], record["token"], account_id=record["user_id"])
         return cls(
             os.getenv("JARVIS_CLOUD_URL", ""),
             os.getenv("JARVIS_CLOUD_TOKEN", ""),
         )
 
     async def chat(self, message: str, thread_id: str | None = None) -> dict[str, str]:
+        if self.account_id is not None:
+            from contextlib import aclosing
+            async with aclosing(self.stream(message, thread_id)) as events:
+                async for event in events:
+                    if event["type"] == "done":
+                        return {"reply": event["reply"], "provider": event["provider"]}
+            raise CloudRequestError("Streaming de cuenta incompleto")
         # Voice callbacks can run in different event loops: avoid sharing
         # an AsyncClient across those loops. No redirects or retry of POST.
         try:
@@ -80,14 +98,15 @@ class CloudChatClient:
                 follow_redirects=False, trust_env=False, transport=self._transport,
             ) as client:
                 async with client.stream(
-                    "POST", self._url + "/chat/stream",
+                    "POST", self._url + ("/device/chat/stream" if self.account_id else "/chat/stream"),
                     headers={"Authorization": "Bearer " + self._token,
                              "Accept": "application/x-ndjson"},
-                    json={"user_id": "default", "message": message,
-                          "thread_id": thread_id, "mode": "chat"},
+                    json=({"message": message, "thread_id": thread_id} if self.account_id else
+                          {"user_id": "default", "message": message,
+                           "thread_id": thread_id, "mode": "chat"}),
                 ) as response:
                     received_response = True
-                    if response.status_code == 404:
+                    if response.status_code == 404 and self.account_id is None:
                         raise CloudStreamUnsupported()
                     if response.status_code != 200:
                         raise CloudRequestError(f"Cloud respondió HTTP {response.status_code}")
@@ -99,6 +118,8 @@ class CloudChatClient:
                         event = json.loads(line)
                         if not isinstance(event, dict):
                             raise ValueError()
+                        if self.account_id is not None and event.get("user_id") != self.account_id:
+                            raise CloudRequestError("Identidad cloud inválida")
                         kind = event.get("type")
                         if kind == "mark":
                             if isinstance(event.get("name"), str) and isinstance(event.get("ms"), (int, float)):
@@ -124,7 +145,7 @@ class CloudChatClient:
             if not done:
                 raise CloudRequestError("Streaming cloud terminó sin respuesta final")
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-            if not received_response:
+            if not received_response and self.account_id is None:
                 raise CloudUnavailable("No se pudo conectar al servidor cloud") from None
             raise CloudRequestError("Streaming cloud interrumpido") from None
         except (httpx.HTTPError, ValueError, TypeError):
