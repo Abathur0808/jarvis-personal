@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import re
+import secrets
 from urllib.parse import parse_qs
 import os
 import time
@@ -13,12 +15,15 @@ from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/voice/status"),
           ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts"),
-          ("GET", "/account/voice/fish-test"), ("POST", "/account/voice/fish-test")}
+          ("GET", "/account/voice/fish-test"), ("POST", "/account/voice/fish-test"),
+          ("GET", "/account/voice/fish-test/audio"), ("HEAD", "/account/voice/fish-test/audio")}
 STT_MODEL = "whisper-large-v3-turbo"
 TTS_MODEL = "s2.1-pro-free"
 REFERENCE = "21adf3cda02a4aa88dc593353cc9d715"
 MAX_AUDIO = 2 * 1024 * 1024
 MAX_REPLY = 4 * 1024 * 1024
+TEST_AUDIO_TTL = 300
+MAX_TEST_AUDIO = 4
 FORMATS = {"audio/mp4":"m4a", "audio/x-m4a":"m4a", "audio/m4a":"m4a",
            "audio/webm":"webm", "audio/wav":"wav", "audio/x-wav":"wav",
            "audio/mpeg":"mp3", "audio/ogg":"ogg", "video/mp4":"mp4"}
@@ -85,6 +90,9 @@ async def synthesize(text, *, transport=None):
                     audio.extend(chunk)
                 if not audio:
                     raise HTTPException(502,"Audio vacío")
+                # Basic signature check, not a full decoder. Never serve JSON/HTML as MP3.
+                if not (audio.startswith(b"ID3") or (len(audio)>2 and audio[0]==255 and audio[1]&224==224)):
+                    raise HTTPException(502,"Fish Audio devolvió datos sin cabecera MP3 reconocible")
                 return bytes(audio)
     except httpx.HTTPError:
         raise HTTPException(502,"No se pudo sintetizar") from None
@@ -108,6 +116,7 @@ def install(accounts):
     app = accounts.app
     busy = set()
     last = {}
+    test_audio = {}
 
     def authorize(request):
         user = accounts._user(request)
@@ -201,5 +210,51 @@ def install(accounts):
             raise HTTPException(403, "Formulario no autorizado")
         audio,ms = await run(user,"tts",lambda:synthesize("Hola, señor. Soy Yarbis. Esta es una prueba de mi voz remota."))
         accounts._user(request)
-        return Response(audio,media_type="audio/mpeg",headers={
-            "X-Jarvis-TTS-Ms":str(ms),"Content-Disposition":'inline; filename="jarvis-prueba.mp3"'})
+        # Do not navigate to a media body returned by POST: Safari may refetch it with GET/Range.
+        # Only the current authenticated session may retrieve this short-lived immutable sample.
+        now = time.monotonic()
+        for old_id, entry in list(test_audio.items()):
+            if entry[0] <= now:
+                test_audio.pop(old_id, None)
+        while len(test_audio) >= MAX_TEST_AUDIO:
+            test_audio.pop(next(iter(test_audio)))
+        clip_id = secrets.token_urlsafe(24)
+        test_audio[clip_id] = (now+TEST_AUDIO_TTL, user["user_id"], fish_form_token(request), audio, ms)
+        asyncio.get_running_loop().call_later(TEST_AUDIO_TTL, test_audio.pop, clip_id, None)
+        return RedirectResponse("/account/voice/fish-test/audio?clip="+clip_id, status_code=303)
+
+    @app.api_route("/account/voice/fish-test/audio", methods=["GET","HEAD"])
+    async def fish_test_audio(request: Request, clip: str = ""):
+        user = accounts._user(request)
+        if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+            raise HTTPException(403, "Origen no autorizado")
+        entry = test_audio.get(clip)
+        if entry is None or entry[0] <= time.monotonic():
+            test_audio.pop(clip, None)
+            raise HTTPException(404, "Audio vencido o no disponible. Genera una nueva prueba.")
+        _, uid, session, audio, ms = entry
+        if uid != user["user_id"] or not hmac.compare_digest(session, fish_form_token(request)):
+            raise HTTPException(404, "Audio no disponible")
+        size = len(audio)
+        headers = {"Accept-Ranges":"bytes", "Content-Length":str(size),
+                   "X-Jarvis-TTS-Ms":str(ms),
+                   "Content-Disposition":'inline; filename="jarvis-prueba.mp3"'}
+        if request.method == "HEAD":
+            return Response(b"", media_type="audio/mpeg", headers=headers)
+        value = request.headers.get("range")
+        if not value:
+            return Response(audio, media_type="audio/mpeg", headers=headers)
+        # Single byte range (including open-ended and suffix ranges).
+        match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", value)
+        if match and (match[1] or match[2]):
+            if match[1]:
+                start = int(match[1])
+                end = min(int(match[2]),size-1) if match[2] else size-1
+            else:
+                start = max(0,size-int(match[2]))
+                end = size-1
+            if 0 <= start <= end < size:
+                headers.update({"Content-Range":f"bytes {start}-{end}/{size}",
+                                "Content-Length":str(end-start+1)})
+                return Response(audio[start:end+1],status_code=206,media_type="audio/mpeg",headers=headers)
+        return Response(status_code=416,headers={"Accept-Ranges":"bytes","Content-Range":f"bytes */{size}"})
