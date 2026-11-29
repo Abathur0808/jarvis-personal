@@ -54,11 +54,18 @@ def test_two_accounts(tmp_path, monkeypatch):
         return client.get("/auth/me").json(), session
 
     with TestClient(CloudGate(core, TOKEN, accounts=accounts), base_url=ORIGIN) as c:
+        assert c.get("/account/test", follow_redirects=False).headers["location"] == "/auth"
         assert c.get("/auth/me").status_code == 401
         assert c.get("/account/memory", headers={"Authorization": "Bearer "+TOKEN}).status_code == 401
         assert c.get("/auth/google/callback?state=fake&code=fake").status_code == 400
         a, a_token = login(c, "id-a", "a@gmail.com", "A")
         assert a["permissions"] == "standard"
+        assert "Sin recuerdo guardado" in c.get("/account/test").text
+        assert c.post("/account/test", data={"value":"Interestelar"}).status_code == 403
+        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"<script>"}).status_code == 200
+        assert "&lt;script&gt;" in c.get("/account/test").text
+        assert "<script>" not in c.get("/account/test").text
+        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"Interestelar"}, follow_redirects=False).status_code == 303
         assert c.post("/account/memory/remember", json={"key":"color","value":"blue"}).status_code == 403
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"blue"}).status_code == 200
@@ -66,12 +73,16 @@ def test_two_accounts(tmp_path, monkeypatch):
         c.cookies.clear()
         b, b_token = login(c, "id-b", "b@gmail.com", "B")
         assert a["user_id"] != b["user_id"]
+        assert "Interestelar" not in c.get("/account/test").text
+        assert "Sin recuerdo guardado" in c.get("/account/test").text
         assert c.get("/account/memory", params={"user_id":a["user_id"]}).json()["memories"] == {}
         assert c.get("/account/history", params={"user_id":a["user_id"]}).json()["messages"] == []
         accounts.runtimes[b["user_id"]][2].add_message(b["user_id"], "user", "private B")
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"red"}).status_code == 200
         assert c.get("/account/memory").json()["memories"] == {"color":"red"}
+        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"Matrix"}).status_code == 200
+        assert "Matrix" in c.get("/account/test").text
         assert c.get("/memory/default", headers={}).status_code == 401
         assert c.get("/chat/history", params={"user_id":a["user_id"]},
                      headers={"Authorization":"Bearer "+TOKEN}).status_code == 403
@@ -82,7 +93,7 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert c.get("/auth/me").status_code == 401
         c.cookies.clear()
         c.cookies.set(SESSION_COOKIE, a_token)
-        assert c.get("/account/memory").json()["memories"] == {"color":"blue"}
+        assert c.get("/account/memory").json()["memories"] == {"color":"blue","pelicula_favorita":"Interestelar"}
         # Inspect the storage as well as the history API; old fixed excluded message IDs may hide early rows.
         assert accounts.runtimes[a["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private A"
         assert accounts.runtimes[b["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private B"
@@ -90,7 +101,7 @@ def test_two_accounts(tmp_path, monkeypatch):
         again, _ = login(c, "id-a", "a@gmail.com", "Changed name")
         assert again["user_id"] == a["user_id"]
         assert again["display_name"] == "A"
-        assert c.get("/account/memory").json()["memories"] == {"color":"blue"}
+        assert c.get("/account/memory").json()["memories"] == {"color":"blue","pelicula_favorita":"Interestelar"}
         assert (tmp_path / "accounts" / a["user_id"] / "jarvis.db").is_file()
         assert (tmp_path / "accounts" / b["user_id"] / "jarvis.db").is_file()
 
