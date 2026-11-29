@@ -29,8 +29,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1571,6 +1571,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     # ---------- Centro de inteligencia ----------
+    @app.get("/cloud/account")
+    async def cloud_account(request: Request):
+        # A local browser UI may read the paired account; reject cross-origin
+        # requests and DNS-rebinding hostnames. Never expose the device token.
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        if (not re.fullmatch(r"(?:127\\.0\\.0\\.1|localhost)(?::[0-9]{1,5})?", host)
+                or request.headers.get("x-jarvis-ui") != "1"
+                or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
+                or (origin is not None and origin != "http://" + host)):
+            raise HTTPException(403, "Consulta de cuenta no autorizada")
+        headers = {"Cache-Control": "no-store"}
+        client = app.state.cloud_client
+        if client is None or getattr(client, "account_id", None) is None:
+            return JSONResponse({"linked": False, "state": "disabled"}, headers=headers)
+        if _web_private():
+            return JSONResponse({"linked": True, "state": "private"}, headers=headers)
+        try:
+            data = await client.account_snapshot()
+        except CloudRequestError:
+            return JSONResponse({"linked": True, "state": "unavailable"}, headers=headers)
+        return JSONResponse({"linked": True, "state": "connected", **data}, headers=headers)
+
     @app.get("/cloud/status")
     async def cloud_status() -> dict[str, Any]:
         return {
