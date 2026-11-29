@@ -175,6 +175,42 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert snapshot["memories"]["pelicula_favorita"] == "Interestelar"
         assert "private B" not in str(snapshot)
         assert snapshot["messages"][-1]["content"] == "Interestelar"
+        migration = {
+            "expected_user_id": a["user_id"],
+            "preferences": {"color":"overwrite forbidden","new_pref":"blue"},
+            "memories": [
+                {"key":"test_migrated","value":"a confirmed fact","category":"fact",
+                 "status":"approved","source":"explicit","confidence":0.9,
+                 "created_at":"2026-01-01","updated_at":"2026-01-01"},
+                {"key":"test_pending","value":"not confirmed","category":"note",
+                 "status":"pending","source":"inferred","confidence":0.5,
+                 "created_at":"2026-01-01","updated_at":"2026-01-01"},
+            ],
+        }
+        path = "/device/memory/import"
+        assert c.post(path,json=migration).status_code == 401
+        assert c.post(path,headers={"Authorization":"Bearer "+TOKEN},json=migration).status_code == 401
+        assert c.post(path,headers=headers,json={**migration,"expected_user_id":b["user_id"]}).status_code == 403
+        assert c.post(path,headers=headers,json={**migration,"memories":[{**migration["memories"][0],"owner_id":b["user_id"]}]}).status_code == 422
+        imported = c.post(path,headers=headers,json=migration)
+        assert imported.status_code == 200, imported.text
+        result = imported.json()
+        assert result["memories_added"] == 2 and result["preferences_added"] == 1
+        assert result["preferences_existing"] == 1
+        import sqlite3
+        from contextlib import closing
+        backup = tmp_path / "accounts" / a["user_id"] / "backups" / (result["backup_id"]+".db")
+        with closing(sqlite3.connect(backup)) as saved:
+            assert saved.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert saved.execute("SELECT COUNT(*) FROM memories WHERE key='test_migrated'").fetchone()[0] == 0
+        again = c.post(path,headers=headers,json=migration).json()
+        assert again["memories_added"] == 0 and again["preferences_added"] == 0
+        imported_snap = c.get("/device/snapshot",headers=headers).json()
+        assert imported_snap["memories"]["color"] == "blue"
+        assert imported_snap["memories"]["new_pref"] == "blue"
+        assert {i["key"]:i["status"] for i in imported_snap["items"]}["test_pending"] == "pending"
+        assert accounts.runtimes[b["user_id"]][2].list_memories(b["user_id"],shared=False)["color"] == "red"
+
 
 
         # Normal conversation must use the account runtime and its own identity.
@@ -192,6 +228,7 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert c.get("/device/me", headers=headers).status_code == 401
         assert c.post("/device/chat/stream", headers=headers, json=payload).status_code == 401
         assert c.get("/device/snapshot", headers=headers).status_code == 401
+        assert c.post("/device/memory/import", headers=headers, json=migration).status_code == 401
 
 
 
