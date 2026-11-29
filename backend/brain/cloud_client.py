@@ -48,6 +48,31 @@ class CloudChatClient:
             os.getenv("JARVIS_CLOUD_TOKEN", ""),
         )
 
+    async def account_snapshot(self) -> dict:
+        if self.account_id is None:
+            raise CloudRequestError("No hay una cuenta vinculada activa")
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(12.0, connect=3.0),
+                follow_redirects=False, trust_env=False, transport=self._transport,
+            ) as client:
+                response = await client.get(self._url + "/device/snapshot",
+                                            headers={"Authorization": "Bearer " + self._token})
+            if response.status_code != 200:
+                raise CloudRequestError(f"Cloud respondió HTTP {response.status_code}")
+            data = response.json()
+            if (not isinstance(data, dict) or data.get("user_id") != self.account_id
+                    or not all(isinstance(data.get(k), str) for k in ("email", "display_name", "device_name"))
+                    or not isinstance(data.get("messages"), list)
+                    or not isinstance(data.get("memories"), dict)
+                    or not isinstance(data.get("items"), list)):
+                raise ValueError()
+            # Only explicit public-to-this-account fields; never forward credentials.
+            return {k: data[k] for k in ("user_id", "email", "display_name", "device_name",
+                                         "messages", "memories", "items")}
+        except (httpx.HTTPError, ValueError, TypeError):
+            raise CloudRequestError("No se pudo consultar la cuenta cloud") from None
+
     async def chat(self, message: str, thread_id: str | None = None) -> dict[str, str]:
         if self.account_id is not None:
             from contextlib import aclosing
