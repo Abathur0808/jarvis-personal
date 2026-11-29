@@ -130,5 +130,11 @@ def test_voice_diagnostic_page(tmp_path,monkeypatch):
         assert "media-src blob:" in page.headers["content-security-policy"]
         assert 'id="player"' in page.text and 'id="converse"' in page.text
         assert "URL.revokeObjectURL" in js.text
+        assert 'id="voiceStatus"' in page.text
+        assert "(!blob && !transcript)" in js.text
+        assert "const reused = !audio" in js.text
+        assert "const data=transcript" in js.text
+        assert 'player.addEventListener("error"' in js.text
+        assert "sayStatus(active.signal.aborted" in js.text
         assert "media-src" not in c.get("/account/voice/status").headers["content-security-policy"]
         assert "script-src" not in c.get("/account/voice/status").headers["content-security-policy"]
