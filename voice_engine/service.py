@@ -17,7 +17,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("uvicorn.error")
 MAX_WAV = 6 * 1024 * 1024
 
 
@@ -56,7 +56,8 @@ class VoiceEngine:
         self.custom = self.profile.is_file()
         self.rate = int(self.model.sample_rate)
         # Warm the model before reporting readiness.
-        next(iter(self.model.generate_audio_stream(self.state, "Hola.")), None)
+        for _ in self.model.generate_audio_stream(self.state, "Hola."):
+            pass
 
     def chunks(self, text):
         for chunk in self.model.generate_audio_stream(self.state, text):
