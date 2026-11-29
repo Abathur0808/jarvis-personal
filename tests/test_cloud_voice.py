@@ -1,5 +1,7 @@
 """Offline voice-provider and authenticated route contract tests."""
 import asyncio
+import io
+import wave
 
 import httpx
 import pytest
@@ -14,6 +16,16 @@ from backend.api.cloud_gate import CloudGate
 ORIGIN = "https://jarvis.example"
 TOKEN = "z"*48
 UID = "g_"+"a"*64
+
+
+def sample_wav():
+    buffer = io.BytesIO()
+    with wave.open(buffer,"wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(b"\x01\x00"*4410)
+    return buffer.getvalue()
 
 
 def test_groq_stt_contract(monkeypatch):
@@ -39,10 +51,12 @@ def test_fish_free_only_and_opt_in(monkeypatch):
     def handler(req):
         assert str(req.url) == "https://api.fish.audio/v1/tts"
         assert req.headers["model"] == "s2.1-pro-free"
+        assert b'"format":"wav"' in req.content
+        assert b'"sample_rate":44100' in req.content
         assert b'"reference_id":"21adf3cda02a4aa88dc593353cc9d715"' in req.content
-        return httpx.Response(200,content=b"ID3test")
+        return httpx.Response(200,content=sample_wav())
     assert asyncio.run(cloud_voice.synthesize("Hola",
-        transport=httpx.MockTransport(handler))) == b"ID3test"
+        transport=httpx.MockTransport(handler))) == sample_wav()
     with pytest.raises(HTTPException) as exc:
         asyncio.run(cloud_voice.synthesize("Hola",
             transport=httpx.MockTransport(lambda r:httpx.Response(402))))
@@ -71,7 +85,7 @@ def test_account_voice_routes(tmp_path,monkeypatch):
         return "Hola"
     async def tts(text):
         calls.append(("tts",text))
-        return b"mp3"
+        return sample_wav()
     monkeypatch.setattr(accounts,"_user",user)
     monkeypatch.setattr(cloud_voice,"transcribe",stt)
     monkeypatch.setattr(cloud_voice,"synthesize",tts)
@@ -94,8 +108,8 @@ def test_account_voice_routes(tmp_path,monkeypatch):
         assert r.headers["cache-control"] == "no-store"
         assert c.post("/account/voice/stt",headers=headers,content=b"audio").status_code == 429
         r = c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"})
-        assert r.status_code == 200 and r.content == b"mp3"
-        assert r.headers["content-type"] == "audio/mpeg"
+        assert r.status_code == 200 and r.content == sample_wav()
+        assert r.headers["content-type"] == "audio/wav"
         assert r.headers["cache-control"] == "no-store"
         assert len(calls)==2
 
@@ -160,7 +174,7 @@ def test_direct_fish_form(tmp_path, monkeypatch):
         return {"user_id":UID}
     async def tts(text):
         calls.append(text)
-        return b"test mp3"
+        return sample_wav()
     monkeypatch.setattr(accounts,"_user",user)
     monkeypatch.setattr(cloud_voice,"synthesize",tts)
     route = "/account/voice/fish-test"
@@ -179,22 +193,36 @@ def test_direct_fish_form(tmp_path, monkeypatch):
         result = c.post(route,headers={"Origin":"null","Sec-Fetch-Site":"same-origin"},data={"csrf":token},follow_redirects=False)
         assert result.status_code == 303
         location = result.headers["location"]
-        assert location.startswith(route+"/audio?clip=")
+        assert location.startswith(route+"?clip=")
+        page = c.get(location)
+        assert page.status_code == 200 and "WAV verificado" in page.text
+        assert "0.1 segundos" in page.text and "44100 Hz" in page.text
+        assert "media-src 'self'" in page.headers["content-security-policy"]
+        location = location.replace(route+"?",route+"/audio?")
         result = c.get(location)
         assert result.status_code == 200
-        assert result.content == b"test mp3"
-        assert result.headers["content-type"] == "audio/mpeg"
+        assert result.content == sample_wav()
+        assert result.headers["content-type"] == "audio/wav"
         assert result.headers["cache-control"] == "no-store"
         assert result.headers["content-disposition"].startswith("inline")
         assert result.headers["accept-ranges"] == "bytes"
-        assert c.head(location).headers["content-length"] == "8"
+        assert c.head(location).headers["content-length"] == str(len(sample_wav()))
         part = c.get(location,headers={"Range":"bytes=0-1"})
-        assert part.status_code == 206 and part.content == b"te"
-        assert part.headers["content-range"] == "bytes 0-1/8"
-        assert c.get(location,headers={"Range":"bytes=-3"}).content == b"mp3"
-        assert c.get(location,headers={"Range":"bytes=99-"}).status_code == 416
+        assert part.status_code == 206 and part.content == b"RI"
+        assert part.headers["content-range"] == f"bytes 0-1/{len(sample_wav())}"
+        assert c.get(location,headers={"Range":"bytes=-3"}).content == sample_wav()[-3:]
+        assert c.get(location,headers={"Range":"bytes=999999-"}).status_code == 416
         c.cookies.clear()
         assert c.get(location).status_code == 401
         c.cookies.set(SESSION_COOKIE,"session")
         assert len(calls) == 1
         assert c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"}).status_code == 429
+
+
+def test_wav_validation():
+    info = cloud_voice.wav_info(sample_wav())
+    assert info["duration_s"] == 0.1 and info["sample_rate"] == 44100
+    for bad in (b"", b"ID3not-wav", sample_wav()[:-4], sample_wav()[:44]+bytes(len(sample_wav())-44)):
+        with pytest.raises(HTTPException) as exc:
+            cloud_voice.wav_info(bad)
+        assert exc.value.status_code == 502
