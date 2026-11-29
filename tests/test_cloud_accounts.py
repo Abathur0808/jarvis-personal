@@ -121,6 +121,35 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert c.get("/account/memory").json()["memories"] == {"color":"blue","pelicula_favorita":"Interestelar"}
         assert (tmp_path / "accounts" / a["user_id"] / "jarvis.db").is_file()
         assert (tmp_path / "accounts" / b["user_id"] / "jarvis.db").is_file()
+        # Device credentials are independent from browser and legacy credentials.
+        def device_form(action):
+            page = c.get("/account/devices")
+            csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page.text).group(1)
+            return c.post("/account/devices", headers={"Origin":"null","Sec-Fetch-Site":"same-origin"},
+                          data={"csrf":csrf,"action":action})
+
+        assert c.get("/device/me", headers={"Authorization":"Bearer "+TOKEN}).status_code == 401
+        assert c.get("/device/me").status_code == 401
+        assert c.post("/account/devices", data={"action":"generate"}).status_code == 403
+        generated = device_form("generate")
+        assert generated.status_code == 200
+        code = re.search(r'<strong>([A-Za-z0-9_-]{43})</strong>', generated.text).group(1)
+        pair = c.post("/device/pair", json={"code":code,"name":"OMEN"})
+        assert pair.status_code == 200, pair.text
+        device = pair.json()
+        assert device["user_id"] == a["user_id"]
+        assert c.post("/device/pair", json={"code":code,"name":"replay"}).status_code == 401
+        headers = {"Authorization":"Bearer "+device["device_token"]}
+        c.cookies.clear()
+        assert c.get("/device/me", headers=headers).json()["user_id"] == a["user_id"]
+        assert c.get("/device/memory", params={"user_id":b["user_id"]}, headers=headers).json()["memories"] == {
+            "color":"blue","pelicula_favorita":"Interestelar"}
+        assert c.get("/account/memory", headers=headers).status_code == 401
+        assert c.get("/memory/default", headers=headers).status_code == 401
+        c.cookies.set(SESSION_COOKIE, a_token)
+        assert device_form("revoke").status_code == 200
+        assert c.get("/device/me", headers=headers).status_code == 401
+
 
 
 def test_disabled_without_allowlist(monkeypatch):
