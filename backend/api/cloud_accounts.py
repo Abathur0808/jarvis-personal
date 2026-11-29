@@ -21,6 +21,8 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.id_token import verify_oauth2_token
 from pydantic import BaseModel, Field
 
+from backend.api import cloud_devices
+
 STATE_COOKIE = "__Host-jarvis_oauth"
 SESSION_COOKIE = "__Host-jarvis_session"
 SESSION_TTL = 7 * 86400
@@ -62,7 +64,7 @@ class AccountAPI:
         ("GET", "/account/history"), ("GET", "/account/memory"),
         ("POST", "/account/memory/remember"),
         ("GET", "/account/test"), ("POST", "/account/test"),
-    }
+    } | cloud_devices.ROUTES
 
     def __init__(self, core):
         self.core = core
@@ -83,6 +85,7 @@ class AccountAPI:
         self.runtimes = {}
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self._routes()
+        cloud_devices.install(self)
 
     def _connect(self):
         if not self.enabled:
@@ -179,6 +182,7 @@ class AccountAPI:
             <p>Autenticación de cuentas (piloto).</p>
             <p><a href="/auth/google/start">Iniciar sesión con Google</a></p>
             <p><a href="/auth/me">Consultar sesión actual</a></p>
+            <p><a href="/account/devices">Vincular dispositivo</a></p>
             <p><a href="/account/test">Probar memoria privada</a></p>
             <p><a href="/account/memory">Consultar memoria privada</a></p>
             <p><a href="/account/history">Consultar historial privado</a></p></html>""")
