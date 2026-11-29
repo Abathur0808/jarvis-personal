@@ -7,9 +7,12 @@ from ctypes import wintypes
 import getpass
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import time
 import webbrowser
 
 import httpx
@@ -87,15 +90,60 @@ def get_account(client, record):
     return account, result["memories"]
 
 
+def stream_test(client, record, message):
+    if record.get("origin") != ORIGIN:
+        raise RuntimeError("Origen inesperado.")
+    started = time.perf_counter()
+    first = None
+    done = False
+    with client.stream("POST", ORIGIN + "/device/chat/stream",
+                       headers={"Authorization": "Bearer " + record["token"],
+                                "Accept": "application/x-ndjson"},
+                       json={"message": message}, timeout=60) as response:
+        response.raise_for_status()
+        if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
+            raise RuntimeError("Formato inesperado.")
+        for line in response.iter_lines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event.get("type") == "error":
+                raise RuntimeError("La generación se interrumpió.")
+            if event.get("user_id") != record["user_id"]:
+                raise RuntimeError("Identidad inesperada.")
+            if event["type"] == "fragment":
+                if first is None:
+                    first = time.perf_counter() - started
+                print(event["text"], end=" ", flush=True)
+            elif event["type"] == "done":
+                done = True
+                print("\nProveedor:", event["provider"])
+                break
+    if not done:
+        raise RuntimeError("Flujo incompleto.")
+    if first is not None:
+        print(f"Primer fragmento: {first:.2f} s")
+    print(f"Tiempo total: {time.perf_counter()-started:.2f} s")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--status", action="store_true", help="Comprobar vínculo guardado")
+    parser.add_argument("--chat", action="store_true", help="Probar streaming con el vínculo existente")
+    parser.add_argument("--clipboard", action="store_true", help="Leer el código del portapapeles de Windows")
     args = parser.parse_args()
     if os.name != "nt":
         print("Esta utilidad requiere Windows.")
         return 1
     try:
         with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+            if args.chat:
+                record = read()
+                message = input("Mensaje para JARVIS: ").strip()
+                if not message:
+                    return 1
+                stream_test(client, record, message)
+                return 0
             if args.status:
                 account, memory = get_account(client, read())
             else:
@@ -105,7 +153,17 @@ def main():
                 expected = input("Correo de Google que quieres vincular: ").strip().casefold()
                 print("Genera un código en el portal. No lo compartas.")
                 webbrowser.open(ORIGIN + "/account/devices")
-                code = getpass.getpass("Pega el código de vinculación: ").strip()
+                if args.clipboard:
+                    input("Copia el código del portal y vuelve aquí. Presiona Enter (sin pegar): ")
+                    code = subprocess.check_output(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+                        text=True, timeout=10, stderr=subprocess.DEVNULL,
+                    ).strip()
+                else:
+                    code = getpass.getpass("Pega el código de vinculación: ").strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+                    print("Código inválido: copia únicamente los 43 caracteres del portal. No se envió al servidor.")
+                    return 1
                 response = client.post(ORIGIN + "/device/pair", json={"code": code, "name": "OMEN Windows"})
                 response.raise_for_status()
                 paired = response.json()

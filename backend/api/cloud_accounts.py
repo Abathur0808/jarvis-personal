@@ -120,7 +120,7 @@ class AccountAPI:
             db = Database(Path(settings.data_dir) / "accounts" / uid / "jarvis.db")
             try:
                 profile = ProfileStore(db).ensure(uid, user["display_name"])
-                memory = MemoryRepository(db)
+                memory = MemoryRepository(db, excluded_message_ids=())
                 service = MemoryService(db)
                 brain = BrainManager(settings.brain)
                 conv = ConversationManager(memory, brain, history_limit=settings.history_limit,

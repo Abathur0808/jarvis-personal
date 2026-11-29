@@ -1,5 +1,6 @@
 """Offline Google OAuth simulations and real SQLite isolation checks."""
 import re
+import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +15,7 @@ TOKEN = "a" * 48
 
 
 def test_two_accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_CLOUD_MODE", "1")
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "test.apps.googleusercontent.com")
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "fake")
     monkeypatch.setenv("GOOGLE_REDIRECT_URI", ORIGIN + "/auth/google/callback")
@@ -111,7 +113,8 @@ def test_two_accounts(tmp_path, monkeypatch):
         c.cookies.clear()
         c.cookies.set(SESSION_COOKIE, a_token)
         assert c.get("/account/memory").json()["memories"] == {"color":"blue","pelicula_favorita":"Interestelar"}
-        # Inspect the storage as well as the history API; old fixed excluded message IDs may hide early rows.
+        # Independent databases must expose early history rows as well.
+        assert [m["content"] for m in c.get("/account/history").json()["messages"]] == ["private A"]
         assert accounts.runtimes[a["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private A"
         assert accounts.runtimes[b["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private B"
         c.cookies.clear()
@@ -146,9 +149,34 @@ def test_two_accounts(tmp_path, monkeypatch):
             "color":"blue","pelicula_favorita":"Interestelar"}
         assert c.get("/account/memory", headers=headers).status_code == 401
         assert c.get("/memory/default", headers=headers).status_code == 401
+        payload = {"message":"Qué recuerdas sobre pelicula_favorita", "user_id":b["user_id"]}
+        assert c.post("/device/chat/stream", json=payload).status_code == 401
+        assert c.post("/device/chat/stream", headers={"Authorization":"Bearer "+TOKEN}, json=payload).status_code == 401
+        result = c.post("/device/chat/stream", headers=headers, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.headers["content-type"].startswith("application/x-ndjson")
+        events = [json.loads(line) for line in result.text.splitlines()]
+        assert events[-1]["type"] == "done", events
+        assert events[-1]["provider"] == "memory"
+        assert events[-1]["reply"] == "Interestelar"
+        assert all(e["user_id"] == a["user_id"] for e in events)
+        assert [m["content"] for m in accounts.runtimes[b["user_id"]][2].list_messages(b["user_id"])] == ["private B"]
+        assert accounts.runtimes[a["user_id"]][2].list_messages(a["user_id"])[-1]["content"] == "Interestelar"
+
+        # Normal conversation must use the account runtime and its own identity.
+        async def fake_stream(uid, message, **kwargs):
+            assert uid == a["user_id"]
+            assert kwargs["allow_shared_memory"] is False
+            assert kwargs["user_name"] == "A"
+            yield {"type":"fragment","text":"Hola"}
+            yield {"type":"done","reply":"Hola","provider":"groq","stats":{}}
+        monkeypatch.setattr(accounts.runtimes[a["user_id"]][5], "chat_stream", fake_stream)
+        response = c.post("/device/chat/stream", headers=headers, json={"message":"hola"})
+        assert [json.loads(line)["type"] for line in response.text.splitlines()] == ["fragment","done"]
         c.cookies.set(SESSION_COOKIE, a_token)
         assert device_form("revoke").status_code == 200
         assert c.get("/device/me", headers=headers).status_code == 401
+        assert c.post("/device/chat/stream", headers=headers, json=payload).status_code == 401
 
 
 

@@ -45,8 +45,9 @@ SHARED_NS = "shared:home"
 
 
 class MemoryRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, excluded_message_ids=None) -> None:
         self._db = db
+        self._excluded_message_ids = frozenset(EXCLUDED_MESSAGE_IDS if excluded_message_ids is None else excluded_message_ids)
 
     # ---------------- Mensajes ----------------
 
@@ -88,7 +89,7 @@ class MemoryRepository:
         exclude_providers: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
         # Se piden filas extra para compensar las exclusiones del contexto.
-        fetch = limit + len(EXCLUDED_MESSAGE_IDS) + 20
+        fetch = limit + len(self._excluded_message_ids) + 20
         if thread_id:
             rows = self._db.query(
                 """SELECT id, role, text, provider FROM messages
@@ -104,7 +105,7 @@ class MemoryRepository:
             )
         # Exclusión centralizada: los mensajes de prueba no llegan al
         # modelo, pero permanecen intactos en SQLite.
-        rows = [r for r in rows if r["id"] not in EXCLUDED_MESSAGE_IDS]
+        rows = [r for r in rows if r["id"] not in self._excluded_message_ids]
         # Respuestas vacías (fallos de generación persistidos) no aportan
         # contexto y confunden al modelo; se excluyen solo del contexto.
         rows = [r for r in rows if (r["text"] or "").strip()]
@@ -163,7 +164,7 @@ class MemoryRepository:
                WHERE user_id=? ORDER BY id DESC LIMIT ?""",
             (user_id, limit),
         )
-        rows = [r for r in rows if r["id"] not in EXCLUDED_MESSAGE_IDS]
+        rows = [r for r in rows if r["id"] not in self._excluded_message_ids]
         return [
             {
                 "id": r["id"],
