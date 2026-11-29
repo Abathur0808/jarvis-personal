@@ -124,5 +124,11 @@ def test_voice_diagnostic_page(tmp_path,monkeypatch):
         assert js.status_code == 200
         assert js.headers["content-type"].startswith("application/javascript")
         assert "MediaRecorder" in js.text and "/account/voice/stt" in js.text
-        assert "/account/chat" not in js.text
+        assert "/account/chat" in js.text
+        assert "/account/voice/tts" in js.text
+        assert "submitAudio(false)" in js.text and "submitAudio(true)" in js.text
+        assert "media-src blob:" in page.headers["content-security-policy"]
+        assert 'id="player"' in page.text and 'id="converse"' in page.text
+        assert "URL.revokeObjectURL" in js.text
+        assert "media-src" not in c.get("/account/voice/status").headers["content-security-policy"]
         assert "script-src" not in c.get("/account/voice/status").headers["content-security-policy"]

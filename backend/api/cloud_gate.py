@@ -41,7 +41,7 @@ class CloudGate:
             response = JSONResponse({"ok": True, "mode": "cloud"})
         elif self.accounts is not None and route in self.accounts.ROUTES:
             diagnostic = route == ("GET", "/account/voice/test")
-            policy = (b"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'" if diagnostic else
+            policy = (b"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'" if diagnostic else
                       b"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             async def account_send(message):
                 if message["type"] == "http.response.start":

@@ -16,18 +16,23 @@ button{display:block;width:100%;font:inherit;padding:14px;border:1px solid #347b
 button:disabled{opacity:.45}output{white-space:pre-wrap;overflow-wrap:anywhere;display:block}a{color:#9ac8ff}label{display:block}input{max-width:100%;margin:12px 0}
 </style></head><body><main>
 <small>MARK IX / DIAGNÓSTICO</small><h1>JARVIS CLOUD</h1>
-<p>Prueba de reconocimiento de voz. No es la aplicación móvil final.</p>
+<p>Prueba de reconocimiento y conversación por turnos. No es la aplicación móvil final.</p>
 <section><p>Graba hasta 15 segundos. Prueba: «Jarvis, ¿cuál es mi película favorita?».</p>
-<p>Solo al pulsar Transcribir se enviará el audio a Altare y Groq. Esta prueba no agrega mensajes al historial.</p>
+<p>Solo al pulsar un botón de envío se enviará el audio a Altare y Groq. «Solo transcribir» no guarda mensajes. «Conversar» utiliza el historial y la memoria de tu cuenta; la respuesta se envía a Fish Audio.</p>
 <button id="record" type="button">Grabar voz</button>
 <button id="stop" type="button" disabled>Detener grabación</button>
 <label>Alternativa: seleccionar un archivo de audio (máximo 2 MB)
 <input id="file" type="file" accept="audio/*,.m4a,.wav,.webm,.mp3"></label>
-<button id="send" type="button" disabled>Transcribir</button>
+<button id="send" type="button" disabled>Solo transcribir</button>
+<button id="converse" type="button" disabled>Conversar con JARVIS</button>
 <button id="clear" type="button">Descartar audio</button>
 <p id="status" role="status">Listo.</p></section>
 <section><small>TRANSCRIPCIÓN</small><p><output id="result">Sin resultado.</output></p>
 <output id="metrics"></output></section>
+<section><small>RESPUESTA DE JARVIS</small><p><output id="reply">Sin respuesta.</output></p>
+<button id="speak" type="button">Probar voz Fish Audio</button>
+<audio id="player" controls playsinline hidden style="width:100%"></audio>
+<output id="voiceMetrics"></output></section>
 <a href="/auth">Volver a la cuenta</a>
 <script src="/account/voice/test.js" defer></script>
 </main></body></html>"""
@@ -39,6 +44,8 @@ const record = el("record"), stop = el("stop"), send = el("send"), file = el("fi
 const status = el("status"), result = el("result"), metrics = el("metrics");
 let recorder = null, stream = null, timer = null, blob = null, chunks = [], busy = false, generation = 0;
 let controller = null;
+const converse = el("converse"), speak = el("speak"), player = el("player"), reply = el("reply"), voiceMetrics = el("voiceMetrics");
+let audioUrl = null, lastReply = "";
 const formats = ["audio/mp4","audio/webm","audio/wav","audio/mpeg","audio/ogg","audio/x-m4a","audio/m4a","audio/x-wav","video/mp4"];
 const baseMime = mime => (mime || "").split(";")[0].toLowerCase();
 function update(){
@@ -46,11 +53,18 @@ function update(){
   stop.disabled = !recorder || recorder.state !== "recording";
   file.disabled = busy || !!recorder;
   send.disabled = busy || !!recorder || !blob;
+  converse.disabled = busy || !!recorder || !blob;
+  speak.disabled = busy || !!recorder;
 }
 function release(){
   clearTimeout(timer);
   if(stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
+}
+function clearPlayer(){
+  player.pause(); player.removeAttribute("src"); player.load(); player.hidden = true;
+  if(audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = null;
 }
 function reset(){
   generation++;
@@ -60,6 +74,8 @@ function reset(){
   recorder = null;
   if(current && current.state !== "inactive") current.stop();
   release(); blob = null; chunks = []; busy = false; file.value = "";
+  clearPlayer(); lastReply = ""; reply.textContent = "Sin respuesta."; voiceMetrics.textContent = "";
+  speak.textContent = "Probar voz Fish Audio";
   result.textContent = "Sin resultado."; metrics.textContent = ""; status.textContent = "Audio descartado.";
   update();
 }
@@ -68,7 +84,7 @@ function selectAudio(audio, mime){
     blob = null; status.textContent = "Archivo vacío, formato incompatible o superior a 2 MB."; update(); return;
   }
   blob = new Blob([audio], {type:mime});
-  status.textContent = "Audio listo (" + Math.round(blob.size/1024) + " KB). Pulsa Transcribir.";
+  status.textContent = "Audio listo (" + Math.round(blob.size/1024) + " KB). Elige transcribir o conversar.";
   update();
 }
 record.addEventListener("click", async () => {
@@ -107,25 +123,75 @@ file.addEventListener("change",()=>{
     const ext=selected.name.split(".").pop().toLowerCase();
     mime=({m4a:"audio/mp4",mp4:"video/mp4",wav:"audio/wav",webm:"audio/webm",mp3:"audio/mpeg",ogg:"audio/ogg"})[ext]||"";
   }
+  clearPlayer();lastReply="";reply.textContent="Sin respuesta.";voiceMetrics.textContent="";speak.textContent="Probar voz Fish Audio";
   result.textContent="Sin resultado.";metrics.textContent="";selectAudio(selected,mime);
 });
-send.addEventListener("click",async()=>{
+async function request(path, options, active, timeoutMs){
+  const timeout = setTimeout(()=>active.abort(),timeoutMs);
+  try {
+    const response = await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
+      referrerPolicy:"same-origin",...options,signal:active.signal});
+    if(!response.ok){
+      let detail="";
+      try{const data=await response.json();if(typeof data.detail==="string")detail=data.detail;}catch{}
+      throw Error("HTTP "+response.status+(detail?". "+detail:""));
+    }
+    if(path==="/account/voice/tts"){
+      const type=baseMime(response.headers.get("Content-Type"));
+      if(type!=="audio/mpeg")throw Error("Formato de respuesta de audio inesperado.");
+      return {audio:await response.blob(),serverMs:response.headers.get("X-Jarvis-TTS-Ms")};
+    }
+    return await response.json();
+  } finally {clearTimeout(timeout);}
+}
+async function playVoice(text, run, active, cycleStart){
+  if(text.length>1200)throw Error("Respuesta demasiado larga para esta prueba de voz (máximo 1200 caracteres).");
+  status.textContent="Generando voz con Fish Audio...";
+  const start=performance.now();
+  const data=await request("/account/voice/tts",{headers:{"Content-Type":"application/json"},body:JSON.stringify({text})},active,35000);
+  if(run!==generation)return;
+  if(!data.audio.size)throw Error("Fish Audio devolvió audio vacío.");
+  clearPlayer();
+  audioUrl=URL.createObjectURL(data.audio);player.src=audioUrl;player.hidden=false;
+  voiceMetrics.textContent="Servidor TTS: "+(data.serverMs||"N/D")+" ms | Solicitud TTS: "+Math.round(performance.now()-start)+" ms"+
+    (cycleStart===null?"":" | Ciclo hasta audio listo: "+Math.round(performance.now()-cycleStart)+" ms");
+  status.textContent="Audio listo. Si no comienza, pulsa reproducir.";
+  // Safari may require a fresh user gesture after asynchronous network calls.
+  player.play().then(()=>{if(run===generation)status.textContent="Reproduciendo respuesta.";}).catch(()=>{});
+}
+async function submitAudio(chat){
   if(busy||!blob)return;
   const run=generation, audio=blob, start=performance.now();
   controller=new AbortController();const active=controller;
-  const timeout=setTimeout(()=>active.abort(),35000);
-  busy=true;update();status.textContent="Transcribiendo con Groq...";
+  busy=true;update();clearPlayer();lastReply="";reply.textContent="Sin respuesta.";voiceMetrics.textContent="";
+  speak.textContent="Probar voz Fish Audio";status.textContent="Transcribiendo con Groq...";
   try{
-    const response=await fetch("/account/voice/stt",{method:"POST",credentials:"same-origin",cache:"no-store",
-      referrerPolicy:"same-origin",headers:{"Content-Type":audio.type},body:audio,signal:active.signal});
-    const data=await response.json();
+    const data=await request("/account/voice/stt",{headers:{"Content-Type":audio.type},body:audio},active,35000);
     if(run!==generation)return;
-    if(!response.ok){status.textContent="Error HTTP "+response.status+". "+(typeof data.detail==="string"?data.detail:"");return;}
     result.textContent=data.text||"(sin voz reconocida)";
     metrics.textContent="Servidor STT: "+data.stt_ms+" ms | Ida y vuelta: "+Math.round(performance.now()-start)+" ms";
-    status.textContent="Transcripción completada.";blob=null;file.value="";
-  }catch(e){if(run===generation)status.textContent="No se completó la solicitud. Revisa la conexión y vuelve a intentar manualmente.";}
-  finally{clearTimeout(timeout);if(run===generation){controller=null;busy=false;update();}}
+    blob=null;file.value="";
+    if(!chat||!data.text?.trim()){status.textContent="Transcripción completada.";return;}
+    status.textContent="Consultando al cerebro de JARVIS...";
+    const chatStart=performance.now();
+    const answer=await request("/account/chat",{headers:{"Content-Type":"application/json"},body:JSON.stringify({message:data.text})},active,60000);
+    if(run!==generation)return;
+    if(answer.user_id!==data.user_id||typeof answer.reply!=="string"||!answer.reply.trim())throw Error("Respuesta de conversación inválida.");
+    lastReply=answer.reply;reply.textContent=lastReply;speak.textContent="Reproducir respuesta con Fish Audio";
+    metrics.textContent+=" | Chat: "+Math.round(performance.now()-chatStart)+" ms";
+    await playVoice(lastReply,run,active,start);
+  }catch(e){if(run===generation)status.textContent=active.signal.aborted?"Solicitud interrumpida o tiempo agotado.":e.message+" No se reintentó automáticamente.";}
+  finally{if(run===generation){controller=null;busy=false;update();}}
+}
+send.addEventListener("click",()=>submitAudio(false));
+converse.addEventListener("click",()=>submitAudio(true));
+speak.addEventListener("click",async()=>{
+  if(busy||recorder)return;
+  const run=generation;controller=new AbortController();const active=controller;
+  busy=true;update();clearPlayer();voiceMetrics.textContent="";
+  try{await playVoice(lastReply||"Buenas tardes, señor. Soy Yarbis. Los sistemas de voz remotos están operativos.",run,active,null);}
+  catch(e){if(run===generation)status.textContent=active.signal.aborted?"Solicitud interrumpida o tiempo agotado.":e.message;}
+  finally{if(run===generation){controller=null;busy=false;update();}}
 });
 el("clear").addEventListener("click",reset);
 window.addEventListener("pagehide",reset);
