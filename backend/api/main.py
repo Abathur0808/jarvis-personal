@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
-from backend.brain.cloud_client import CloudChatClient, CloudUnavailable, CloudRequestError, eligible, spoken_reply
+from backend.brain.cloud_client import CloudChatClient, CloudUnavailable, CloudRequestError, CloudStreamUnsupported, eligible, spoken_reply
 from backend.brain.tools import ToolRegistry, Tool
 from backend.brain.web import research, search_web, wants_web
 from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
@@ -197,6 +197,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.cloud_last_route = "cloud_error"
             raise
         app.state.cloud_last_route = "cloud"
+        _mirror_cloud(user_id, text, thread_id, result)
+        return result
+
+    def _mirror_cloud(user_id, text, thread_id, result):
         # Mirror successful turns for the existing React history only.
         # Do not extract duplicate local memories or upload the local DB.
         try:
@@ -206,9 +210,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             import logging
             logging.getLogger(__name__).warning("Could not mirror cloud conversation locally")
-        return result
-
+    
     async def _cloud_voice_stream(user_id, text, thread_id, profile, fallback):
+        if os.getenv("JARVIS_REMOTE_STREAM", "0") == "1" and eligible(
+            app.state.cloud_client, user_id=user_id, private=_web_private(), is_minor=profile.is_minor
+        ):
+            from contextlib import aclosing
+            try:
+                async with aclosing(app.state.cloud_client.stream(text, thread_id)) as events:
+                    async for event in events:
+                        if event["type"] == "done":
+                            _mirror_cloud(user_id, text, thread_id, event)
+                            app.state.cloud_last_route = "cloud_stream"
+                        yield event
+                return
+            except CloudUnavailable:
+                app.state.cloud_last_route = "local_fallback"
+                async for event in fallback():
+                    yield event
+                return
+            except CloudStreamUnsupported:
+                # A 404 from the old gateway means the turn was not accepted.
+                pass
+            except CloudRequestError:
+                app.state.cloud_last_route = "cloud_error"
+                raise
         try:
             result = await _try_cloud(user_id, text, thread_id, profile)
         except CloudRequestError as exc:
