@@ -712,6 +712,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id=req.user_id,
         )
 
+    @app.post("/chat/stream")
+    async def cloud_chat_stream(req: ChatRequest):
+        if not _CLOUD_MODE:
+            raise HTTPException(status_code=404, detail="Not found")
+        import json
+        from backend.memory.conversation import _CLOUD_KEY_QUERY
+        profile = app.state.profiles.ensure("default")
+
+        async def events():
+            try:
+                if wants_web(req.message):
+                    source = _research_stream("default", req.message, req.thread_id)
+                elif _CLOUD_KEY_QUERY.fullmatch(req.message):
+                    # Preserve exact key lookup semantics of POST /chat.
+                    async def exact():
+                        result = await _conversation("default").chat(
+                            "default", req.message, thread_id=req.thread_id,
+                            is_minor=profile.is_minor,
+                            allow_shared_memory=(profile.permissions == "admin"),
+                            user_name=_resolve_user_name("default"),
+                        )
+                        yield {"type": "fragment", "text": result["reply"]}
+                        yield {"type": "done", **result, "stats": {}}
+                    source = exact()
+                else:
+                    source = _conversation("default").chat_stream(
+                        "default", req.message, thread_id=req.thread_id,
+                        is_minor=profile.is_minor,
+                        allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name("default"),
+                    )
+                from contextlib import aclosing
+                async with aclosing(source):
+                    async for event in source:
+                        if event.get("type") in {"mark", "fragment", "done"}:
+                            yield json.dumps(event, ensure_ascii=False) + "\n"
+            except Exception:
+                yield json.dumps({"type": "error", "error": "Error al generar respuesta cloud"}) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
     # ---------- Memoria kv (preferencias/recuerdos simples) ----------
     @app.get("/memory/{user_id}")
     async def get_memories(user_id: str, shared: bool = False) -> dict[str, Any]:
