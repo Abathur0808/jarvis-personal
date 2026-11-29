@@ -1,0 +1,92 @@
+"""Offline Google OAuth simulations and real SQLite isolation checks."""
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.api.cloud_accounts import AccountAPI, SESSION_COOKIE
+from backend.api.cloud_gate import CloudGate
+
+ORIGIN = "https://jarvis.example"
+TOKEN = "a" * 48
+
+
+def test_two_accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "fake")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", ORIGIN + "/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS", "a@gmail.com,b@gmail.com")
+    from backend.brain import manager
+    monkeypatch.setattr(manager, "BrainManager", lambda config: object())
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path, brain=None, history_limit=20)
+    accounts = AccountAPI(core)
+    identity = {}
+    async def claims(code, verifier):
+        assert len(verifier) >= 43
+        return dict(identity)
+    monkeypatch.setattr(accounts, "_claims", claims)
+
+    @core.get("/chat/history")
+    async def legacy_history(user_id: str = "default"):
+        return {"user_id": user_id}
+
+    def login(client, sub, email, name):
+        start = client.get("/auth/google/start", follow_redirects=False)
+        assert start.status_code == 303
+        assert "Secure" in start.headers["set-cookie"]
+        args = parse_qs(urlsplit(start.headers["location"]).query)
+        assert args["code_challenge_method"] == ["S256"]
+        identity.update(sub=sub, email=email, email_verified=True,
+                        name=name, nonce=args["nonce"][0])
+        callback = client.get("/auth/google/callback",
+                              params={"state": args["state"][0], "code": "fake"},
+                              follow_redirects=False)
+        assert callback.status_code == 303, callback.text
+        session = client.cookies.get(SESSION_COOKIE)
+        return client.get("/auth/me").json(), session
+
+    with TestClient(CloudGate(core, TOKEN, accounts=accounts), base_url=ORIGIN) as c:
+        assert c.get("/auth/me").status_code == 401
+        assert c.get("/account/memory", headers={"Authorization": "Bearer "+TOKEN}).status_code == 401
+        assert c.get("/auth/google/callback?state=fake&code=fake").status_code == 400
+        a, a_token = login(c, "id-a", "a@gmail.com", "A")
+        assert a["permissions"] == "standard"
+        assert c.post("/account/memory/remember", json={"key":"color","value":"blue"}).status_code == 403
+        assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
+                      json={"key":"color","value":"blue"}).status_code == 200
+        c.cookies.clear()
+        b, b_token = login(c, "id-b", "b@gmail.com", "B")
+        assert a["user_id"] != b["user_id"]
+        assert c.get("/account/memory", params={"user_id":a["user_id"]}).json()["memories"] == {}
+        assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
+                      json={"key":"color","value":"red"}).status_code == 200
+        assert c.get("/account/memory").json()["memories"] == {"color":"red"}
+        assert c.get("/memory/default", headers={}).status_code == 401
+        assert c.get("/chat/history", params={"user_id":a["user_id"]},
+                     headers={"Authorization":"Bearer "+TOKEN}).status_code == 403
+        assert c.get("/account/history").headers["cache-control"] == "no-store"
+        assert c.post("/auth/logout", headers={"Origin":ORIGIN}).status_code == 200
+        c.cookies.clear()
+        c.cookies.set(SESSION_COOKIE, b_token)
+        assert c.get("/auth/me").status_code == 401
+        c.cookies.clear()
+        c.cookies.set(SESSION_COOKIE, a_token)
+        assert c.get("/account/memory").json()["memories"] == {"color":"blue"}
+        c.cookies.clear()
+        again, _ = login(c, "id-a", "a@gmail.com", "Changed name")
+        assert again["user_id"] == a["user_id"]
+        assert again["display_name"] == "A"
+        assert c.get("/account/memory").json()["memories"] == {"color":"blue"}
+        assert (tmp_path / "accounts" / a["user_id"] / "jarvis.db").is_file()
+        assert (tmp_path / "accounts" / b["user_id"] / "jarvis.db").is_file()
+
+
+def test_disabled_without_allowlist(monkeypatch):
+    monkeypatch.delenv("JARVIS_GOOGLE_ALLOWED_EMAILS", raising=False)
+    accounts = AccountAPI(FastAPI())
+    assert not accounts.enabled
+    with TestClient(CloudGate(FastAPI(), TOKEN, accounts=accounts)) as c:
+        assert c.get("/auth").status_code == 503
+        assert c.get("/health").json()["ok"] is True
