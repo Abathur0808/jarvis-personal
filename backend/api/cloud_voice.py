@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import io
+import wave
 import re
 import secrets
 from urllib.parse import parse_qs
@@ -40,7 +42,7 @@ def groq_key():
 def fish_key():
     if os.getenv("JARVIS_CLOUD_FISH_ENABLED") != "1":
         return ""
-    return os.getenv("FISH_API_KEY", "")
+    return os.getenv("FISH_API_KEY", "").strip()
 
 
 def upstream_error(status):
@@ -71,15 +73,33 @@ async def transcribe(audio, mime, *, transport=None):
         raise HTTPException(502, "No se pudo transcribir") from None
 
 
+def wav_info(audio):
+    """Decode PCM header and frames without adding native dependencies."""
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            frames, rate = wav.getnframes(), wav.getframerate()
+            channels, width = wav.getnchannels(), wav.getsampwidth()
+            samples = wav.readframes(frames)
+            if (not frames or not rate or channels not in (1,2) or width != 2
+                    or len(samples) != frames*channels*width or not any(samples)):
+                raise ValueError("Invalid PCM")
+            return {"duration_s": round(frames/rate,3), "sample_rate":rate,
+                    "channels":channels, "bytes":len(audio)}
+    except (wave.Error, EOFError, ValueError, OverflowError):
+        raise HTTPException(502,"Fish Audio no devolvió WAV PCM de 16 bits íntegro y no vacío") from None
+
+
 async def synthesize(text, *, transport=None):
     key = fish_key()
     if not key:
         raise HTTPException(503, "Fish Audio cloud no habilitado")
+    if not key.isascii() or any(c.isspace() for c in key):
+        raise HTTPException(503,"La credencial de Fish en Altare tiene un formato inválido")
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False, transport=transport) as client:
             async with client.stream("POST","https://api.fish.audio/v1/tts",
                     headers={"Authorization":"Bearer "+key,"model":TTS_MODEL},
-                    json={"text":text,"reference_id":REFERENCE,"format":"mp3","normalize":True,"latency":"normal"}) as r:
+                    json={"text":text,"reference_id":REFERENCE,"format":"wav","sample_rate":44100,"normalize":True,"latency":"normal"}) as r:
                 if r.status_code != 200:
                     err = upstream_error(r.status_code)
                     raise HTTPException(err.status_code, f"Fish Audio HTTP {r.status_code}: {err.detail}")
@@ -90,12 +110,10 @@ async def synthesize(text, *, transport=None):
                     audio.extend(chunk)
                 if not audio:
                     raise HTTPException(502,"Audio vacío")
-                # Basic signature check, not a full decoder. Never serve JSON/HTML as MP3.
-                if not (audio.startswith(b"ID3") or (len(audio)>2 and audio[0]==255 and audio[1]&224==224)):
-                    raise HTTPException(502,"Fish Audio devolvió datos sin cabecera MP3 reconocible")
+                wav_info(audio)
                 return bytes(audio)
-    except httpx.HTTPError:
-        raise HTTPException(502,"No se pudo sintetizar") from None
+    except httpx.HTTPError as exc:
+        raise HTTPException(502,"Conexión con Fish Audio: "+type(exc).__name__) from None
 
 
 async def read_audio(request):
@@ -161,7 +179,7 @@ def install(accounts):
             raise HTTPException(400,"Texto vacío")
         audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()))
         accounts._user(request)
-        return Response(audio,media_type="audio/mpeg",headers={"X-Jarvis-TTS-Ms":str(ms)})
+        return Response(audio,media_type="audio/wav",headers={"X-Jarvis-TTS-Ms":str(ms)})
 
 
     def fish_form_token(request):
@@ -169,7 +187,7 @@ def install(accounts):
                         b"jarvis:fish-test:v1", "sha256").hexdigest()
 
     @app.get("/account/voice/fish-test")
-    async def fish_test_page(request: Request):
+    async def fish_test_page(request: Request, clip: str = ""):
         try:
             accounts._user(request)
         except HTTPException as exc:
@@ -177,12 +195,29 @@ def install(accounts):
                 return RedirectResponse("/auth", 303)
             raise
         token = fish_form_token(request)
+        if clip:
+            user = accounts._user(request)
+            entry = test_audio.get(clip)
+            if (entry is None or entry[0] <= time.monotonic() or entry[1] != user["user_id"]
+                    or not hmac.compare_digest(entry[2],token)):
+                raise HTTPException(404,"Audio vencido. Genera una nueva prueba.")
+            _, _, _, audio, ms = entry
+            info = wav_info(audio)
+            url = "/account/voice/fish-test/audio?clip="+clip
+            return HTMLResponse(f"""<!doctype html><html lang="es"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>JARVIS - Resultado Fish Audio</title><h1>Fish Audio: WAV verificado</h1>
+            <p>Audio PCM de 16 bits: {info['bytes']} bytes, {info['duration_s']} segundos,
+            {info['sample_rate']} Hz, {info['channels']} canal(es). Síntesis: {ms} ms.</p>
+            <audio controls playsinline preload="metadata" src="{url}"></audio>
+            <p><a href="{url}" download="jarvis-prueba.wav">Descargar WAV</a></p>
+            <p><a href="/account/voice/fish-test">Volver a la prueba</a></p></html>""")
         return HTMLResponse(f"""<!doctype html><html lang="es"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>JARVIS - Fish Audio directo</title>
         <h1>Prueba directa de Fish Audio</h1>
         <p>Sin micrófono, sin transcripción y sin JavaScript. Genera una frase fija.
-        Si funciona, Safari abrirá o descargará el MP3. Si falla, mostrará el error.</p>
+        El servidor verificará las muestras PCM del WAV antes de mostrar el reproductor. Si falla, mostrará el error.</p>
         <form method="post" action="/account/voice/fish-test">
         <input type="hidden" name="csrf" value="{token}">
         <button type="submit">Generar audio de prueba</button></form>
@@ -221,7 +256,7 @@ def install(accounts):
         clip_id = secrets.token_urlsafe(24)
         test_audio[clip_id] = (now+TEST_AUDIO_TTL, user["user_id"], fish_form_token(request), audio, ms)
         asyncio.get_running_loop().call_later(TEST_AUDIO_TTL, test_audio.pop, clip_id, None)
-        return RedirectResponse("/account/voice/fish-test/audio?clip="+clip_id, status_code=303)
+        return RedirectResponse("/account/voice/fish-test?clip="+clip_id, status_code=303)
 
     @app.api_route("/account/voice/fish-test/audio", methods=["GET","HEAD"])
     async def fish_test_audio(request: Request, clip: str = ""):
@@ -238,12 +273,12 @@ def install(accounts):
         size = len(audio)
         headers = {"Accept-Ranges":"bytes", "Content-Length":str(size),
                    "X-Jarvis-TTS-Ms":str(ms),
-                   "Content-Disposition":'inline; filename="jarvis-prueba.mp3"'}
+                   "Content-Disposition":'inline; filename="jarvis-prueba.wav"'}
         if request.method == "HEAD":
-            return Response(b"", media_type="audio/mpeg", headers=headers)
+            return Response(b"", media_type="audio/wav", headers=headers)
         value = request.headers.get("range")
         if not value:
-            return Response(audio, media_type="audio/mpeg", headers=headers)
+            return Response(audio, media_type="audio/wav", headers=headers)
         # Single byte range (including open-ended and suffix ranges).
         match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", value)
         if match and (match[1] or match[2]):
@@ -256,5 +291,5 @@ def install(accounts):
             if 0 <= start <= end < size:
                 headers.update({"Content-Range":f"bytes {start}-{end}/{size}",
                                 "Content-Length":str(end-start+1)})
-                return Response(audio[start:end+1],status_code=206,media_type="audio/mpeg",headers=headers)
+                return Response(audio[start:end+1],status_code=206,media_type="audio/wav",headers=headers)
         return Response(status_code=416,headers={"Accept-Ranges":"bytes","Content-Range":f"bytes */{size}"})
