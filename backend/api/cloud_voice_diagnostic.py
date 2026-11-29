@@ -67,7 +67,7 @@ function release(){
 }
 function clearPlayer(){
   const previous=audioUrl; audioUrl=null;
-  player.pause(); player.removeAttribute("src"); player.load(); player.hidden = true;
+  try { player.pause(); player.removeAttribute("src"); player.load(); } catch {} player.hidden = true;
   if(previous) URL.revokeObjectURL(previous);
 }
 function reset(){
@@ -142,7 +142,7 @@ async function request(path, options, active, timeoutMs){
     }
     if(path==="/account/voice/tts"){
       const type=baseMime(response.headers.get("Content-Type"));
-      if(type!=="audio/mpeg")throw Error("Formato de respuesta de audio inesperado.");
+      if(type!=="audio/wav")throw Error("Formato de respuesta de audio inesperado.");
       return {audio:await response.blob(),serverMs:response.headers.get("X-Jarvis-TTS-Ms")};
     }
     return await response.json();
