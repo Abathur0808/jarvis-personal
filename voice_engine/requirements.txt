@@ -1,0 +1,4 @@
+# Install torch CPU first, from the official PyTorch CPU index.
+pocket-tts==4.0.1
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
