@@ -40,13 +40,17 @@ def test_fish_free_only_and_opt_in(monkeypatch):
         assert str(req.url) == "https://api.fish.audio/v1/tts"
         assert req.headers["model"] == "s2.1-pro-free"
         assert b'"reference_id":"21adf3cda02a4aa88dc593353cc9d715"' in req.content
-        return httpx.Response(200,content=b"mp3")
+        return httpx.Response(200,content=b"ID3test")
     assert asyncio.run(cloud_voice.synthesize("Hola",
-        transport=httpx.MockTransport(handler))) == b"mp3"
+        transport=httpx.MockTransport(handler))) == b"ID3test"
     with pytest.raises(HTTPException) as exc:
         asyncio.run(cloud_voice.synthesize("Hola",
             transport=httpx.MockTransport(lambda r:httpx.Response(402))))
     assert exc.value.status_code == 503
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(cloud_voice.synthesize("Hola",
+            transport=httpx.MockTransport(lambda r:httpx.Response(200,content=b"not audio"))))
+    assert exc.value.status_code == 502
 
 
 def test_account_voice_routes(tmp_path,monkeypatch):
@@ -172,11 +176,25 @@ def test_direct_fish_form(tmp_path, monkeypatch):
         assert c.post(route,headers={"Origin":"https://evil.example"},data={"csrf":token}).status_code == 403
         assert c.post(route,headers={"Sec-Fetch-Site":"cross-site"},data={"csrf":token}).status_code == 403
         assert calls == []
-        result = c.post(route,headers={"Origin":"null","Sec-Fetch-Site":"same-origin"},data={"csrf":token})
+        result = c.post(route,headers={"Origin":"null","Sec-Fetch-Site":"same-origin"},data={"csrf":token},follow_redirects=False)
+        assert result.status_code == 303
+        location = result.headers["location"]
+        assert location.startswith(route+"/audio?clip=")
+        result = c.get(location)
         assert result.status_code == 200
         assert result.content == b"test mp3"
         assert result.headers["content-type"] == "audio/mpeg"
         assert result.headers["cache-control"] == "no-store"
         assert result.headers["content-disposition"].startswith("inline")
+        assert result.headers["accept-ranges"] == "bytes"
+        assert c.head(location).headers["content-length"] == "8"
+        part = c.get(location,headers={"Range":"bytes=0-1"})
+        assert part.status_code == 206 and part.content == b"te"
+        assert part.headers["content-range"] == "bytes 0-1/8"
+        assert c.get(location,headers={"Range":"bytes=-3"}).content == b"mp3"
+        assert c.get(location,headers={"Range":"bytes=99-"}).status_code == 416
+        c.cookies.clear()
+        assert c.get(location).status_code == 401
+        c.cookies.set(SESSION_COOKIE,"session")
         assert len(calls) == 1
         assert c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"}).status_code == 429
