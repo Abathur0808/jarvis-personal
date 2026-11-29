@@ -1,0 +1,96 @@
+"""Offline voice-provider and authenticated route contract tests."""
+import asyncio
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from types import SimpleNamespace
+
+from backend.api import cloud_voice
+from backend.api.cloud_accounts import AccountAPI, SESSION_COOKIE
+from backend.api.cloud_gate import CloudGate
+
+ORIGIN = "https://jarvis.example"
+TOKEN = "z"*48
+UID = "g_"+"a"*64
+
+
+def test_groq_stt_contract(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY","test-groq")
+    def handler(req):
+        assert str(req.url) == "https://api.groq.com/openai/v1/audio/transcriptions"
+        assert req.headers["authorization"] == "Bearer test-groq"
+        assert b"whisper-large-v3-turbo" in req.content
+        assert b"recording.m4a" in req.content
+        assert b'name="language"' in req.content
+        return httpx.Response(200,json={"text":"Hola Jarvis"})
+    assert asyncio.run(cloud_voice.transcribe(b"audio","audio/mp4",
+        transport=httpx.MockTransport(handler))) == "Hola Jarvis"
+
+
+def test_fish_free_only_and_opt_in(monkeypatch):
+    monkeypatch.setenv("FISH_API_KEY","test-fish")
+    monkeypatch.delenv("JARVIS_CLOUD_FISH_ENABLED",raising=False)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(cloud_voice.synthesize("Hola"))
+    assert exc.value.status_code == 503
+    monkeypatch.setenv("JARVIS_CLOUD_FISH_ENABLED","1")
+    def handler(req):
+        assert str(req.url) == "https://api.fish.audio/v1/tts"
+        assert req.headers["model"] == "s2.1-pro-free"
+        assert b'"reference_id":"21adf3cda02a4aa88dc593353cc9d715"' in req.content
+        return httpx.Response(200,content=b"mp3")
+    assert asyncio.run(cloud_voice.synthesize("Hola",
+        transport=httpx.MockTransport(handler))) == b"mp3"
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(cloud_voice.synthesize("Hola",
+            transport=httpx.MockTransport(lambda r:httpx.Response(402))))
+    assert exc.value.status_code == 503
+
+
+def test_account_voice_routes(tmp_path,monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID","test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET","test")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI",ORIGIN+"/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS","a@example.com")
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path)
+    accounts = AccountAPI(core)
+    calls = []
+    def user(request):
+        if request.cookies.get(SESSION_COOKIE) != "session":
+            raise HTTPException(401)
+        return {"user_id":UID}
+    async def stt(audio,mime):
+        calls.append(("stt",audio,mime))
+        return "Hola"
+    async def tts(text):
+        calls.append(("tts",text))
+        return b"mp3"
+    monkeypatch.setattr(accounts,"_user",user)
+    monkeypatch.setattr(cloud_voice,"transcribe",stt)
+    monkeypatch.setattr(cloud_voice,"synthesize",tts)
+    with TestClient(CloudGate(core,TOKEN,accounts=accounts),base_url=ORIGIN) as c:
+        assert c.get("/account/voice/status").status_code == 401
+        assert c.post("/account/voice/stt",headers={"Authorization":"Bearer "+TOKEN}).status_code == 401
+        c.cookies.set(SESSION_COOKIE,"session")
+        assert c.get("/account/voice/status").json()["user_id"] == UID
+        assert c.post("/account/voice/stt",content=b"a").status_code == 403
+        headers = {"Origin":ORIGIN,"Content-Type":"audio/mp4"}
+        assert c.post("/account/voice/stt",headers={**headers,"Origin":"https://evil.example"},content=b"a").status_code == 403
+        assert c.post("/account/voice/stt",headers={**headers,"Content-Type":"text/plain"},content=b"a").status_code == 415
+        assert c.post("/account/voice/stt",headers=headers,content=b"").status_code == 400
+        assert c.post("/account/voice/stt",headers=headers,content=b"a"*(cloud_voice.MAX_AUDIO+1)).status_code == 413
+        assert calls == []
+        r = c.post("/account/voice/stt",headers=headers,content=b"audio")
+        assert r.status_code == 200
+        assert r.json()["text"] == "Hola"
+        assert r.json()["user_id"] == UID
+        assert r.headers["cache-control"] == "no-store"
+        assert c.post("/account/voice/stt",headers=headers,content=b"audio").status_code == 429
+        r = c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"})
+        assert r.status_code == 200 and r.content == b"mp3"
+        assert r.headers["content-type"] == "audio/mpeg"
+        assert r.headers["cache-control"] == "no-store"
+        assert len(calls)==2

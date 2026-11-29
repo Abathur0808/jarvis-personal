@@ -1,0 +1,151 @@
+"""Account-scoped cloud voice pilot; no desktop audio, GPU, or paid TTS fallback."""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import httpx
+from fastapi import HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+ROUTES = {("GET", "/account/voice/status"),
+          ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts")}
+STT_MODEL = "whisper-large-v3-turbo"
+TTS_MODEL = "s2.1-pro-free"
+REFERENCE = "21adf3cda02a4aa88dc593353cc9d715"
+MAX_AUDIO = 2 * 1024 * 1024
+MAX_REPLY = 4 * 1024 * 1024
+FORMATS = {"audio/mp4":"m4a", "audio/x-m4a":"m4a", "audio/m4a":"m4a",
+           "audio/webm":"webm", "audio/wav":"wav", "audio/x-wav":"wav",
+           "audio/mpeg":"mp3", "audio/ogg":"ogg", "video/mp4":"mp4"}
+
+
+class SpeakInput(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+
+
+def groq_key():
+    return os.getenv("GROQ_API_KEY") or os.getenv("JARVIS_GROQ_API_KEY", "")
+
+
+def fish_key():
+    if os.getenv("JARVIS_CLOUD_FISH_ENABLED") != "1":
+        return ""
+    return os.getenv("FISH_API_KEY", "")
+
+
+def upstream_error(status):
+    if status == 429:
+        return HTTPException(429, "Cuota del proveedor temporalmente agotada")
+    if status == 402:
+        return HTTPException(503, "Modalidad gratuita no disponible; no se activó un modelo de pago")
+    return HTTPException(502, "Proveedor de voz no disponible")
+
+
+async def transcribe(audio, mime, *, transport=None):
+    key = groq_key()
+    if not key:
+        raise HTTPException(503, "Groq STT no configurado")
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False, transport=transport) as client:
+            r = await client.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": "Bearer "+key},
+                files={"file":("recording."+FORMATS[mime], audio, mime)},
+                data={"model":STT_MODEL,"language":"es","temperature":"0","response_format":"json"})
+            if r.status_code != 200:
+                raise upstream_error(r.status_code)
+            text = r.json()["text"]
+            if not isinstance(text,str) or len(text)>8000:
+                raise ValueError()
+            return text.strip()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "No se pudo transcribir") from None
+
+
+async def synthesize(text, *, transport=None):
+    key = fish_key()
+    if not key:
+        raise HTTPException(503, "Fish Audio cloud no habilitado")
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False, transport=transport) as client:
+            async with client.stream("POST","https://api.fish.audio/v1/tts",
+                    headers={"Authorization":"Bearer "+key,"model":TTS_MODEL},
+                    json={"text":text,"reference_id":REFERENCE,"format":"mp3","normalize":True,"latency":"normal"}) as r:
+                if r.status_code != 200:
+                    raise upstream_error(r.status_code)
+                audio = bytearray()
+                async for chunk in r.aiter_bytes():
+                    if len(audio)+len(chunk)>MAX_REPLY:
+                        raise HTTPException(502,"Respuesta de audio demasiado grande")
+                    audio.extend(chunk)
+                if not audio:
+                    raise HTTPException(502,"Audio vacío")
+                return bytes(audio)
+    except httpx.HTTPError:
+        raise HTTPException(502,"No se pudo sintetizar") from None
+
+
+async def read_audio(request):
+    mime = request.headers.get("content-type","").split(";")[0].strip().lower()
+    if mime not in FORMATS:
+        raise HTTPException(415,"Formato de audio no admitido")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data)+len(chunk)>MAX_AUDIO:
+            raise HTTPException(413,"Audio demasiado grande")
+        data.extend(chunk)
+    if not data:
+        raise HTTPException(400,"Audio vacío")
+    return bytes(data),mime
+
+
+def install(accounts):
+    app = accounts.app
+    busy = set()
+    last = {}
+
+    def authorize(request):
+        user = accounts._user(request)
+        accounts._csrf(request)
+        if request.headers.get("sec-fetch-site") in ("cross-site","same-site"):
+            raise HTTPException(403,"Origen no autorizado")
+        return user
+
+    async def run(user, operation, callback):
+        uid = user["user_id"]
+        now = time.monotonic()
+        if uid in busy or len(busy)>=2 or now-last.get((uid,operation),-100)<2:
+            raise HTTPException(429,"Otra operación de voz está activa o es demasiado reciente")
+        busy.add(uid)
+        last[(uid,operation)] = now
+        started = time.perf_counter()
+        try:
+            result = await callback()
+            return result, round((time.perf_counter()-started)*1000)
+        finally:
+            busy.discard(uid)
+
+    @app.get("/account/voice/status")
+    async def status(request: Request):
+        user = accounts._user(request)
+        return {"user_id":user["user_id"],"stt_configured":bool(groq_key()),
+                "tts_configured":bool(fish_key()),"stt_model":STT_MODEL,"tts_model":TTS_MODEL,
+                "mode":"turn_based","max_audio_bytes":MAX_AUDIO}
+
+    @app.post("/account/voice/stt")
+    async def stt(request: Request):
+        user = authorize(request)
+        audio,mime = await read_audio(request)
+        text,ms = await run(user,"stt",lambda:transcribe(audio,mime))
+        accounts._user(request)
+        return {"user_id":user["user_id"],"text":text,"stt_ms":ms,"model":STT_MODEL}
+
+    @app.post("/account/voice/tts")
+    async def tts(request: Request, body: SpeakInput):
+        user = authorize(request)
+        if not body.text.strip():
+            raise HTTPException(400,"Texto vacío")
+        audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()))
+        accounts._user(request)
+        return Response(audio,media_type="audio/mpeg",headers={"X-Jarvis-TTS-Ms":str(ms)})
