@@ -201,6 +201,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return result
 
     def _mirror_cloud(user_id, text, thread_id, result):
+        # Paired account history stays in its own cloud database, not the legacy local profile.
+        if getattr(app.state.cloud_client, 'account_id', None) is not None:
+            return
         # Mirror successful turns for the existing React history only.
         # Do not extract duplicate local memories or upload the local DB.
         try:
@@ -272,6 +275,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             app.state.cloud_client = CloudChatClient.from_env()
         except ValueError as exc:
+            if os.getenv('JARVIS_REMOTE_CHAT') == '1' and os.getenv('JARVIS_REMOTE_ACCOUNT') == '1':
+                raise RuntimeError('Cuenta cloud no disponible; verifica la vinculación o desactiva JARVIS_REMOTE_ACCOUNT.') from None
             app.state.cloud_client = None
             app.state.cloud_config_error = str(exc)
 
@@ -1570,6 +1575,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def cloud_status() -> dict[str, Any]:
         return {
             "enabled": app.state.cloud_client is not None,
+            "auth_mode": ("device_account" if getattr(app.state.cloud_client, "account_id", None) else
+                          "legacy" if app.state.cloud_client is not None else "disabled"),
             "private_mode": _web_private(),
             "last_route": app.state.cloud_last_route,
             "config_error": app.state.cloud_config_error,
