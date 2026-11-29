@@ -33,7 +33,8 @@ button:disabled{opacity:.45}output{white-space:pre-wrap;overflow-wrap:anywhere;d
 <button id="speak" type="button">Probar voz Fish Audio</button>
 <audio id="player" controls playsinline hidden style="width:100%"></audio>
 <p id="voiceStatus" role="status" aria-live="polite">Fish Audio listo para probar.</p>
-<output id="voiceMetrics"></output></section>
+<output id="voiceMetrics"></output>
+<p><a href="/account/voice/fish-test">Prueba directa de Fish (sin JavaScript)</a></p></section>
 <a href="/auth">Volver a la cuenta</a>
 <script src="/account/voice/test.js" defer></script>
 </main></body></html>"""
@@ -197,11 +198,13 @@ async function submitAudio(chat){
 send.addEventListener("click",()=>submitAudio(false));
 converse.addEventListener("click",()=>submitAudio(true));
 speak.addEventListener("click",async()=>{
-  if(busy||recorder)return;
-  const run=generation;controller=new AbortController();const active=controller;
-  busy=true;update();clearPlayer();voiceMetrics.textContent="";
-  try{await playVoice(lastReply||"Buenas tardes, señor. Soy Yarbis. Los sistemas de voz remotos están operativos.",run,active,null);}
-  catch(e){if(run===generation)sayStatus(active.signal.aborted?"Solicitud interrumpida o tiempo agotado.":e.message);}
+  if(busy||recorder){sayStatus("Hay otra operación activa. Termina o descarta la grabación.");return;}
+  sayStatus("Botón recibido. Preparando Fish Audio...");
+  const run=generation;let active;
+  try{controller=new AbortController();active=controller;
+    busy=true;update();clearPlayer();voiceMetrics.textContent="";
+    await playVoice(lastReply||"Buenas tardes, señor. Soy Yarbis. Los sistemas de voz remotos están operativos.",run,active,null);}
+  catch(e){if(run===generation)sayStatus(active?.signal.aborted?"Solicitud interrumpida o tiempo agotado.":String(e.message||e));}
   finally{if(run===generation){controller=null;busy=false;update();}}
 });
 player.addEventListener("error",()=>{if(audioUrl && player.error)sayStatus("Safari no pudo decodificar o reproducir el audio (código "+player.error.code+").");});
