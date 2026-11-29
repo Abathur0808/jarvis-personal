@@ -21,7 +21,7 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.id_token import verify_oauth2_token
 from pydantic import BaseModel, Field
 
-from backend.api import cloud_devices, cloud_voice
+from backend.api import cloud_devices, cloud_voice, cloud_voice_diagnostic
 
 STATE_COOKIE = "__Host-jarvis_oauth"
 SESSION_COOKIE = "__Host-jarvis_session"
@@ -64,7 +64,7 @@ class AccountAPI:
         ("GET", "/account/history"), ("GET", "/account/memory"),
         ("POST", "/account/memory/remember"),
         ("GET", "/account/test"), ("POST", "/account/test"),
-    } | cloud_devices.ROUTES | cloud_voice.ROUTES
+    } | cloud_devices.ROUTES | cloud_voice.ROUTES | cloud_voice_diagnostic.ROUTES
 
     def __init__(self, core):
         self.core = core
@@ -87,6 +87,7 @@ class AccountAPI:
         self._routes()
         cloud_devices.install(self)
         cloud_voice.install(self)
+        cloud_voice_diagnostic.install(self)
 
     def _connect(self):
         if not self.enabled:

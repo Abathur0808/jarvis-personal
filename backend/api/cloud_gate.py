@@ -40,6 +40,9 @@ class CloudGate:
         if route == ("GET", "/health"):
             response = JSONResponse({"ok": True, "mode": "cloud"})
         elif self.accounts is not None and route in self.accounts.ROUTES:
+            diagnostic = route == ("GET", "/account/voice/test")
+            policy = (b"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'" if diagnostic else
+                      b"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             async def account_send(message):
                 if message["type"] == "http.response.start":
                     headers = [(k, v) for k, v in message.get("headers", [])
@@ -47,9 +50,9 @@ class CloudGate:
                                                    b"x-content-type-options", b"content-security-policy"}]
                     headers += [
                         (b"cache-control", b"no-store"),
-                        (b"referrer-policy", b"no-referrer"),
+                        (b"referrer-policy", b"same-origin" if diagnostic else b"no-referrer"),
                         (b"x-content-type-options", b"nosniff"),
-                        (b"content-security-policy", b"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+                        (b"content-security-policy", policy),
                     ]
                     message = {**message, "headers": headers}
                 await send(message)

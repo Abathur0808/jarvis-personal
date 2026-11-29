@@ -94,3 +94,35 @@ def test_account_voice_routes(tmp_path,monkeypatch):
         assert r.headers["content-type"] == "audio/mpeg"
         assert r.headers["cache-control"] == "no-store"
         assert len(calls)==2
+
+
+def test_voice_diagnostic_page(tmp_path,monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID","test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET","test")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI",ORIGIN+"/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS","a@example.com")
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path)
+    accounts = AccountAPI(core)
+    def user(request):
+        if request.cookies.get(SESSION_COOKIE) != "session":
+            raise HTTPException(401)
+        return {"user_id":UID}
+    monkeypatch.setattr(accounts,"_user",user)
+    with TestClient(CloudGate(core,TOKEN,accounts=accounts),base_url=ORIGIN) as c:
+        assert c.get("/account/voice/test",follow_redirects=False).status_code == 303
+        assert c.get("/account/voice/test.js").status_code == 401
+        c.cookies.set(SESSION_COOKIE,"session")
+        page = c.get("/account/voice/test")
+        assert page.status_code == 200
+        assert 'src="/account/voice/test.js"' in page.text
+        assert "script-src 'self'" in page.headers["content-security-policy"]
+        assert "connect-src 'self'" in page.headers["content-security-policy"]
+        assert page.headers["referrer-policy"] == "same-origin"
+        assert page.headers["cache-control"] == "no-store"
+        js = c.get("/account/voice/test.js")
+        assert js.status_code == 200
+        assert js.headers["content-type"].startswith("application/javascript")
+        assert "MediaRecorder" in js.text and "/account/voice/stt" in js.text
+        assert "/account/chat" not in js.text
+        assert "script-src" not in c.get("/account/voice/status").headers["content-security-policy"]
