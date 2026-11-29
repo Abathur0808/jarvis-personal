@@ -7,6 +7,8 @@ from ctypes import wintypes
 import getpass
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -90,6 +92,7 @@ def get_account(client, record):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--status", action="store_true", help="Comprobar vínculo guardado")
+    parser.add_argument("--clipboard", action="store_true", help="Leer el código del portapapeles de Windows")
     args = parser.parse_args()
     if os.name != "nt":
         print("Esta utilidad requiere Windows.")
@@ -105,7 +108,17 @@ def main():
                 expected = input("Correo de Google que quieres vincular: ").strip().casefold()
                 print("Genera un código en el portal. No lo compartas.")
                 webbrowser.open(ORIGIN + "/account/devices")
-                code = getpass.getpass("Pega el código de vinculación: ").strip()
+                if args.clipboard:
+                    input("Copia el código del portal y vuelve aquí. Presiona Enter (sin pegar): ")
+                    code = subprocess.check_output(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+                        text=True, timeout=10, stderr=subprocess.DEVNULL,
+                    ).strip()
+                else:
+                    code = getpass.getpass("Pega el código de vinculación: ").strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+                    print("Código inválido: copia únicamente los 43 caracteres del portal. No se envió al servidor.")
+                    return 1
                 response = client.post(ORIGIN + "/device/pair", json={"code": code, "name": "OMEN Windows"})
                 response.raise_for_status()
                 paired = response.json()
