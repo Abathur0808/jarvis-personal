@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.api.cloud_accounts import AccountAPI, SESSION_COOKIE
+from backend.api.cloud_accounts import AccountAPI, SESSION_COOKIE, STATE_COOKIE
 from backend.api.cloud_gate import CloudGate
 
 ORIGIN = "https://jarvis.example"
@@ -45,6 +45,12 @@ def test_two_accounts(tmp_path, monkeypatch):
                               follow_redirects=False)
         assert callback.status_code == 303, callback.text
         session = client.cookies.get(SESSION_COOKIE)
+        # A callback code/state cannot be replayed, even with the cookie restored.
+        client.cookies.set(STATE_COOKIE, args["state"][0])
+        replay = client.get("/auth/google/callback",
+                            params={"state": args["state"][0], "code": "fake"},
+                            follow_redirects=False)
+        assert replay.status_code == 400
         return client.get("/auth/me").json(), session
 
     with TestClient(CloudGate(core, TOKEN, accounts=accounts), base_url=ORIGIN) as c:
@@ -56,10 +62,13 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert c.post("/account/memory/remember", json={"key":"color","value":"blue"}).status_code == 403
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"blue"}).status_code == 200
+        accounts.runtimes[a["user_id"]][2].add_message(a["user_id"], "user", "private A")
         c.cookies.clear()
         b, b_token = login(c, "id-b", "b@gmail.com", "B")
         assert a["user_id"] != b["user_id"]
         assert c.get("/account/memory", params={"user_id":a["user_id"]}).json()["memories"] == {}
+        assert c.get("/account/history", params={"user_id":a["user_id"]}).json()["messages"] == []
+        accounts.runtimes[b["user_id"]][2].add_message(b["user_id"], "user", "private B")
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"red"}).status_code == 200
         assert c.get("/account/memory").json()["memories"] == {"color":"red"}
@@ -74,6 +83,9 @@ def test_two_accounts(tmp_path, monkeypatch):
         c.cookies.clear()
         c.cookies.set(SESSION_COOKIE, a_token)
         assert c.get("/account/memory").json()["memories"] == {"color":"blue"}
+        # Inspect the storage as well as the history API; old fixed excluded message IDs may hide early rows.
+        assert accounts.runtimes[a["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private A"
+        assert accounts.runtimes[b["user_id"]][0].query_one("SELECT text FROM messages")["text"] == "private B"
         c.cookies.clear()
         again, _ = login(c, "id-a", "a@gmail.com", "Changed name")
         assert again["user_id"] == a["user_id"]
