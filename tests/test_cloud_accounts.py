@@ -162,6 +162,20 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert all(e["user_id"] == a["user_id"] for e in events)
         assert [m["content"] for m in accounts.runtimes[b["user_id"]][2].list_messages(b["user_id"])] == ["private B"]
         assert accounts.runtimes[a["user_id"]][2].list_messages(a["user_id"])[-1]["content"] == "Interestelar"
+        assert c.get("/device/snapshot").status_code == 401
+        assert c.get("/device/snapshot", headers={"Authorization":"Bearer "+TOKEN}).status_code == 401
+        snap = c.get("/device/snapshot", headers=headers, params={"user_id":b["user_id"]})
+        assert snap.status_code == 200
+        assert snap.headers["cache-control"] == "no-store"
+        snapshot = snap.json()
+        assert snapshot["user_id"] == a["user_id"]
+        assert snapshot["email"] == "a@gmail.com"
+        assert snapshot["display_name"] == "A"
+        assert snapshot["device_name"] == "OMEN"
+        assert snapshot["memories"]["pelicula_favorita"] == "Interestelar"
+        assert "private B" not in str(snapshot)
+        assert snapshot["messages"][-1]["content"] == "Interestelar"
+
 
         # Normal conversation must use the account runtime and its own identity.
         async def fake_stream(uid, message, **kwargs):
@@ -177,6 +191,7 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert device_form("revoke").status_code == 200
         assert c.get("/device/me", headers=headers).status_code == 401
         assert c.post("/device/chat/stream", headers=headers, json=payload).status_code == 401
+        assert c.get("/device/snapshot", headers=headers).status_code == 401
 
 
 
