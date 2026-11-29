@@ -1577,7 +1577,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # requests and DNS-rebinding hostnames. Never expose the device token.
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
-        if (not re.fullmatch(r"(?:127\\.0\\.0\\.1|localhost)(?::[0-9]{1,5})?", host)
+        if (not re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", host)
                 or request.headers.get("x-jarvis-ui") != "1"
                 or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
                 or (origin is not None and origin != "http://" + host)):
