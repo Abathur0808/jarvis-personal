@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 import time
-from contextlib import closing
+from contextlib import closing, aclosing
 from html import escape
 from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/devices"), ("POST", "/account/devices"),
-          ("POST", "/device/pair"), ("GET", "/device/me"), ("GET", "/device/memory")}
+          ("POST", "/device/pair"), ("GET", "/device/me"), ("GET", "/device/memory"),
+          ("POST", "/device/chat/stream")}
 PAIR_TTL = 600
 DEVICE_TTL = 30 * 86400
 
@@ -26,6 +28,11 @@ def digest(value):
 class PairInput(BaseModel):
     code: str = Field(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]+$")
     name: str = Field(min_length=1, max_length=80)
+
+
+class DeviceChatInput(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    thread_id: str | None = Field(default=None, max_length=100)
 
 
 def install(accounts):
@@ -152,3 +159,54 @@ def install(accounts):
         user = device_user(request)
         uid = user["user_id"]
         return {"user_id": uid, "memories": accounts._runtime(user)[2].list_memories(uid, shared=False)}
+
+
+    @app.post("/device/chat/stream")
+    async def chat_stream(request: Request, body: DeviceChatInput):
+        # The account comes only from the device credential, not the payload.
+        user = device_user(request)
+        uid = user["user_id"]
+        _, profile, memory, _, brain, conv, lock = accounts._runtime(user)
+        from backend.brain.web import research, wants_web
+        from backend.memory.conversation import _CLOUD_KEY_QUERY
+
+        async def exact():
+            result = await conv.chat(
+                uid, body.message, thread_id=body.thread_id,
+                is_minor=profile.is_minor, allow_shared_memory=False,
+                user_name=profile.display_name,
+            )
+            yield {"type": "fragment", "text": result["reply"]}
+            yield {"type": "done", **result, "stats": {}}
+
+        async def web():
+            memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
+            spoken, full = await research(body.message, brain, private=False)
+            memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider="web")
+            yield {"type": "fragment", "text": spoken}
+            yield {"type": "done", "reply": full, "provider": "web", "stats": {}}
+
+        async def events():
+            try:
+                async with lock:
+                    # Recheck revocation after waiting for another conversation.
+                    device_user(request)
+                    if _CLOUD_KEY_QUERY.fullmatch(body.message):
+                        source = exact()
+                    elif wants_web(body.message):
+                        source = web()
+                    else:
+                        source = conv.chat_stream(
+                            uid, body.message, thread_id=body.thread_id,
+                            is_minor=profile.is_minor, allow_shared_memory=False,
+                            user_name=profile.display_name,
+                        )
+                    async with aclosing(source):
+                        async for event in source:
+                            if event.get("type") in {"mark", "fragment", "done"}:
+                                yield json.dumps({**event, "user_id": uid}, ensure_ascii=False) + "\n"
+            except Exception:
+                yield json.dumps({"type": "error", "error": "Error al generar respuesta cloud"}) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
