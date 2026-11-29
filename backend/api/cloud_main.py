@@ -34,7 +34,14 @@ def _create():
     _log("IMPORT_CORE")
     from backend.api.main import app as core_app
     _log("IMPORT_OK")
-    return CloudGate(core_app, token)
+    from backend.api.cloud_accounts import AccountAPI
+    # Uvicorn access logs include OAuth codes in callback query strings.
+    # Disable them for this headless process; startup/error logs remain.
+    import logging
+    logging.getLogger("uvicorn.access").disabled = True
+    accounts = AccountAPI(core_app)
+    _log("GOOGLE_AUTH_" + ("READY" if accounts.enabled else "DISABLED"))
+    return CloudGate(core_app, token, accounts=accounts)
 
 
 class StartupDiagnostics:
