@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/devices"), ("POST", "/account/devices"),
           ("POST", "/device/pair"), ("GET", "/device/me"), ("GET", "/device/memory"),
-          ("POST", "/device/chat/stream"), ("GET", "/device/snapshot")}
+          ("POST", "/device/chat/stream"), ("GET", "/device/snapshot"), ("POST", "/device/memory/import")}
 PAIR_TTL = 600
 DEVICE_TTL = 30 * 86400
 
@@ -227,3 +227,31 @@ def install(accounts):
             "memories": memory.list_memories(uid, shared=False),
             "items": [item.to_dict() for item in service.list_memories(uid, include_shared=False)],
         }
+
+
+    @app.post("/device/memory/import")
+    async def import_private_memory(request: Request):
+        from pydantic import ValidationError
+        from backend.memory.account_import import ImportInput, import_memory
+        user = device_user(request)
+        uid = user["user_id"]
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise HTTPException(415, "Formato no admitido")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 524288:
+                raise HTTPException(413, "Importación demasiado grande")
+            raw.extend(chunk)
+        try:
+            payload = ImportInput.model_validate_json(raw)
+        except ValidationError:
+            raise HTTPException(422, "Formato de importación inválido") from None
+        if payload.expected_user_id != uid:
+            raise HTTPException(403, "La cuenta no coincide")
+        db, *_, lock = accounts._runtime(user)
+        async with lock:
+            device_user(request)
+            try:
+                return import_memory(db.path, uid, payload)
+            except Exception:
+                raise HTTPException(500, "No se pudo completar la importación") from None
