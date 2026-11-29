@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+from urllib.parse import parse_qs
 import os
 import time
 import httpx
 from fastapi import HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/voice/status"),
-          ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts")}
+          ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts"),
+          ("GET", "/account/voice/fish-test"), ("POST", "/account/voice/fish-test")}
 STT_MODEL = "whisper-large-v3-turbo"
 TTS_MODEL = "s2.1-pro-free"
 REFERENCE = "21adf3cda02a4aa88dc593353cc9d715"
@@ -73,7 +76,8 @@ async def synthesize(text, *, transport=None):
                     headers={"Authorization":"Bearer "+key,"model":TTS_MODEL},
                     json={"text":text,"reference_id":REFERENCE,"format":"mp3","normalize":True,"latency":"normal"}) as r:
                 if r.status_code != 200:
-                    raise upstream_error(r.status_code)
+                    err = upstream_error(r.status_code)
+                    raise HTTPException(err.status_code, f"Fish Audio HTTP {r.status_code}: {err.detail}")
                 audio = bytearray()
                 async for chunk in r.aiter_bytes():
                     if len(audio)+len(chunk)>MAX_REPLY:
@@ -149,3 +153,53 @@ def install(accounts):
         audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()))
         accounts._user(request)
         return Response(audio,media_type="audio/mpeg",headers={"X-Jarvis-TTS-Ms":str(ms)})
+
+
+    def fish_form_token(request):
+        return hmac.new(accounts._form_token(request).encode("ascii"),
+                        b"jarvis:fish-test:v1", "sha256").hexdigest()
+
+    @app.get("/account/voice/fish-test")
+    async def fish_test_page(request: Request):
+        try:
+            accounts._user(request)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                return RedirectResponse("/auth", 303)
+            raise
+        token = fish_form_token(request)
+        return HTMLResponse(f"""<!doctype html><html lang="es"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>JARVIS - Fish Audio directo</title>
+        <h1>Prueba directa de Fish Audio</h1>
+        <p>Sin micrófono, sin transcripción y sin JavaScript. Genera una frase fija.
+        Si funciona, Safari abrirá o descargará el MP3. Si falla, mostrará el error.</p>
+        <form method="post" action="/account/voice/fish-test">
+        <input type="hidden" name="csrf" value="{token}">
+        <button type="submit">Generar audio de prueba</button></form>
+        <p><a href="/account/voice/test">Volver al diagnóstico</a></p></html>""")
+
+    @app.post("/account/voice/fish-test")
+    async def fish_test_submit(request: Request):
+        user = accounts._user(request)
+        if (request.headers.get("origin") not in (None, "null", accounts.origin)
+                or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")):
+            raise HTTPException(403, "Origen no autorizado")
+        if request.headers.get("content-type","").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise HTTPException(415, "Formato no admitido")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw)+len(chunk)>512:
+                raise HTTPException(413, "Formulario demasiado grande")
+            raw.extend(chunk)
+        try:
+            fields = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=1)
+            tokens = fields.get("csrf", [])
+        except (ValueError, UnicodeError):
+            raise HTTPException(400, "Formulario inválido") from None
+        if len(tokens)!=1 or not hmac.compare_digest(tokens[0].encode("utf-8"), fish_form_token(request).encode("ascii")):
+            raise HTTPException(403, "Formulario no autorizado")
+        audio,ms = await run(user,"tts",lambda:synthesize("Hola, señor. Soy Yarbis. Esta es una prueba de mi voz remota."))
+        accounts._user(request)
+        return Response(audio,media_type="audio/mpeg",headers={
+            "X-Jarvis-TTS-Ms":str(ms),"Content-Disposition":'inline; filename="jarvis-prueba.mp3"'})

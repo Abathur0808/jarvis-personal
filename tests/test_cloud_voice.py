@@ -138,3 +138,45 @@ def test_voice_diagnostic_page(tmp_path,monkeypatch):
         assert "sayStatus(active.signal.aborted" in js.text
         assert "media-src" not in c.get("/account/voice/status").headers["content-security-policy"]
         assert "script-src" not in c.get("/account/voice/status").headers["content-security-policy"]
+
+
+def test_direct_fish_form(tmp_path, monkeypatch):
+    import re
+    monkeypatch.setenv("GOOGLE_CLIENT_ID","test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET","test")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI",ORIGIN+"/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS","a@example.com")
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path)
+    accounts = AccountAPI(core)
+    calls = []
+    def user(request):
+        if request.cookies.get(SESSION_COOKIE) != "session":
+            raise HTTPException(401)
+        return {"user_id":UID}
+    async def tts(text):
+        calls.append(text)
+        return b"test mp3"
+    monkeypatch.setattr(accounts,"_user",user)
+    monkeypatch.setattr(cloud_voice,"synthesize",tts)
+    route = "/account/voice/fish-test"
+    with TestClient(CloudGate(core,TOKEN,accounts=accounts),base_url=ORIGIN) as c:
+        assert c.get(route,follow_redirects=False).status_code == 303
+        assert c.post(route,data={"csrf":"bad"}).status_code == 401
+        c.cookies.set(SESSION_COOKIE,"session")
+        page = c.get(route)
+        assert page.status_code == 200
+        assert "script-src" not in page.headers["content-security-policy"]
+        token = re.search(r'name="csrf" value="([a-f0-9]{64})"',page.text).group(1)
+        assert c.post(route,data={"csrf":"bad"}).status_code == 403
+        assert c.post(route,headers={"Origin":"https://evil.example"},data={"csrf":token}).status_code == 403
+        assert c.post(route,headers={"Sec-Fetch-Site":"cross-site"},data={"csrf":token}).status_code == 403
+        assert calls == []
+        result = c.post(route,headers={"Origin":"null","Sec-Fetch-Site":"same-origin"},data={"csrf":token})
+        assert result.status_code == 200
+        assert result.content == b"test mp3"
+        assert result.headers["content-type"] == "audio/mpeg"
+        assert result.headers["cache-control"] == "no-store"
+        assert result.headers["content-disposition"].startswith("inline")
+        assert len(calls) == 1
+        assert c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"}).status_code == 429
