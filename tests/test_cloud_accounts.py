@@ -1,4 +1,5 @@
 """Offline Google OAuth simulations and real SQLite isolation checks."""
+import re
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -53,6 +54,11 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert replay.status_code == 400
         return client.get("/auth/me").json(), session
 
+    def form_token(client):
+        page = client.get("/account/test")
+        assert page.status_code == 200
+        return re.search(r'name="csrf" value="([a-f0-9]{64})"', page.text).group(1)
+
     with TestClient(CloudGate(core, TOKEN, accounts=accounts), base_url=ORIGIN) as c:
         assert c.get("/account/test", follow_redirects=False).headers["location"] == "/auth"
         assert c.get("/auth/me").status_code == 401
@@ -61,11 +67,18 @@ def test_two_accounts(tmp_path, monkeypatch):
         a, a_token = login(c, "id-a", "a@gmail.com", "A")
         assert a["permissions"] == "standard"
         assert "Sin recuerdo guardado" in c.get("/account/test").text
+        csrf_a = form_token(c)
         assert c.post("/account/test", data={"value":"Interestelar"}).status_code == 403
-        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"<script>"}).status_code == 200
+        assert c.post("/account/test", headers={"Origin":"null"},
+                      data={"value":"Interestelar", "csrf":"bad"}).status_code == 403
+        assert c.post("/account/test", headers={"Origin":"https://foreign.example"},
+                      data={"value":"Interestelar", "csrf":csrf_a}).status_code == 403
+        assert c.post("/account/test", headers={"Origin":"null","Sec-Fetch-Site":"cross-site"},
+                      data={"value":"Interestelar", "csrf":csrf_a}).status_code == 403
+        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"<script>","csrf":csrf_a}).status_code == 200
         assert "&lt;script&gt;" in c.get("/account/test").text
         assert "<script>" not in c.get("/account/test").text
-        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"Interestelar"}, follow_redirects=False).status_code == 303
+        assert c.post("/account/test", headers={"Origin":"null","Sec-Fetch-Site":"same-origin"}, data={"value":"Interestelar","csrf":csrf_a}, follow_redirects=False).status_code == 303
         assert c.post("/account/memory/remember", json={"key":"color","value":"blue"}).status_code == 403
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"blue"}).status_code == 200
@@ -81,7 +94,11 @@ def test_two_accounts(tmp_path, monkeypatch):
         assert c.post("/account/memory/remember", headers={"Origin":ORIGIN},
                       json={"key":"color","value":"red"}).status_code == 200
         assert c.get("/account/memory").json()["memories"] == {"color":"red"}
-        assert c.post("/account/test", headers={"Origin":ORIGIN}, data={"value":"Matrix"}).status_code == 200
+        csrf_b = form_token(c)
+        assert csrf_b != csrf_a
+        assert c.post("/account/test", headers={"Origin":"null"},
+                      data={"value":"Matrix","csrf":csrf_a}).status_code == 403
+        assert c.post("/account/test", data={"value":"Matrix","csrf":csrf_b}).status_code == 200
         assert "Matrix" in c.get("/account/test").text
         assert c.get("/memory/default", headers={}).status_code == 401
         assert c.get("/chat/history", params={"user_id":a["user_id"]},
