@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse
 class CloudGate:
     ALLOWED = {
         ("POST", "/chat"),
+        ("POST", "/chat/stream"),
         ("GET", "/chat/history"),
         ("GET", "/memory/default"),
         ("GET", "/memory/default/items"),
