@@ -10,8 +10,9 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
+from html import escape
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -60,6 +61,7 @@ class AccountAPI:
         ("POST", "/auth/logout"), ("POST", "/account/chat"),
         ("GET", "/account/history"), ("GET", "/account/memory"),
         ("POST", "/account/memory/remember"),
+        ("GET", "/account/test"), ("POST", "/account/test"),
     }
 
     def __init__(self, core):
@@ -172,6 +174,7 @@ class AccountAPI:
             <p>Autenticación de cuentas (piloto).</p>
             <p><a href="/auth/google/start">Iniciar sesión con Google</a></p>
             <p><a href="/auth/me">Consultar sesión actual</a></p>
+            <p><a href="/account/test">Probar memoria privada</a></p>
             <p><a href="/account/memory">Consultar memoria privada</a></p>
             <p><a href="/account/history">Consultar historial privado</a></p></html>""")
 
@@ -262,7 +265,60 @@ class AccountAPI:
             erase(response, SESSION_COOKIE)
             return response
 
-        @app.get("/account/history")
+        @app.get("/account/test")
+        async def memory_test(request: Request):
+            try:
+                user = self._user(request)
+            except HTTPException as exc:
+                if exc.status_code == 401:
+                    return RedirectResponse("/auth", 303)
+                raise
+            uid = user["user_id"]
+            memory = self._runtime(user)[2]
+            value = memory.list_memories(uid, shared=False).get("pelicula_favorita", "")
+            shown = escape(str(value)) if value else "Sin recuerdo guardado"
+            name = escape(user["display_name"])
+            email = escape(user["email"])
+            return HTMLResponse(f"""<!doctype html><html lang="es"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>JARVIS - prueba de memoria</title>
+            <h1>JARVIS PERSONAL</h1><h2>Prueba de memoria privada</h2>
+            <p>Cuenta: {name} ({email})</p>
+            <p>Película favorita guardada: <strong>{shown}</strong></p>
+            <form method="post" action="/account/test">
+            <label for="value">Película favorita</label>
+            <input id="value" name="value" maxlength="200" required>
+            <button type="submit">Guardar recuerdo</button>
+            </form>
+            <p><a href="/account/test">Actualizar memoria</a></p>
+            <p><a href="/account/memory">Ver memoria en JSON</a></p>
+            <p><a href="/auth">Volver al portal</a></p></html>""",
+                headers={"Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+
+        @app.post("/account/test")
+        async def memory_test_save(request: Request):
+            self._csrf(request)
+            user = self._user(request)
+            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                raise HTTPException(415, "Formato no admitido")
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 4096:
+                    raise HTTPException(413, "Recuerdo demasiado largo")
+                raw.extend(chunk)
+            try:
+                fields = parse_qs(raw.decode("utf-8"), strict_parsing=True,
+                                  max_num_fields=1, encoding="utf-8", errors="strict")
+                values = fields.get("value", [])
+                if len(values) != 1 or not values[0].strip() or len(values[0]) > 200:
+                    raise ValueError("invalid")
+            except (ValueError, UnicodeError):
+                raise HTTPException(400, "Escribe una película válida") from None
+            uid = user["user_id"]
+            self._runtime(user)[2].remember(uid, "pelicula_favorita", values[0].strip(), shared=False)
+            return RedirectResponse("/account/test", 303)
+
+
         async def history(request: Request):
             user = self._user(request)
             memory = self._runtime(user)[2]
