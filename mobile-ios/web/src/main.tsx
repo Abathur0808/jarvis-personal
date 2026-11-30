@@ -26,6 +26,11 @@ function App() {
       document.removeEventListener('visibilitychange', change)
     }
   }, [])
+  useEffect(() => {
+    if (cloud !== 'checking') return
+    const timer = window.setTimeout(() => setCloud('offline'), 15000)
+    return () => window.clearTimeout(timer)
+  }, [cloud])
   const check = () => {
     if (!window.webkit?.messageHandlers?.jarvis) {setCloud('offline'); return}
     setCloud('checking')
