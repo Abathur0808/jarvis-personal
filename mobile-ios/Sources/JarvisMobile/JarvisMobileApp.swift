@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Foundation
+import UIKit
 
 @main
 struct JarvisMobileApp: App {
@@ -18,65 +19,116 @@ struct MobileSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(context.coordinator, name: "jarvis")
-        let view = WKWebView(frame: .zero, configuration: config)
+        config.userContentController.add(context.coordinator, name:"jarvis")
+        let view = WKWebView(frame:.zero,configuration:config)
         view.isOpaque = false
         view.backgroundColor = .black
         view.scrollView.bounces = false
         view.navigationDelegate = context.coordinator
         context.coordinator.webView = view
+        context.coordinator.audio.signal = { [weak coordinator = context.coordinator] state,level in
+            coordinator?.emit("jarvis-audio", ["state":state,"level":level])
+        }
         if let directory = Bundle.module.resourceURL?.appendingPathComponent("Web"),
-           FileManager.default.fileExists(atPath: directory.appendingPathComponent("index.html").path) {
+           FileManager.default.fileExists(atPath:directory.appendingPathComponent("index.html").path) {
             let index = directory.appendingPathComponent("index.html")
             context.coordinator.entry = index
-            view.loadFileURL(index, allowingReadAccessTo: directory)
+            view.loadFileURL(index,allowingReadAccessTo:directory)
         } else {
-            view.loadHTMLString("<body style='background:black;color:white'>Interfaz no compilada.</body>", baseURL: nil)
+            view.loadHTMLString("<body style='background:black;color:white'>Interfaz no compilada.</body>",baseURL:nil)
         }
         return view
     }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "jarvis")
-        coordinator.pending?.cancel()
+    func updateUIView(_ uiView: WKWebView,context:Context) {}
+    static func dismantleUIView(_ uiView:WKWebView,coordinator:Coordinator) {
+        coordinator.cancel()
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName:"jarvis")
         uiView.navigationDelegate = nil
     }
-
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-        weak var webView: WKWebView?
-        var entry: URL?
-        var pending: Task<Void, Never>?
-
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    final class Coordinator:NSObject,WKScriptMessageHandler,WKNavigationDelegate {
+        weak var webView:WKWebView?
+        var entry:URL?
+        let cloud = CloudClient()
+        let audio = NativeAudio()
+        var pending:Task<Void,Never>?
+        private var observer:NSObjectProtocol?
+        override init() {
+            super.init()
+            observer = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.cancel() }
+            }
+        }
+        func cancel() {
+            pending?.cancel()
+            audio.reset()
+        }
+        func emit(_ event:String,_ value:[String:Any]) {
+            guard let data = try? JSONSerialization.data(withJSONObject:value,options:[.fragmentsAllowed]),
+                  let json = String(data:data,encoding:.utf8) else { return }
+            let encoded = Data(json.utf8).base64EncodedString()
+            webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('\(event)',{detail:JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(encoded)'),c=>c.charCodeAt(0))))}))",completionHandler:nil)
+        }
+        func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,
+                     decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
             let url = navigationAction.request.url
             decisionHandler(url == entry || url?.absoluteString == "about:blank" ? .allow : .cancel)
         }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "jarvis", message.frameInfo.isMainFrame,
-                  let entry, message.frameInfo.request.url == entry,
-                  message.body as? String == "health", pending == nil else { return }
+        func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
+            guard message.name == "jarvis",message.frameInfo.isMainFrame,let entry,
+                  message.frameInfo.request.url?.standardizedFileURL == entry.standardizedFileURL,
+                  let raw = message.body as? String,raw.utf8.count <= 40000,
+                  let data = raw.data(using:.utf8),
+                  let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  let id = object["id"] as? Int,let command = object["command"] as? String else { return }
+            let value = object["value"] as? String ?? ""
+            if command == "stop" {
+                cancel()
+                emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
+                return
+            }
+            guard pending == nil else {
+                emit("jarvis-reply",["id":id,"ok":false,"error":"Hay otra operación en curso."])
+                return
+            }
             pending = Task { [weak self] in
-                var state = "offline"
+                guard let self else { return }
+                defer { self.pending = nil }
                 do {
-                    let url = URL(string: "https://jarvis-personal.go.altare.global/health")!
-                    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-                    request.httpMethod = "GET"
-                    let session = URLSession(configuration: .ephemeral)
-                    defer { session.finishTasksAndInvalidate() }
-                    let (data, response) = try await session.data(for: request)
-                    if let http = response as? HTTPURLResponse, http.statusCode == 200,
-                       http.url == url,
-                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       object["ok"] as? Bool == true, object["mode"] as? String == "cloud" {
-                        state = "online"
-                    }
-                } catch {}
-                guard !Task.isCancelled, let self else { return }
-                self.pending = nil
-                self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('jarvis-cloud',{detail:'\(state)'}))", completionHandler: nil)
+                    let result = try await self.execute(command,value)
+                    guard !Task.isCancelled else { throw MobileError("Operación cancelada.") }
+                    self.emit("jarvis-reply",["id":id,"ok":true,"value":result])
+                } catch {
+                    if command == "finish" || command == "speak" { self.audio.signal?("idle",0) }
+                    self.emit("jarvis-reply",["id":id,"ok":false,"error":error.localizedDescription])
+                }
+            }
+        }
+        private func execute(_ command:String,_ value:String) async throws -> [String:Any] {
+            switch command {
+            case "health": return try await cloud.health()
+            case "snapshot": return try await cloud.snapshot()
+            case "pair": return try await cloud.pair(value)
+            case "unlink": cloud.unlink();audio.reset();return [:]
+            case "portal":
+                UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!)
+                return [:]
+            case "voiceStatus": return try await cloud.voiceStatus()
+            case "chat": return try await cloud.chat(value)
+            case "record": try await audio.start();return [:]
+            case "finish":
+                let data = try audio.finish()
+                defer { audio.signal?("idle",0) }
+                if value == "cloud" {
+                    return ["text":try await cloud.transcribe(data),"source":"Groq"]
+                }
+                if value == "local" {
+                    return ["text":try await audio.localTranscript(),"source":"iOS local"]
+                }
+                return ["recorded":true]
+            case "replay": try audio.replay();return [:]
+            case "speak": try audio.play(try await cloud.synthesize(value));return [:]
+            default: throw MobileError("Operación no disponible.")
             }
         }
     }
