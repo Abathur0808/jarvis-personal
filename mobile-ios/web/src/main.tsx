@@ -1,53 +1,97 @@
-import React, {useEffect, useState} from 'react'
+import React, {useCallback,useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {JarvisCore} from '../../../frontend-next/src/JarvisCore'
-import {DEFAULT_PLASMA} from '../../../frontend-next/src/plasmaSettings'
+import {Home,AudioLines,Database,Bot,Cpu,Cloud,Settings2,Shield,Send,RefreshCw,Mic,Volume2,X,ExternalLink} from 'lucide-react'
+import MobileCore from './MobileCore'
+import PlasmaCalibration from '../../../frontend-next/src/PlasmaCalibration'
+import {loadPlasma,savePlasma,type PlasmaSettings} from '../../../frontend-next/src/plasmaSettings'
+import '../../../frontend-next/src/styles.css'
 import './mobile.css'
 
-type CloudState = 'unknown' | 'checking' | 'online' | 'offline'
-declare global {
-  interface Window {
-    webkit?: {messageHandlers?: {jarvis?: {postMessage: (message: string) => void}}}
-  }
+declare global { interface Window {webkit?: {messageHandlers?: {jarvis?: {postMessage:(message:string)=>void}}}} }
+let nextId=0
+type Reply={id:number;ok:boolean;value:any;error?:string}
+function native(command:string,value=''):Promise<any>{
+  const handler=window.webkit?.messageHandlers?.jarvis
+  if(!handler)return Promise.reject(new Error('Puente nativo no disponible'))
+  return new Promise((resolve,reject)=>{
+    const id=++nextId
+    const receive=(e:Event)=>{
+      const r=(e as CustomEvent<Reply>).detail
+      if(r.id!==id)return
+      cleanup()
+      r.ok?resolve(r.value):reject(new Error(r.error||'Operación fallida'))
+    }
+    const cleanup=()=>{clearTimeout(timer);window.removeEventListener('jarvis-reply',receive)}
+    const timer=window.setTimeout(()=>{cleanup();reject(new Error('Tiempo agotado. Comprueba el historial antes de repetir.'))},100000)
+    window.addEventListener('jarvis-reply',receive)
+    try{handler.postMessage(JSON.stringify({id,command,value}))}catch(e){cleanup();reject(e)}
+  })
 }
-function App() {
-  const [cloud, setCloud] = useState<CloudState>('unknown')
-  const [visible, setVisible] = useState(!document.hidden)
-  useEffect(() => {
-    const receive = (event: Event) => {
-      const value = (event as CustomEvent).detail
-      if (value === 'online' || value === 'offline') setCloud(value)
-    }
-    const change = () => setVisible(!document.hidden)
-    window.addEventListener('jarvis-cloud', receive)
-    document.addEventListener('visibilitychange', change)
-    return () => {
-      window.removeEventListener('jarvis-cloud', receive)
-      document.removeEventListener('visibilitychange', change)
-    }
-  }, [])
-  useEffect(() => {
-    if (cloud !== 'checking') return
-    const timer = window.setTimeout(() => setCloud('offline'), 15000)
-    return () => window.clearTimeout(timer)
-  }, [cloud])
-  const check = () => {
-    if (!window.webkit?.messageHandlers?.jarvis) {setCloud('offline'); return}
-    setCloud('checking')
-    window.webkit.messageHandlers.jarvis.postMessage('health')
+type Message={role:string;content:string;id?:number}
+type Snapshot={user_id:string;display_name:string;email:string;device_name:string;messages:Message[];items:any[];memories:Record<string,unknown>}
+type Page='core'|'chat'|'memory'|'agent'|'systems'|'account'|'settings'
+const NAV=[{id:'core',label:'Núcleo',icon:Home},{id:'chat',label:'Canal',icon:AudioLines},{id:'memory',label:'Memoria',icon:Database},{id:'agent',label:'Agente',icon:Bot},{id:'systems',label:'Sistemas',icon:Cpu},{id:'account',label:'Cuenta',icon:Cloud},{id:'settings',label:'Ajustes',icon:Settings2}] as const
+function App(){
+  const [page,setPage]=useState<Page>('core'),[snapshot,setSnapshot]=useState<Snapshot|null>(null),[linked,setLinked]=useState(false),[online,setOnline]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
+  const [messages,setMessages]=useState<Message[]>([]),[input,setInput]=useState(''),[code,setCode]=useState(''),[showChat,setShowChat]=useState(false),[state,setState]=useState('idle'),[level,setLevel]=useState(0),[captured,setCaptured]=useState(false),[visible,setVisible]=useState(!document.hidden),[voice,setVoice]=useState({stt:false,tts:false}),[provider,setProvider]=useState('—')
+  const [plasma,setPlasma]=useState<PlasmaSettings>(()=>loadPlasma('mobile')),[saved,setSaved]=useState(true)
+  const busyRef=useRef(false),chatEnd=useRef<HTMLDivElement>(null),lastReply=useRef(''),epoch=useRef(0)
+  const clear=()=>{epoch.current++;setSnapshot(null);setMessages([]);setInput('');setCode('');lastReply.current='';setVoice({stt:false,tts:false});setLinked(false);setProvider('—')}
+  const apply=(s:Snapshot)=>{setSnapshot(s);setLinked(true);setMessages(Array.isArray(s.messages)?s.messages:[])}
+  const status=async()=>{try{const s=await native('voiceStatus');setVoice({stt:s.stt_configured===true,tts:s.tts_configured===true})}catch{setVoice({stt:false,tts:false})}}
+  const refresh=async()=>{const h=await native('health');setOnline(h.online===true);setLinked(h.linked===true);if(h.linked){apply(await native('snapshot'));await status()}else clear()}
+  const run=async(fn:()=>Promise<void>)=>{
+    if(busyRef.current)return
+    busyRef.current=true;setBusy(true);setError('')
+    try{await fn()}catch(e){const msg=e instanceof Error?e.message:String(e);if(msg.startsWith('HTTP 401'))clear();setError(msg);setState('idle')}
+    finally{busyRef.current=false;setBusy(false)}
   }
-  const labels = {unknown:'SIN COMPROBAR', checking:'COMPROBANDO', online:'CLOUD EN LÍNEA', offline:'CLOUD NO DISPONIBLE'}
-  return <main>
-    <header><div className="brand">J.A.R.V.I.S<span>PERSONAL INTELLIGENCE</span></div><span className="mark">MARK I</span></header>
-    <section className="stage">
-      <div className="eyebrow">NÚCLEO PLASMA / iOS</div>
-      <JarvisCore {...DEFAULT_PLASMA} quality="eco" paused={!visible} state={cloud === 'checking' ? 'thinking' : 'idle'} audioLevel={0}/>
-      <div className={'status '+cloud} role="status"><i/>{labels[cloud]}</div>
-    </section>
-    <section className="panel"><div className="eyebrow">SISTEMAS</div><div className="line"><span>Interfaz</span><b>React / WebGL</b></div><div className="line"><span>Transporte</span><b>Swift / HTTPS</b></div><div className="line"><span>Cuenta y voz</span><b>Pendientes de integrar</b></div>
-      <button disabled={cloud === 'checking'} onClick={check}>{cloud === 'checking' ? 'Comprobando…' : 'Comprobar JARVIS Cloud'}</button>
-    </section>
-    <footer>BUILD 0.1 · FUNDACIÓN NATIVA</footer>
-  </main>
+  useEffect(()=>{void run(refresh)},[])
+  useEffect(()=>{setSaved(savePlasma('mobile',plasma))},[plasma])
+  useEffect(()=>{
+    const receive=(e:Event)=>{const d=(e as CustomEvent).detail;if(typeof d?.state==='string'){setState(d.state);setLevel(Number(d.level)||0)}}
+    const change=()=>{setVisible(!document.hidden);if(document.hidden){setCode('');setCaptured(false)}}
+    window.addEventListener('jarvis-audio',receive);document.addEventListener('visibilitychange',change)
+    return()=>{window.removeEventListener('jarvis-audio',receive);document.removeEventListener('visibilitychange',change)}
+  },[])
+  useEffect(()=>{chatEnd.current?.scrollIntoView({block:'end'})},[messages,showChat,page])
+  const pair=()=>void run(async()=>{const s=await native('pair',code.trim());setCode('');apply(s);setOnline(true);await status();setNotice('Cuenta vinculada a este iPhone.')})
+  const sendText=async(text:string,speak:boolean)=>{
+    if(!linked)throw new Error('Vincula tu cuenta en Cuenta.')
+    if(!text.trim())throw new Error('No hay texto reconocido.')
+    const current=epoch.current;setState('thinking');setMessages(m=>[...m,{role:'user',content:text}])
+    const answer=await native('chat',text.trim())
+    if(current!==epoch.current)return
+    lastReply.current=answer.reply;setProvider(answer.provider||'cloud')
+    setMessages(m=>[...m,{role:'assistant',content:answer.reply}]);setState('idle')
+    if(speak&&voice.tts){await native('speak',answer.reply)}
+    else if(speak){setNotice('Respuesta recibida. Fish Audio requiere habilitación cloud; no se sustituirá la voz.')}
+  }
+  const send=()=>void run(async()=>{const text=input.trim();if(!text)return;setInput('');await sendText(text,false)})
+  const record=()=>void run(async()=>{
+    if(state==='speaking'){await native('stop');setState('idle');setCaptured(false);return}
+    if(state==='listening'||state==='recorded'){
+      const mode=linked?(voice.stt?'cloud':'local'):'capture'
+      setCaptured(true)
+      const result=await native('finish',mode)
+      if(result.text){setInput(result.text);setNotice('Transcripción: '+result.source+'. Revisa el texto antes de enviarlo.');setShowChat(true);setState('idle')}
+      else{setNotice('Captura lista para reproducción local.');setState('idle')}
+    }else{setCaptured(false);setNotice('Captura manual, máximo 15 segundos.');await native('record')}
+  })
+  const stop=()=>{void native('stop').catch(()=>{});setState('idle');setCaptured(false)}
+  const conversation=()=>void run(async()=>{const text=input.trim();if(!text)return;setInput('');await sendText(text,true)})
+  const chat=<aside className={'chat-panel '+(page==='chat'?'expanded':'')}><div className="chat-head"><div><span className="eyebrow">CANAL SEGURO</span><strong>Conversación</strong></div><span className="live-tag">{linked&&online?'CUENTA VINCULADA':'SIN CONEXIÓN'}</span></div><div className="chat-messages">{messages.map((m,i)=><div className={'message '+(m.role==='user'?'user-message':'assistant-message')} key={m.id??i}><span>{m.role==='user'?'TÚ':'JARVIS'}</span><p>{m.content}</p></div>)}<div ref={chatEnd}/></div><div className="chat-compose"><textarea value={input} onChange={e=>setInput(e.target.value)} placeholder="Mensaje para JARVIS" maxLength={8000}/><button disabled={busy||!linked||!input.trim()} onClick={send} aria-label="Enviar"><Send size={18}/></button></div><div className="mobile-chat-actions"><button disabled={busy||!linked||!input.trim()} onClick={conversation}>Enviar y escuchar</button><button disabled={busy||!voice.tts||!lastReply.current} onClick={()=>void run(async()=>{await native('speak',lastReply.current)})}>Reproducir respuesta</button></div></aside>
+  const heading=(eyebrow:string,title:string,detail:string)=><div className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{detail}</p></div>
+  const memory=()=> <div className="memory-grid">{Object.entries(snapshot?.memories??{}).map(([key,val])=><article className="data-card" key={'kv'+key}><span className="eyebrow">GUARDADO</span><h3>{key}</h3><p>{typeof val==='string'?val:JSON.stringify(val)}</p></article>)}{(snapshot?.items??[]).map((m,i)=><article className="data-card" key={'item'+(m.id??i)}><span className="eyebrow">{m.status}</span><h3>{m.key}</h3><p>{typeof m.value==='string'?m.value:JSON.stringify(m.value)}</p></article>)}{!snapshot&&<p>Vincula tu cuenta para consultar tus recuerdos privados.</p>}</div>
+  return <main className={'universe mobile-universe'+(page==='core'?' m8-mode':'')}><div className="space-grain"/><header className="topbar"><div className="brand"><span className="brand-mark"><span/></span><div><strong>J.A.R.V.I.S</strong><small>PERSONAL INTELLIGENCE</small></div></div><div className="top-right">{online?'CLOUD':'OFFLINE'}</div></header>
+  <aside className="rail">{NAV.map(({id,label,icon:Icon})=><button key={id} className={'rail-button '+(page===id?'selected':'')} onClick={()=>setPage(id)}><Icon size={19}/><span>{label}</span></button>)}</aside>
+  <section className="workspace">{page==='core'&&<><MobileCore plasmaSettings={{...plasma,paused:plasma.paused||!visible}} onOpenCalibration={()=>setPage('settings')} state={state==='recorded'?'listening':state} amplitude={state==='speaking'?level:0} micLevel={state==='listening'?level:0} provider={provider} ttsProvider={voice.tts?'Fish':'Pendiente'} connected={online&&linked} voiceAvailable={!busy} listening={state==='listening'||state==='recorded'} showChat={showChat} onToggleVoice={record} onPushToTalk={record} onToggleChat={()=>setShowChat(v=>!v)} onOpenOnboarding={()=>setPage('account')}>{chat}</MobileCore><div className="mobile-native-status"><button disabled={busy||!captured} onClick={()=>void run(async()=>{await native('replay')})}>Reproducir captura</button><button onClick={stop}>Detener audio</button></div></>}
+  {page==='chat'&&<div className="page-panel">{heading('COMUNICACIÓN','Canal de conversación','Historial remoto · respuestas del cerebro cloud.')}{chat}</div>}
+  {page==='memory'&&<div className="page-panel">{heading('MEMORIA PERSISTENTE','Biblioteca de recuerdos','Recuerdos de tu cuenta cloud, de solo lectura.')}{memory()}</div>}
+  {page==='agent'&&<div className="page-panel">{heading('AUTONOMÍA CONTROLADA','Centro de tareas','Las herramientas de control del PC no están expuestas a este cliente móvil.')}<div className="data-card"><h3>Investigación web</h3><p>Solicítala mediante el canal de conversación. La disponibilidad depende del servidor.</p><button className="secondary-button" onClick={()=>setPage('chat')}>Abrir canal</button></div></div>}
+  {page==='systems'&&<div className="page-panel">{heading('TELEMETRÍA','Sistemas y dispositivos','Estado real de la sesión móvil.')}<div className="system-grid"><article className="data-card"><h3>Conexión</h3><p>{online?'Cloud disponible':'Sin verificar o no disponible'}</p><button className="secondary-button" disabled={busy} onClick={()=>void run(refresh)}><RefreshCw size={15}/> Verificar</button></article><article className="data-card"><h3>Inteligencia</h3><p>{provider==='—'?'Pendiente de primera respuesta':provider}</p></article><article className="data-card"><h3>Audio nativo</h3><p>AVFoundation · captura manual de 15 s · {state}</p><p>STT: {voice.stt?'Groq remoto':'iOS local si está disponible'} · TTS: {voice.tts?'Fish Audio remoto':'Pendiente de endpoint autenticado'}</p></article></div></div>}
+  {page==='account'&&<div className="page-panel">{heading('IDENTIDAD / SINCRONIZACIÓN','Cuenta JARVIS','Vinculación segura con Google mediante el portal existente.')}<div className="data-card"><h3>{snapshot?.display_name||'Cuenta personal'}</h3><p>{snapshot?.email||'Vincula tu cuenta para sincronizar memoria e historial.'}</p><button className="secondary-button" disabled={busy} onClick={()=>void run(async()=>{await native('portal')})}><ExternalLink size={15}/> Abrir portal en Safari</button>{!linked&&<><p>Genera un código de un solo uso y pégalo aquí. No lo compartas.</p><input className="mobile-code" type="password" autoComplete="off" autoCapitalize="none" value={code} onChange={e=>setCode(e.target.value)} maxLength={43} placeholder="Código de vinculación"/><button className="secondary-button" disabled={busy||code.trim().length!==43} onClick={pair}>Vincular iPhone</button></>}{linked&&<><p>Dispositivo vinculado · credencial en Keychain.</p><button className="secondary-button" disabled={busy} onClick={()=>void run(refresh)}>Actualizar cuenta</button><button className="secondary-button" disabled={busy} onClick={()=>void run(async()=>{await native('unlink');clear();setNotice('Cuenta eliminada de este iPhone. Revoca el token desde el portal si es necesario.')})}>Desvincular localmente</button></>}</div>{snapshot&&<><h3>Recuerdos remotos</h3>{memory()}</>}</div>}
+  {page==='settings'&&<div className="page-panel">{heading('CONFIGURACIÓN','Preferencias del sistema','Apariencia original del núcleo y permisos del iPhone.')}<PlasmaCalibration settings={plasma} onChange={setPlasma} saved={saved}/><article className="data-card"><h3>Modo de voz</h3><p>Captura manual. No hay wake word ni escucha en segundo plano. Fish se habilita únicamente cuando el servidor lo confirma.</p></article></div>}
+  </section>{notice&&<div className="mobile-notice" role="status">{notice}<button aria-label="Cerrar" onClick={()=>setNotice('')}><X size={14}/></button></div>}{error&&<div className="toast error-toast mobile-error" role="alert"><span>{error}</span><button onClick={()=>setError('')}><X size={15}/></button></div>}</main>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
