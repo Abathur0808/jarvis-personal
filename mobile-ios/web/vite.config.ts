@@ -4,5 +4,5 @@ export default defineConfig({
   plugins: [react()],
   base: './',
   resolve: { dedupe: ['react', 'react-dom'] },
-  build: { outDir: '../Sources/JarvisMobile/Web', emptyOutDir: true, assetsInlineLimit: 0 },
+  build: { outDir: '../Sources/JarvisMobile/Web', emptyOutDir: true, assetsInlineLimit: 0, modulePreload: false, rollupOptions: { output: { format: 'iife', inlineDynamicImports: true } } },
 })
