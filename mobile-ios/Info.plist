@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>JARVIS</string>
+<key>NSMicrophoneUsageDescription</key><string>JARVIS utiliza el micrófono solo cuando inicias una captura.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcripción de la voz en el dispositivo cuando está disponible.</string>
+</dict></plist>
