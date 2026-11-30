@@ -56,7 +56,10 @@ class BrainConfigRequest(BaseModel):
     fallback_providers: list[str] | None = None
 
 # Voz (Fase 3) — imports tolerantes: la API funciona aunque falte hardware
+_CLOUD_MODE = os.environ.get("JARVIS_CLOUD_MODE") == "1"
 try:
+    if _CLOUD_MODE:
+        raise ImportError("Hardware de voz deshabilitado en modo cloud")
     from backend.voice.audio import AudioManager
     from backend.voice.manager import VoiceConfig, VoiceManager
     from backend.voice.stt.whisper import FasterWhisperSTT
@@ -852,6 +855,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
+        if _CLOUD_MODE:
+            # El despliegue inicial es personal y no ejecuta agentes locales.
+            req = req.model_copy(update={"mode": "chat", "user_id": "default"})
         profile = app.state.profiles.ensure(req.user_id)
 
         # Text chat does not authorize a local voice file operation. Never
@@ -905,6 +911,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provider=result["provider"],
             user_id=req.user_id,
         )
+
+    @app.post("/chat/stream")
+    async def cloud_chat_stream(req: ChatRequest):
+        if not _CLOUD_MODE:
+            raise HTTPException(status_code=404, detail="Not found")
+        import json
+        from backend.memory.conversation import _CLOUD_KEY_QUERY
+        profile = app.state.profiles.ensure("default")
+
+        async def events():
+            try:
+                if wants_web(req.message):
+                    source = _research_stream("default", req.message, req.thread_id)
+                elif _CLOUD_KEY_QUERY.fullmatch(req.message):
+                    # Preserve exact key lookup semantics of POST /chat.
+                    async def exact():
+                        result = await _conversation("default").chat(
+                            "default", req.message, thread_id=req.thread_id,
+                            is_minor=profile.is_minor,
+                            allow_shared_memory=(profile.permissions == "admin"),
+                            user_name=_resolve_user_name("default"),
+                        )
+                        yield {"type": "fragment", "text": result["reply"]}
+                        yield {"type": "done", **result, "stats": {}}
+                    source = exact()
+                else:
+                    source = _conversation("default").chat_stream(
+                        "default", req.message, thread_id=req.thread_id,
+                        is_minor=profile.is_minor,
+                        allow_shared_memory=(profile.permissions == "admin"),
+                        user_name=_resolve_user_name("default"),
+                    )
+                from contextlib import aclosing
+                async with aclosing(source):
+                    async for event in source:
+                        if event.get("type") in {"mark", "fragment", "done"}:
+                            yield json.dumps(event, ensure_ascii=False) + "\n"
+            except Exception:
+                yield json.dumps({"type": "error", "error": "Error al generar respuesta cloud"}) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
 
     # ---------- Memoria kv (preferencias/recuerdos simples) ----------
     @app.get("/memory/{user_id}")
@@ -1808,6 +1856,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---------- Onboarding de voz ----------
     try:
+        if _CLOUD_MODE:
+            raise ImportError("Onboarding físico deshabilitado en modo cloud")
         from backend.voice.onboarding.manager import OnboardingManager
         from backend.voice.onboarding.state import (
             OnboardingStep, OnboardingStatus, OnboardingStateManager
