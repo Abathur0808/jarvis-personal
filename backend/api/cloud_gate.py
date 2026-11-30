@@ -43,6 +43,8 @@ class CloudGate:
             diagnostic = route == ("GET", "/account/voice/test")
             policy = (b"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'" if diagnostic else
                       b"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+            if route == ("GET", "/account/voice/fish-test") or scope["path"] == "/account/voice/fish-test/audio":
+                policy = b"default-src 'none'; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
             async def account_send(message):
                 if message["type"] == "http.response.start":
                     headers = [(k, v) for k, v in message.get("headers", [])
