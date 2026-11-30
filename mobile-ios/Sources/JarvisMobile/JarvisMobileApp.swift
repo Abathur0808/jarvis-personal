@@ -71,7 +71,24 @@ struct MobileSurface: UIViewRepresentable {
         }
         func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction) async -> WKNavigationActionPolicy {
             let url = navigationAction.request.url
-            return url?.standardizedFileURL == entry?.standardizedFileURL || url?.absoluteString == "about:blank" ? .allow : .cancel
+            if let url, url.absoluteString == "about:blank" { return .allow }
+            guard let url, url.isFileURL, let entry, url.standardizedFileURL == entry.standardizedFileURL else { return .cancel }
+            return .allow
+        }
+        private var didShowStartupFailure = false
+        private func showStartupFailure(_ message: String) {
+            guard !didShowStartupFailure else { return }
+            didShowStartupFailure = true
+            webView?.loadHTMLString("<html><meta name='viewport' content='width=device-width,initial-scale=1'><body style='background:#03060d;color:#9dccff;font:16px system-ui;padding:32px 20px'>JARVIS · "+message+"</body></html>",baseURL:nil)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            showStartupFailure("No se pudo cargar la interfaz (WKNavigation).")
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            showStartupFailure("No se pudo abrir el recurso local (WKProvisional).")
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            showStartupFailure("El proceso gráfico de WebKit se detuvo. Cierra y abre la app.")
         }
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
             guard message.name == "jarvis",message.frameInfo.isMainFrame,let entry,
