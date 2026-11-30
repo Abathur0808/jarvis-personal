@@ -13,6 +13,7 @@ final class NativeAudio {
     private var recognitionTimeout: Task<Void,Never>?
     var signal: ((String,Double) -> Void)?
     var isRecording: Bool { recorder != nil }
+    var hasCapture: Bool { recorder == nil && recording != nil && FileManager.default.fileExists(atPath: recording!.path) }
     func start() async throws {
         guard recorder == nil else { throw MobileError("Ya estás grabando.") }
         let allowed = await AVAudioApplication.requestRecordPermission()
@@ -36,7 +37,11 @@ final class NativeAudio {
                 while !Task.isCancelled, let self, let r = self.recorder {
                     r.updateMeters()
                     self.signal?("listening",r.isRecording ? Self.level(r.averagePower(forChannel:0)) : 0)
-                    if !r.isRecording { self.signal?("recorded",0); break }
+                    if !r.isRecording {
+                        do { _ = try self.finish(); self.signal?("recorded",0) }
+                        catch { self.reset(); self.signal?("error",0) }
+                        break
+                    }
                     try? await Task.sleep(for:.milliseconds(80))
                 }
             }
@@ -53,8 +58,12 @@ final class NativeAudio {
         signal?("processing",0)
         return data
     }
+    func captureData() throws -> Data {
+        guard hasCapture, let recording else { throw MobileError("No hay captura terminada.") }
+        return try Data(contentsOf:recording)
+    }
     func localTranscript() async throws -> String {
-        guard let url = recording else { throw MobileError("No hay grabación.") }
+        guard hasCapture, let url = recording else { throw MobileError("No hay grabación terminada.") }
         let authorization = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus,Never>) in
             SFSpeechRecognizer.requestAuthorization { c.resume(returning:$0) }
         }
