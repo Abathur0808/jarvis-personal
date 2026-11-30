@@ -4,4 +4,5 @@
 <key>CFBundleDisplayName</key><string>JARVIS</string>
 <key>NSMicrophoneUsageDescription</key><string>JARVIS utiliza el micrófono solo cuando inicias una captura.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcripción de la voz en el dispositivo cuando está disponible.</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>cl.jarvis.personal.mobile</string></array></dict></array>
 </dict></plist>
