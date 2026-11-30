@@ -226,3 +226,43 @@ def test_wav_validation():
         with pytest.raises(HTTPException) as exc:
             cloud_voice.wav_info(bad)
         assert exc.value.status_code == 502
+
+def test_native_device_voice(tmp_path,monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID","test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET","test")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI",ORIGIN+"/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS","a@example.com")
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path)
+    accounts = AccountAPI(core)
+    def device(request):
+        if request.headers.get("authorization") != "Bearer d_"+"a"*43:
+            raise HTTPException(401)
+        return {"user_id":UID}
+    def browser(request):
+        if request.cookies.get(SESSION_COOKIE) != "session":
+            raise HTTPException(401)
+        return {"user_id":UID}
+    async def stt(audio,mime):
+        assert audio == b"audio" and mime == "audio/mp4"
+        return "Hola"
+    async def tts(text):
+        return sample_wav()
+    monkeypatch.setattr(accounts,"_device_user",device)
+    monkeypatch.setattr(accounts,"_user",browser)
+    monkeypatch.setattr(cloud_voice,"transcribe",stt)
+    monkeypatch.setattr(cloud_voice,"synthesize",tts)
+    with TestClient(CloudGate(core,TOKEN,accounts=accounts),base_url=ORIGIN) as c:
+        auth = {"Authorization":"Bearer d_"+"a"*43}
+        for headers in ({},{"Authorization":"Bearer "+TOKEN}):
+            assert c.get("/device/voice/status",headers=headers).status_code == 401
+            assert c.post("/device/voice/tts",headers=headers,json={"text":"Hola"}).status_code == 401
+        c.cookies.set(SESSION_COOKIE,"session")
+        assert c.get("/device/voice/status").status_code == 401
+        assert c.get("/device/voice/status",headers=auth).json()["user_id"] == UID
+        r = c.post("/device/voice/stt",headers={**auth,"Content-Type":"audio/mp4"},content=b"audio")
+        assert r.status_code == 200 and r.json()["text"] == "Hola"
+        r = c.post("/device/voice/tts",headers=auth,json={"text":"Hola"})
+        assert r.status_code == 200 and r.content == sample_wav()
+        assert r.headers["content-type"] == "audio/wav"
+        assert c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"}).status_code == 429
