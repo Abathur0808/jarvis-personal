@@ -18,6 +18,7 @@ export interface JarvisCoreProps {
   depthAbsorption?: number
   paused?: boolean
   quality?: CoreQuality
+  mobileOptimized?: boolean
 }
 
 const vertexShader = `
@@ -198,6 +199,7 @@ export function JarvisCore({
   depthAbsorption = 55,
   paused = false,
   quality = 'original',
+  mobileOptimized = false,
 }: JarvisCoreProps) {
   const [ready, setReady] = useState(false)
   const [contextVersion, setContextVersion] = useState(0)
@@ -212,7 +214,7 @@ export function JarvisCore({
 
   useEffect(() => {
     const canvas = canvasRef.current
-    const gl = canvas?.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: false })
+    const gl = canvas?.getContext('webgl', { alpha: true, antialias: !mobileOptimized, premultipliedAlpha: false })
     setReady(false)
     if (!canvas || !gl) return
 
@@ -271,6 +273,10 @@ export function JarvisCore({
     let disposed = false
     let lost = false
     let previousQuality: CoreQuality | undefined
+    let adaptiveScale = 0.9
+    let windowStart = 0
+    let renderedFrames = 0
+    let lastAdjust = 0
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     const onLost = (event: Event) => {
       event.preventDefault()
@@ -285,7 +291,7 @@ export function JarvisCore({
     const resize = () => {
       const bounds = canvas.getBoundingClientRect()
       const quality = settingsRef.current.quality
-      pixelRatio = quality === 'eco' ? Math.min(window.devicePixelRatio || 1, 0.7) : Math.min(window.devicePixelRatio || 1, 1.2)
+      pixelRatio = mobileOptimized ? Math.min(window.devicePixelRatio || 1, quality === 'eco' ? 0.65 : adaptiveScale) : quality === 'eco' ? Math.min(window.devicePixelRatio || 1, 0.7) : Math.min(window.devicePixelRatio || 1, 1.2)
       previousQuality = quality
       width = Math.max(1, Math.round(bounds.width * pixelRatio))
       height = Math.max(1, Math.round(bounds.height * pixelRatio))
@@ -303,12 +309,26 @@ export function JarvisCore({
     const render = (now: number) => {
       if (disposed || lost) return
       const current = settingsRef.current
-      if (document.hidden || now - lastRender < 1000 / (current.quality === 'eco' ? 20 : 30)) {
+      const interval = 1000 / (mobileOptimized ? 30 : current.quality === 'eco' ? 20 : 30)
+      if (document.hidden) { previous = now; lastRender = now; windowStart = 0; renderedFrames = 0; frame = requestAnimationFrame(render); return }
+      if (now - lastRender < interval - (mobileOptimized ? 1.5 : 0)) {
         frame = requestAnimationFrame(render)
         return
       }
       lastRender = now
-      const dt = Math.min((now - previous) / 1000, 0.05)
+      if (mobileOptimized && current.quality === 'original' && !current.paused) {
+        if (!windowStart) windowStart = now
+        renderedFrames++
+        if (now - windowStart >= 2000) {
+          const fps = renderedFrames * 1000 / (now - windowStart)
+          if (now - lastAdjust > 2200) {
+            const nextScale = fps < 25 ? Math.max(0.6, adaptiveScale - 0.1) : fps > 29 ? Math.min(1.0, adaptiveScale + 0.05) : adaptiveScale
+            if (nextScale !== adaptiveScale) { adaptiveScale = nextScale; resize(); lastAdjust = now }
+          }
+          windowStart = now; renderedFrames = 0
+        }
+      }
+      const dt = Math.min((now - previous) / 1000, mobileOptimized ? 0.10 : 0.05)
       previous = now
       const visualState = stateRef.current
       const rate = visualState === 'thinking' ? 2.5 : visualState === 'listening' ? 1.35 : visualState === 'speaking' ? 1.6 : 0.65
@@ -348,7 +368,7 @@ export function JarvisCore({
       gl.deleteShader(vertex)
       gl.deleteShader(fragment)
     }
-  }, [contextVersion])
+  }, [contextVersion, mobileOptimized])
 
   return (
     <div className={'jarvis-core jarvis-core--' + state + (paused ? ' jarvis-core--paused' : '') + (ready ? '' : ' jarvis-core--fallback')} style={{'--core-audio': Math.max(0, Math.min(1, audioLevel || 0))} as CSSProperties} role="img" aria-label={`Núcleo de JARVIS: ${state}`}>
