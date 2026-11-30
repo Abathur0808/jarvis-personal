@@ -99,8 +99,11 @@ struct MobileSurface: UIViewRepresentable {
                   let id = object["id"] as? Int,let command = object["command"] as? String else { return }
             let value = object["value"] as? String ?? ""
             if command == "stop" {
-                cancel()
-                emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
+                do {
+                    if audio.isRecording { _ = try audio.finish() } else { audio.stopPlayback() }
+                    audio.signal?(audio.hasCapture ? "recorded" : "idle",0)
+                    emit("jarvis-reply",["id":id,"ok":true,"value":["recorded":audio.hasCapture]])
+                } catch { emit("jarvis-reply",["id":id,"ok":false,"error":error.localizedDescription]) }
                 return
             }
             // Independent operations: a failing health request must never block audio or Safari.
@@ -128,7 +131,7 @@ struct MobileSurface: UIViewRepresentable {
                     guard !Task.isCancelled else { throw MobileError("Operación cancelada.") }
                     self.emit("jarvis-reply",["id":id,"ok":true,"value":result])
                 } catch {
-                    if command == "finish" || command == "speak" { self.audio.signal?("idle",0) }
+                    if command == "finish" || command == "speak" || command == "transcribe" { self.audio.signal?(self.audio.hasCapture ? "recorded" : "idle",0) }
                     self.emit("jarvis-reply",["id":id,"ok":false,"error":error.localizedDescription])
                 }
             }
@@ -148,8 +151,13 @@ struct MobileSurface: UIViewRepresentable {
             case "chat": return try await cloud.chat(value)
             case "record": try await audio.start();return [:]
             case "finish":
-                let data = try audio.finish()
-                defer { audio.signal?("idle",0) }
+                let data = audio.isRecording ? try audio.finish() : try audio.captureData()
+                audio.signal?("recorded",0)
+                return ["recorded":true,"bytes":data.count]
+            case "transcribe":
+                let data = try audio.captureData()
+                audio.signal?("processing",0)
+                defer { audio.signal?("recorded",0) }
                 if value == "cloud" {
                     return ["text":try await cloud.transcribe(data),"source":"Groq"]
                 }
