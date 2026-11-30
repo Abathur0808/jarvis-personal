@@ -69,10 +69,9 @@ struct MobileSurface: UIViewRepresentable {
             let encoded = Data(json.utf8).base64EncodedString()
             webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('\(event)',{detail:JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(encoded)'),c=>c.charCodeAt(0))))}))",completionHandler:nil)
         }
-        func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,
-                     decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
+        func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction) async -> WKNavigationActionPolicy {
             let url = navigationAction.request.url
-            decisionHandler(url == entry || url?.absoluteString == "about:blank" ? .allow : .cancel)
+            return url?.standardizedFileURL == entry?.standardizedFileURL || url?.absoluteString == "about:blank" ? .allow : .cancel
         }
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
             guard message.name == "jarvis",message.frameInfo.isMainFrame,let entry,
@@ -111,7 +110,9 @@ struct MobileSurface: UIViewRepresentable {
             case "pair": return try await cloud.pair(value)
             case "unlink": cloud.unlink();audio.reset();return [:]
             case "portal":
-                UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!)
+                guard await UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!) else {
+                    throw MobileError("No se pudo abrir el portal de cuenta.")
+                }
                 return [:]
             case "voiceStatus": return try await cloud.voiceStatus()
             case "chat": return try await cloud.chat(value)
