@@ -1,31 +1,23 @@
-# JARVIS MOBILE MARK I — foundation
+# JARVIS MOBILE MARK I — integrated pilot
 
-This independent iOS target uses the existing desktop JarvisCore and plasma settings, with a mobile layout and a native WKWebView wrapper. It makes a credential-free HTTPS health request to the fixed JARVIS Cloud origin through Swift. It does not use the desktop's local backend or its credentials. Voice, account pairing, chat, and memory are intentionally not yet implemented.
+Independent iOS target based on the validated desktop branch cloud/desktop-client-integration. The existing JarvisCore shader, desktop styles, plasma calibration and MARK VIII layout are reused; touch navigation is adapted to portrait. The local web bundle is embedded in the native app. No desktop API or PC is required for mobile account/chat.
 
-## Build the local UI (Windows PowerShell, Node 20.19+ or 22.12+)
-From the repository root:
-```powershell
-cd mobile-ios/web
+## Build
+Windows, from mobile-ios/web (Node 20.19+ or 22.12+):
+```
 npm install --no-audit --no-fund
 npm run build
 ```
-The build generates Sources/JarvisMobile/Web inside mobile-ios. Do not commit generated resources or node_modules.
+Copy Package.swift, Info.plist, xtool.yml and Sources to a separate Linux-side folder. From there run xtool dev build, then xtool dev run with the previously validated Apple Devices bridge.
 
-## Build and install (Ubuntu WSL)
-Copy only Package.swift, xtool.yml and Sources from mobile-ios to a new Linux-side workspace. In that workspace run:
-```bash
-xtool dev build
-```
-After successful compilation, with the iPhone connected through the already validated Windows Apple Devices forwarding path:
-```bash
-xtool dev run
-```
-Set USBMUXD_SOCKET_ADDRESS to the actual current Windows host address and port 27015 if required. Use the existing Apple developer authentication. Free provisioning is subject to Apple expiration limits.
+## Existing cloud contract
+- Health: /health.
+- Link using the existing portal /account/devices, then /device/pair. Credential stored in native Keychain, never returned to JavaScript. Snapshot checks account identity.
+- /device/snapshot: read-only memory and history.
+- /device/chat/stream: NDJSON final reply and account identity checks; currently buffers the response, not live fragments.
+- /device/voice/status, /device/voice/stt, /device/voice/tts: optional future endpoints, prepared separately on cloud/mobile-native-voice, not deployed. If unavailable, do not call them or silently change Fish voice.
+- Local audio: manual 15-second recording, playback and metering; on-device Spanish transcription if supported, user confirms text before sending. No wake word or background capture. Temporary file removed on stop/background/new capture.
+- No arbitrary PC control, legacy tokens or browser cookies. Local unlink does not revoke the server token; revocation remains in the existing portal.
 
-## Acceptance checks
-- Native build succeeds; app opens offline and shows the original plasma core.
-- No desktop server is needed to render the interface.
-- The explicit health button reports online only if the expected cloud health response is received, and reports unavailable otherwise.
-- No microphone or account access is requested by this milestone.
-
-Next milestone: native local recording/playback and microphone meter, followed by scoped device pairing and cloud conversation.
+## Acceptance
+Build and launch on iPhone, verify actual core and controls, test local microphone/playback, then pair and test chat/memory when Altare serves the existing endpoints. Future cloud voice requires separate backend tests, deployment and provider validation. No production change is required for the existing account/chat routes.
