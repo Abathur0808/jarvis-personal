@@ -103,6 +103,19 @@ struct MobileSurface: UIViewRepresentable {
                 emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
                 return
             }
+            // Independent operations: a failing health request must never block audio or Safari.
+            if command == "portal" || command == "health" {
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        let result = try await self.execute(command,value)
+                        self.emit("jarvis-reply",["id":id,"ok":true,"value":result])
+                    } catch {
+                        self.emit("jarvis-reply",["id":id,"ok":false,"error":error.localizedDescription])
+                    }
+                }
+                return
+            }
             guard pending == nil else {
                 emit("jarvis-reply",["id":id,"ok":false,"error":"Hay otra operación en curso."])
                 return
@@ -127,7 +140,7 @@ struct MobileSurface: UIViewRepresentable {
             case "pair": return try await cloud.pair(value)
             case "unlink": cloud.unlink();audio.reset();return [:]
             case "portal":
-                guard await UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!) else {
+                guard await UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!, options: [:]) else {
                     throw MobileError("No se pudo abrir el portal de cuenta.")
                 }
                 return [:]
