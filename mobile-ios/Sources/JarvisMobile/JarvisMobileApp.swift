@@ -51,6 +51,7 @@ struct MobileSurface: UIViewRepresentable {
         var entry:URL?
         let cloud = CloudClient()
         let audio = NativeAudio()
+        let googleAuth = MobileGoogleAuth()
         var pending:Task<Void,Never>?
         private var observer:NSObjectProtocol?
         override init() {
@@ -107,7 +108,7 @@ struct MobileSurface: UIViewRepresentable {
                 return
             }
             // Independent operations: a failing health request must never block audio or Safari.
-            if command == "portal" || command == "health" {
+            if command == "portal" || command == "health" || command == "google" {
                 Task { [weak self] in
                     guard let self else { return }
                     do {
@@ -142,6 +143,11 @@ struct MobileSurface: UIViewRepresentable {
             case "snapshot": return try await cloud.snapshot()
             case "pair": return try await cloud.pair(value)
             case "unlink": cloud.unlink();audio.reset();return [:]
+            case "google":
+                try await cloud.googleAvailable()
+                guard let window = webView?.window else { throw MobileError("Ventana no disponible.") }
+                let proof = try await googleAuth.authorize(window:window)
+                return try await cloud.googleExchange(code:proof.code,verifier:proof.verifier)
             case "portal":
                 guard await UIApplication.shared.open(URL(string:CloudClient.origin+"/account/devices")!, options: [:]) else {
                     throw MobileError("No se pudo abrir el portal de cuenta.")
