@@ -64,7 +64,9 @@ struct MobileSurface: UIViewRepresentable {
                     let url = URL(string: "https://jarvis-personal.go.altare.global/health")!
                     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
                     request.httpMethod = "GET"
-                    let (data, response) = try await URLSession.shared.data(for: request)
+                    let session = URLSession(configuration: .ephemeral)
+                    defer { session.finishTasksAndInvalidate() }
+                    let (data, response) = try await session.data(for: request)
                     if let http = response as? HTTPURLResponse, http.statusCode == 200,
                        http.url == url,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -74,7 +76,7 @@ struct MobileSurface: UIViewRepresentable {
                 } catch {}
                 guard !Task.isCancelled, let self else { return }
                 self.pending = nil
-                self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('jarvis-cloud',{detail:'\(state)'}))")
+                self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('jarvis-cloud',{detail:'\(state)'}))", completionHandler: nil)
             }
         }
     }
