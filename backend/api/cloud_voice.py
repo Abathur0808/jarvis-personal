@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/voice/status"),
           ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts"),
+          ("GET", "/device/voice/status"), ("POST", "/device/voice/stt"), ("POST", "/device/voice/tts"),
           ("GET", "/account/voice/fish-test"), ("POST", "/account/voice/fish-test"),
           ("GET", "/account/voice/fish-test/audio"), ("HEAD", "/account/voice/fish-test/audio")}
 STT_MODEL = "whisper-large-v3-turbo"
@@ -181,6 +182,31 @@ def install(accounts):
         accounts._user(request)
         return Response(audio,media_type="audio/wav",headers={"X-Jarvis-TTS-Ms":str(ms)})
 
+
+    # Native clients use the existing paired-device credential, never the legacy token
+    # or a copied browser cookie. Share the existing per-account rate limiter.
+    @app.get("/device/voice/status")
+    async def device_status(request: Request):
+        user = accounts._device_user(request)
+        return {"user_id":user["user_id"],"stt_configured":bool(groq_key()),
+                "tts_configured":bool(fish_key()),"stt_model":STT_MODEL,"tts_model":TTS_MODEL}
+
+    @app.post("/device/voice/stt")
+    async def device_stt(request: Request):
+        user = accounts._device_user(request)
+        audio,mime = await read_audio(request)
+        text,ms = await run(user,"stt",lambda:transcribe(audio,mime))
+        accounts._device_user(request)
+        return {"user_id":user["user_id"],"text":text,"stt_ms":ms,"model":STT_MODEL}
+
+    @app.post("/device/voice/tts")
+    async def device_tts(request: Request, body: SpeakInput):
+        user = accounts._device_user(request)
+        if not body.text.strip():
+            raise HTTPException(400,"Texto vacío")
+        audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()))
+        accounts._device_user(request)
+        return Response(audio,media_type="audio/wav",headers={"X-Jarvis-TTS-Ms":str(ms)})
 
     def fish_form_token(request):
         return hmac.new(accounts._form_token(request).encode("ascii"),
