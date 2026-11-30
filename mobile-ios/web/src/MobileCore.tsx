@@ -57,7 +57,7 @@ export default function MarkVIIICore({
 
     <div className="m8-center">
       <div className="m8-reactor m8-reactor--plasma">
-        <JarvisCore {...plasma} {...plasmaSettings} />
+        <JarvisCore {...plasma} {...plasmaSettings} mobileOptimized />
       </div>
     </div>
 
