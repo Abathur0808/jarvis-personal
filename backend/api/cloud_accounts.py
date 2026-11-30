@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -56,10 +57,16 @@ class MemoryInput(BaseModel):
     value: str = Field(min_length=1, max_length=4000)
 
 
+class MobileExchangeInput(BaseModel):
+    code: str = Field(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]+$")
+    verifier: str = Field(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class AccountAPI:
     ROUTES = {
         ("GET", "/auth"), ("GET", "/auth/google/start"),
         ("GET", "/auth/google/callback"), ("GET", "/auth/me"),
+        ("GET", "/auth/mobile/status"), ("GET", "/auth/mobile/start"), ("POST", "/auth/mobile/exchange"),
         ("POST", "/auth/logout"), ("POST", "/account/chat"),
         ("GET", "/account/history"), ("GET", "/account/memory"),
         ("POST", "/account/memory/remember"),
@@ -100,6 +107,15 @@ class AccountAPI:
             CREATE TABLE IF NOT EXISTS oauth_state (
                 state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL,
                 verifier TEXT NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS mobile_oauth_state (
+                state_hash TEXT PRIMARY KEY, challenge TEXT NOT NULL,
+                app_state TEXT NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS mobile_oauth_exchange (
+                code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                challenge TEXT NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS linked_devices (
+                token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                name TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS accounts (
                 user_id TEXT PRIMARY KEY, google_sub TEXT UNIQUE NOT NULL,
                 email TEXT NOT NULL, display_name TEXT NOT NULL);
@@ -189,16 +205,20 @@ class AccountAPI:
             <p><a href="/account/memory">Consultar memoria privada</a></p>
             <p><a href="/account/history">Consultar historial privado</a></p></html>""")
 
-        @app.get("/auth/google/start")
-        async def start():
+        async def start_google(mobile=None):
             state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
             now = int(time.time())
             with closing(self._connect()) as db, db:
                 db.execute("DELETE FROM oauth_state WHERE expires<=?", (now,))
                 db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+                db.execute("DELETE FROM mobile_oauth_state WHERE expires<=?", (now,))
+                db.execute("DELETE FROM mobile_oauth_exchange WHERE expires<=?", (now,))
                 db.execute("INSERT INTO oauth_state VALUES (?,?,?,?)",
                            (digest(state), nonce, verifier, now + STATE_TTL))
+                if mobile is not None:
+                    db.execute("INSERT INTO mobile_oauth_state VALUES (?,?,?,?)",
+                               (digest(state), mobile[0], mobile[1], now + STATE_TTL))
             target = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
                 "client_id": self.client_id, "redirect_uri": self.redirect_uri,
                 "response_type": "code", "scope": "openid email profile",
@@ -208,6 +228,38 @@ class AccountAPI:
             response = RedirectResponse(target, 303)
             cookie(response, STATE_COOKIE, state, STATE_TTL)
             return response
+
+        @app.get("/auth/google/start")
+        async def start():
+            return await start_google()
+
+        @app.get("/auth/mobile/status")
+        async def mobile_status():
+            return {"available": self.enabled, "version": 1}
+
+        @app.get("/auth/mobile/start")
+        async def mobile_start(challenge: str = "", app_state: str = ""):
+            if not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", app_state):
+                raise HTTPException(400, "Solicitud móvil inválida")
+            return await start_google((challenge, app_state))
+
+        @app.post("/auth/mobile/exchange")
+        async def mobile_exchange(body: MobileExchangeInput):
+            now = int(time.time())
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(body.verifier.encode()).digest()).decode().rstrip("=")
+            token = "d_" + secrets.token_urlsafe(32)
+            with closing(self._connect()) as db, db:
+                row = db.execute("""DELETE FROM mobile_oauth_exchange
+                    WHERE code_hash=? AND challenge=? AND expires>? RETURNING user_id""",
+                    (digest(body.code), challenge, now)).fetchone()
+                if row is None:
+                    raise HTTPException(401, "Vinculación inválida o vencida")
+                user = db.execute("SELECT * FROM accounts WHERE user_id=?", (row["user_id"],)).fetchone()
+                if user is None or user["email"].casefold() not in self.allowed:
+                    raise HTTPException(401, "Cuenta no autorizada")
+                db.execute("INSERT INTO linked_devices VALUES (?,?,?,?)",
+                           (digest(token), row["user_id"], "JARVIS iPhone", now + cloud_devices.DEVICE_TTL))
+            return {"device_token": token, "user_id": row["user_id"], "expires_in": cloud_devices.DEVICE_TTL}
 
         @app.get("/auth/google/callback")
         async def callback(request: Request, state: str = "", code: str = "", error: str = ""):
@@ -223,6 +275,8 @@ class AccountAPI:
                 # Consume atomically, even when Google returns an error.
                 row = db.execute("DELETE FROM oauth_state WHERE state_hash=? AND expires>? RETURNING nonce, verifier",
                                  (digest(state), int(time.time()))).fetchone()
+                mobile = db.execute("DELETE FROM mobile_oauth_state WHERE state_hash=? AND expires>? RETURNING challenge, app_state",
+                                    (digest(state), int(time.time()))).fetchone()
             if row is None or error or not code or len(code) > 4096:
                 return fail()
             try:
@@ -245,13 +299,22 @@ class AccountAPI:
                                (uid, sub, email, name))
                     user = dict(db.execute("SELECT * FROM accounts WHERE user_id=?", (uid,)).fetchone())
                     self._runtime(user)
-                    if old:
-                        db.execute("DELETE FROM sessions WHERE token_hash=?", (digest(old),))
-                    db.execute("INSERT INTO sessions VALUES (?,?,?)",
-                               (digest(token), uid, int(time.time()) + SESSION_TTL))
+                    if mobile is not None:
+                        exchange = secrets.token_urlsafe(32)
+                        db.execute("INSERT INTO mobile_oauth_exchange VALUES (?,?,?,?)",
+                                   (digest(exchange), uid, mobile["challenge"], int(time.time()) + 120))
+                    else:
+                        if old:
+                            db.execute("DELETE FROM sessions WHERE token_hash=?", (digest(old),))
+                        db.execute("INSERT INTO sessions VALUES (?,?,?)",
+                                   (digest(token), uid, int(time.time()) + SESSION_TTL))
             except Exception:
                 # No credential, callback URL, provider response, or traceback in HTTP output.
                 return fail(502)
+            if mobile is not None:
+                response = RedirectResponse("cl.jarvis.personal.mobile://oauth?" + urlencode({"code":exchange,"state":mobile["app_state"]}), 303)
+                erase(response, STATE_COOKIE)
+                return response
             response = RedirectResponse("/auth/me", 303)
             erase(response, STATE_COOKIE)
             cookie(response, SESSION_COOKIE, token, SESSION_TTL)
