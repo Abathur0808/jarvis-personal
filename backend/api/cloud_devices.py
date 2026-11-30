@@ -82,6 +82,8 @@ def install(accounts):
             raise HTTPException(401, "Dispositivo no autorizado")
         return dict(row)
 
+    accounts._device_user = device_user
+
     @app.get("/account/devices")
     async def devices(request: Request):
         try:
