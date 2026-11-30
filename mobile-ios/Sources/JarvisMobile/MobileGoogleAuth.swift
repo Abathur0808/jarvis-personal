@@ -32,6 +32,7 @@ final class MobileGoogleAuth: NSObject, ASWebAuthenticationPresentationContextPr
         let challenge = base64url(Data(SHA256.hash(data:Data(verifier.utf8))))
         var start = URLComponents(string:CloudClient.origin+"/auth/mobile/start")!
         start.queryItems = [URLQueryItem(name:"challenge",value:challenge),URLQueryItem(name:"app_state",value:state)]
+        defer { session = nil; self.window = nil }
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             let auth = ASWebAuthenticationSession(url:start.url!,callbackURLScheme:Self.scheme) { url,error in
                 if let url { continuation.resume(returning:url) }
@@ -45,7 +46,6 @@ final class MobileGoogleAuth: NSObject, ASWebAuthenticationPresentationContextPr
                 continuation.resume(throwing:MobileError("No se pudo abrir Google."))
             }
         }
-        defer { session = nil; self.window = nil }
         guard let parts = URLComponents(url:callback,resolvingAgainstBaseURL:false),
               parts.scheme == Self.scheme,parts.host == "oauth",
               parts.path.isEmpty,parts.fragment == nil,
