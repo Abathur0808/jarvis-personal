@@ -9,3 +9,15 @@
 .mobile-universe .m8-chat-drawer{top:64px;bottom:12px;left:8px;right:8px;width:auto;z-index:11}.mobile-universe .chat-panel.expanded{margin:12px 0;height:min(62dvh,550px)}.mobile-universe textarea,.mobile-universe input{font-size:16px!important}.mobile-universe .chat-compose textarea{min-width:0}.mobile-chat-actions{display:flex;gap:6px;padding:0 10px 10px}.mobile-chat-actions button,.mobile-native-status button{min-height:36px;border:1px solid #254c79;background:#0b1e3a;color:#a9ccf0;padding:6px;border-radius:4px;font-size:10px;flex:1}.mobile-chat-actions button:disabled,.mobile-native-status button:disabled{opacity:.35}
 .mobile-native-status{position:fixed;bottom:64px;left:0;right:0;z-index:16;height:32px;display:flex;padding:0 8px;gap:6px}.mobile-native-status button{min-height:30px}.mobile-code{display:block;width:100%;background:#050b17;border:1px solid #285185;color:#dce8ff;padding:12px;margin:12px 0;border-radius:5px}.mobile-universe .secondary-button{min-height:42px;margin:6px 0}.mobile-notice,.mobile-error{position:absolute;left:10px;right:10px;bottom:106px;z-index:25;max-width:none;width:auto;display:flex;align-items:center;gap:9px;background:#0a1e3bf0;border:1px solid #2b5e91;padding:10px;border-radius:6px;color:#c9ddf2;font-size:12px;overflow-wrap:anywhere}.mobile-notice button,.mobile-error button{margin-left:auto;background:none;border:0;color:inherit;padding:8px}.mobile-error{background:#2b1019f0;border-color:#974c5a}.mobile-universe .plasma-grid{grid-template-columns:1fr!important}.mobile-universe .plasma-heading{flex-wrap:wrap}.mobile-universe .plasma-calibration{padding:10px}.mobile-universe .plasma-preview{min-width:0}
 @media(max-height:620px){.mobile-universe .m8-center{top:54%}.mobile-universe .m8-reactor{--size:min(60vw,32dvh)}.mobile-universe .m8-left-hud,.mobile-universe .m8-right-hud{top:20%}.mobile-universe .m8-energy-dial{display:none}}
+
+/* Compact HUD above the plasma: no overlap with the native iPhone viewport. */
+.mobile-universe .m8-top-caption{top:12px}.mobile-universe .m8-left-hud,.mobile-universe .m8-right-hud{top:21%;width:96px}
+.mobile-universe .m8-hud-state{padding:7px 0;font-size:8px}
+.mobile-universe .m8-waveform{height:22px;margin:5px 0}
+.mobile-universe .m8-energy-meter{display:none}
+.mobile-universe .m8-metric{padding:4px 0}
+.mobile-universe .m8-metric strong{max-width:64px}
+.mobile-universe .m8-center{top:55%;height:44%}
+.mobile-universe .m8-reactor{--size:min(77vw,37dvh,350px)}
+.mobile-universe .mobile-portal-url{font-size:12px;user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;color:#9ccaff}
+@media(max-height:620px){.mobile-universe .m8-left-hud,.mobile-universe .m8-right-hud{top:20%}.mobile-universe .m8-center{top:55%}.mobile-universe .m8-reactor{--size:min(64vw,32dvh)}}
