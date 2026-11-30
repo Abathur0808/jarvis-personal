@@ -1,0 +1,172 @@
+import Foundation
+import Security
+
+struct MobileError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+private struct Credential: Codable {
+    let token: String
+    let uid: String
+}
+private enum Vault {
+    static let service = "cl.jarvis.personal.mobile.cloud"
+    static var query: [String: Any] { [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: "device-v1"
+    ] }
+    static func load() -> Credential? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Credential.self, from: data)
+    }
+    static func save(_ value: Credential) throws {
+        let data = try JSONEncoder().encode(value)
+        let attributes = [kSecValueData as String: data,
+                          kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as [String: Any]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var q = query
+            attributes.forEach { q[$0.key] = $0.value }
+            guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
+                throw MobileError("No se pudo guardar la vinculación en Keychain.")
+            }
+        } else if status != errSecSuccess { throw MobileError("Keychain no disponible.") }
+    }
+    static func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+final class CloudClient {
+    static let origin = "https://jarvis-personal.go.altare.global"
+    private var credential = Vault.load()
+    private var generation = 0
+    var linked: Bool { credential != nil }
+    private let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpShouldSetCookies = false
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 90
+        return URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+    func unlink() {
+        generation += 1
+        credential = nil
+        Vault.clear()
+    }
+    private func request(_ path: String, method: String = "GET", body: Data? = nil,
+                         mime: String = "application/json", auth: Credential? = nil) async throws -> (Data, HTTPURLResponse) {
+        let epoch = generation
+        let url = URL(string: Self.origin + path)!
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        r.httpMethod = method
+        r.httpBody = body
+        if body != nil { r.setValue(mime, forHTTPHeaderField: "Content-Type") }
+        if let auth { r.setValue("Bearer " + auth.token, forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await session.data(for: r)
+        guard epoch == generation, !Task.isCancelled else { throw MobileError("Operación cancelada.") }
+        guard let http = response as? HTTPURLResponse, http.url == url else { throw MobileError("Respuesta cloud inválida.") }
+        guard data.count <= 5 * 1024 * 1024 else { throw MobileError("Respuesta demasiado grande.") }
+        if http.statusCode == 401, let auth, auth.token == credential?.token { unlink() }
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
+            throw MobileError("HTTP \(http.statusCode)" + (detail.map { ": " + String($0.prefix(200)) } ?? ""))
+        }
+        return (data,http)
+    }
+    private func object(_ data: Data) throws -> [String: Any] {
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MobileError("Respuesta inválida.") }
+        return value
+    }
+    private func require() throws -> Credential {
+        guard let credential else { throw MobileError("Vincula tu cuenta primero.") }
+        return credential
+    }
+    private func checked(_ data: Data, _ auth: Credential) throws -> [String: Any] {
+        let value = try object(data)
+        guard value["user_id"] as? String == auth.uid else { throw MobileError("La identidad cloud no coincide.") }
+        return value
+    }
+    func health() async throws -> [String: Any] {
+        let (data, _) = try await request("/health")
+        let value = try object(data)
+        guard value["ok"] as? Bool == true, value["mode"] as? String == "cloud" else { throw MobileError("Cloud no disponible.") }
+        return ["online":true,"linked":linked]
+    }
+    func pair(_ code: String) async throws -> [String: Any] {
+        guard credential == nil else { throw MobileError("Desvincula la cuenta anterior primero.") }
+        guard code.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else { throw MobileError("Código inválido.") }
+        let body = try JSONSerialization.data(withJSONObject: ["code":code,"name":"JARVIS iPhone"])
+        let (data, _) = try await request("/device/pair", method:"POST", body:body)
+        let value = try object(data)
+        guard let token = value["device_token"] as? String, token.range(of: "^d_[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+              let uid = value["user_id"] as? String, uid.range(of:"^g_[a-f0-9]{64}$",options:.regularExpression) != nil else { throw MobileError("Vinculación inválida.") }
+        let candidate = Credential(token:token,uid:uid)
+        let (snapshot, _) = try await request("/device/snapshot",auth:candidate)
+        let verified = try checked(snapshot,candidate)
+        try Vault.save(candidate)
+        credential = candidate
+        return verified
+    }
+    func snapshot() async throws -> [String: Any] {
+        let auth = try require()
+        let (data, _) = try await request("/device/snapshot",auth:auth)
+        return try checked(data,auth)
+    }
+    func chat(_ text: String) async throws -> [String: Any] {
+        let auth = try require()
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, text.count <= 8000 else { throw MobileError("Texto inválido.") }
+        let body = try JSONSerialization.data(withJSONObject:["message":text])
+        let (data, _) = try await request("/device/chat/stream",method:"POST",body:body,auth:auth)
+        guard let raw = String(data:data,encoding:.utf8) else { throw MobileError("Respuesta ilegible.") }
+        var final: [String: Any]?
+        for line in raw.split(separator:"\n") {
+            let event = try object(Data(line.utf8))
+            if event["type"] as? String == "error" { throw MobileError("El cerebro cloud no pudo responder.") }
+            guard event["user_id"] as? String == auth.uid else { throw MobileError("Identidad de respuesta inválida.") }
+            if event["type"] as? String == "done" { final = event }
+        }
+        guard let final, let reply = final["reply"] as? String, !reply.isEmpty else { throw MobileError("Respuesta cloud incompleta; revisa el historial antes de repetir.") }
+        return ["reply":reply,"provider":final["provider"] as? String ?? "cloud","user_id":auth.uid]
+    }
+    func voiceStatus() async throws -> [String: Any] {
+        let auth = try require()
+        let (data, _) = try await request("/device/voice/status",auth:auth)
+        return try checked(data,auth)
+    }
+    func transcribe(_ audio: Data) async throws -> String {
+        let auth = try require()
+        guard !audio.isEmpty, audio.count <= 2*1024*1024 else { throw MobileError("Grabación inválida.") }
+        let (data, _) = try await request("/device/voice/stt",method:"POST",body:audio,mime:"audio/mp4",auth:auth)
+        let value = try checked(data,auth)
+        guard let text = value["text"] as? String, !text.isEmpty else { throw MobileError("No se reconoció voz.") }
+        return text
+    }
+    func synthesize(_ text: String) async throws -> Data {
+        let auth = try require()
+        guard !text.isEmpty, text.count <= 1200 else { throw MobileError("Texto demasiado largo para la prueba de voz.") }
+        let body = try JSONSerialization.data(withJSONObject:["text":text])
+        let (data, http) = try await request("/device/voice/tts",method:"POST",body:body,auth:auth)
+        guard let mime = http.value(forHTTPHeaderField:"Content-Type"), ["audio/wav","audio/mpeg"].contains(mime.split(separator:";").first.map(String.init) ?? ""), !data.isEmpty else {
+            throw MobileError("Fish no devolvió audio reproducible.")
+        }
+        return data
+    }
+}
