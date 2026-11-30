@@ -239,3 +239,46 @@ def test_disabled_without_allowlist(monkeypatch):
     with TestClient(CloudGate(FastAPI(), TOKEN, accounts=accounts)) as c:
         assert c.get("/auth").status_code == 503
         assert c.get("/health").json()["ok"] is True
+
+
+def test_mobile_google_exchange(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "fake")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", ORIGIN + "/auth/google/callback")
+    monkeypatch.setenv("JARVIS_GOOGLE_ALLOWED_EMAILS", "a@gmail.com")
+    from backend.brain import manager
+    monkeypatch.setattr(manager, "BrainManager", lambda config: object())
+    core = FastAPI()
+    core.state.settings = SimpleNamespace(data_dir=tmp_path, brain=None, history_limit=20)
+    accounts = AccountAPI(core)
+    identity = {}
+    async def claims(code, verifier):
+        return dict(identity)
+    monkeypatch.setattr(accounts, "_claims", claims)
+    verifier = "v"*43
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    app_state = "s"*43
+    with TestClient(CloudGate(core, TOKEN, accounts=accounts), base_url=ORIGIN) as c:
+        assert c.get("/auth/mobile/status").json()["available"]
+        assert c.get("/auth/mobile/start").status_code == 400
+        start = c.get("/auth/mobile/start",params={"challenge":challenge,"app_state":app_state},follow_redirects=False)
+        args = parse_qs(urlsplit(start.headers["location"]).query)
+        identity.update(sub="id-a",email="a@gmail.com",email_verified=True,name="A",nonce=args["nonce"][0])
+        cb = c.get("/auth/google/callback",params={"state":args["state"][0],"code":"fake"},follow_redirects=False)
+        assert cb.status_code == 303, cb.text
+        callback = urlsplit(cb.headers["location"])
+        assert callback.scheme == "cl.jarvis.personal.mobile" and callback.netloc == "oauth"
+        result = parse_qs(callback.query)
+        assert result["state"] == [app_state]
+        assert c.cookies.get(SESSION_COOKIE) is None
+        code = result["code"][0]
+        assert c.post("/auth/mobile/exchange",json={"code":code,"verifier":"x"*43}).status_code == 401
+        r = c.post("/auth/mobile/exchange",json={"code":code,"verifier":verifier})
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert c.post("/auth/mobile/exchange",json={"code":code,"verifier":verifier}).status_code == 401
+        h = {"Authorization":"Bearer "+data["device_token"]}
+        assert c.get("/device/snapshot",headers=h).json()["user_id"] == data["user_id"]
+        assert c.get("/auth/me",headers=h).status_code == 401
