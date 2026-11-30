@@ -75,7 +75,7 @@ final class CloudClient {
                          mime: String = "application/json", auth: Credential? = nil) async throws -> (Data, HTTPURLResponse) {
         let epoch = generation
         let url = URL(string: Self.origin + path)!
-        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: path == "/health" ? 6 : 30)
         r.httpMethod = method
         r.httpBody = body
         if body != nil { r.setValue(mime, forHTTPHeaderField: "Content-Type") }
