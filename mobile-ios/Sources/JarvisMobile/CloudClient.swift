@@ -115,6 +115,24 @@ final class CloudClient {
         guard code.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else { throw MobileError("Código inválido.") }
         let body = try JSONSerialization.data(withJSONObject: ["code":code,"name":"JARVIS iPhone"])
         let (data, _) = try await request("/device/pair", method:"POST", body:body)
+        return try await acceptCredential(data)
+    }
+    func googleAvailable() async throws {
+        guard !linked else { throw MobileError("Desvincula la cuenta anterior primero.") }
+        _ = try await health()
+        do {
+            let (data, _) = try await request("/auth/mobile/status")
+            let value = try object(data)
+            guard value["available"] as? Bool == true, value["version"] as? Int == 1 else { throw MobileError("Acceso móvil no habilitado.") }
+        } catch { throw MobileError("Inicio con Google todavía no habilitado en el servidor. Usa el código cuando Altare esté disponible.") }
+    }
+    func googleExchange(code:String,verifier:String) async throws -> [String:Any] {
+        guard !linked else { throw MobileError("Desvincula la cuenta anterior primero.") }
+        let body = try JSONSerialization.data(withJSONObject:["code":code,"verifier":verifier])
+        let (data, _) = try await request("/auth/mobile/exchange",method:"POST",body:body)
+        return try await acceptCredential(data)
+    }
+    private func acceptCredential(_ data:Data) async throws -> [String:Any] {
         let value = try object(data)
         guard let token = value["device_token"] as? String, token.range(of: "^d_[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
               let uid = value["user_id"] as? String, uid.range(of:"^g_[a-f0-9]{64}$",options:.regularExpression) != nil else { throw MobileError("Vinculación inválida.") }
