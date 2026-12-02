@@ -25,9 +25,24 @@ class CloudGate:
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
         if kind == "lifespan":
+            initiative = getattr(self.accounts, "initiative", None)
+
+            async def lifecycle_send(message):
+                if initiative is not None and message["type"] == "lifespan.startup.complete":
+                    initiative.start()
+                await send(message)
+
+            async def lifecycle_receive():
+                message = await receive()
+                if initiative is not None and message["type"] == "lifespan.shutdown":
+                    await initiative.stop()
+                return message
+
             try:
-                await self.app(scope, receive, send)
+                await self.app(scope, lifecycle_receive, lifecycle_send)
             finally:
+                if initiative is not None:
+                    await initiative.stop()
                 if self.accounts is not None:
                     self.accounts.close()
             return
