@@ -237,7 +237,7 @@ struct MobileSurface: UIViewRepresentable {
                     if prompt.isEmpty {
                         if let data = duplex.takeUtterance() {
                             duplex.signal?("processing",0)
-                            prompt = try await cloud.transcribe(data,mime:"audio/wav").trimmingCharacters(in:.whitespacesAndNewlines)
+                            prompt = try await transcribeLive(data).trimmingCharacters(in:.whitespacesAndNewlines)
                             try Task.checkCancellation()
                             if prompt.isEmpty {
                                 duplex.listen()
@@ -275,6 +275,11 @@ struct MobileSurface: UIViewRepresentable {
             var done = false
             var result:CloudClient.LiveReply?
             var error:Error?
+            // At most one prepared clip ahead of playback. Synthesis is serial
+            // and never competes with a second TTS request for the cloud slot.
+            var prepared:Data?
+            var synthesisDone = false
+            var synthesisError:Error?
         }
         private var lastLiveTTSStart = -100.0
 
@@ -288,62 +293,115 @@ struct MobileSurface: UIViewRepresentable {
                     }
                 } catch { queue.error = error }
             }
-            defer { producer.cancel() }
-            var spoken = false
-            while !queue.done || !queue.pieces.isEmpty {
+            // Separate serial synthesis from playback, retaining just one
+            // ready WAV. The next request can run while the speaker is active.
+            let synthesizer = Task {
+                defer { queue.synthesisDone = true }
+                do {
+                    var remaining = ""
+                    var sawText = false
+                    while true {
+                        try Task.checkCancellation()
+                        guard !duplex.interrupted else { throw CancellationError() }
+                        guard duplex.isRunning else { throw MobileError("Audio Live detenido durante respuesta: "+duplex.diagnostic) }
+                        if queue.prepared != nil {
+                            try await Task.sleep(for:.milliseconds(25))
+                            continue
+                        }
+                        if remaining.isEmpty {
+                            if !queue.pieces.isEmpty {
+                                remaining = queue.pieces.removeFirst().trimmingCharacters(in:.whitespacesAndNewlines)
+                                if remaining.isEmpty { continue }
+                                sawText = true
+                            } else if queue.done {
+                                if let error = queue.error { throw error }
+                                guard let result = queue.result else { throw MobileError("Respuesta Live incompleta.") }
+                                if sawText { break }
+                                remaining = result.text.trimmingCharacters(in:.whitespacesAndNewlines)
+                                sawText = true
+                                if remaining.isEmpty { break }
+                            } else {
+                                try await Task.sleep(for:.milliseconds(25))
+                                continue
+                            }
+                        }
+                        // Preserve the quick first fragment. Coalesce already
+                        // available later short fragments, reducing TTS calls.
+                        if sawText && lastLiveTTSStart > 0 {
+                            while remaining.count < 160,let next = queue.pieces.first,
+                                  remaining.count + next.count + 1 <= 220 {
+                                remaining += " " + queue.pieces.removeFirst()
+                            }
+                        }
+                        let limit = remaining.index(remaining.startIndex,offsetBy:min(220,remaining.count))
+                        let head = remaining[..<limit]
+                        let cut = limit == remaining.endIndex ? limit : (head.lastIndex(where:{$0.isWhitespace || $0.isPunctuation}).map{remaining.index(after:$0)} ?? limit)
+                        let chunk = String(remaining[..<cut]).trimmingCharacters(in:.whitespacesAndNewlines)
+                        remaining = String(remaining[cut...]).trimmingCharacters(in:.whitespacesAndNewlines)
+                        if chunk.isEmpty { continue }
+                        let bytes = try await synthesizeLiveChunk(chunk)
+                        try Task.checkCancellation()
+                        guard !duplex.interrupted else { throw CancellationError() }
+                        queue.prepared = bytes
+                    }
+                } catch { queue.synthesisError = error }
+            }
+            defer { producer.cancel();synthesizer.cancel();queue.prepared = nil }
+            while !queue.synthesisDone || queue.prepared != nil {
                 try Task.checkCancellation()
                 guard !duplex.interrupted else { throw CancellationError() }
                 guard duplex.isRunning else { throw MobileError("Audio Live detenido durante respuesta: "+duplex.diagnostic) }
-                if queue.pieces.isEmpty {
-                    try await Task.sleep(for:.milliseconds(35))
+                guard let bytes = queue.prepared else {
+                    try await Task.sleep(for:.milliseconds(20))
                     continue
                 }
-                var fragment = queue.pieces.removeFirst()[...]
-                while !fragment.isEmpty {
+                // Free the single look-ahead slot immediately, allowing the
+                // next synthesis to begin during this clip's playback.
+                queue.prepared = nil
+                try duplex.play(bytes)
+                while duplex.isPlaying {
                     try Task.checkCancellation()
-                    let end = fragment.index(fragment.startIndex,offsetBy:min(220,fragment.count))
-                    let head = fragment[..<end]
-                    let cut = end == fragment.endIndex ? end : (head.lastIndex(where:{$0.isWhitespace || $0.isPunctuation}).map{fragment.index(after:$0)} ?? end)
-                    let chunk = String(fragment[..<cut]).trimmingCharacters(in:.whitespacesAndNewlines)
-                    fragment = fragment[cut...]
-                    if chunk.isEmpty { continue }
-                    try await playLiveChunk(chunk)
-                    spoken = true
-                }
-            }
-            if let error = queue.error { throw error }
-            guard let result = queue.result else { throw MobileError("Respuesta Live incompleta.") }
-            // Some backend routes return a final reply without speech fragments.
-            if !spoken {
-                var rest = result.text[...]
-                while !rest.isEmpty {
-                    let end = rest.index(rest.startIndex,offsetBy:min(220,rest.count))
-                    try await playLiveChunk(String(rest[..<end]))
-                    rest = rest[end...]
+                    guard !duplex.interrupted else { throw CancellationError() }
+                    guard duplex.isRunning else { throw MobileError("Audio Live detenido durante reproducción: "+duplex.diagnostic) }
+                    try await Task.sleep(for:.milliseconds(20))
                 }
             }
             try Task.checkCancellation()
+            if let error = queue.synthesisError { throw error }
+            if let error = queue.error { throw error }
+            guard let result = queue.result else { throw MobileError("Respuesta Live incompleta.") }
             emit("jarvis-voice-message",["role":"assistant","text":result.text,"provider":result.provider])
         }
 
-        private func playLiveChunk(_ text:String) async throws {
-            // Same server's per-account TTS rate limit, no paid fallback.
+        private func transcribeLive(_ data:Data) async throws -> String {
+            // After barge-in a cancelled prefetch might still occupy the
+            // server's per-account voice slot. Retry only the explicit local
+            // busy rejection (not provider quota errors or ambiguous failures).
+            for attempt in 0...4 {
+                try Task.checkCancellation()
+                do { return try await cloud.transcribe(data,mime:"audio/wav") }
+                catch {
+                    try Task.checkCancellation()
+                    guard attempt < 4,error.localizedDescription.hasPrefix("HTTP 429: Otra operación de voz") else { throw error }
+                    try await Task.sleep(for:.milliseconds(500))
+                }
+            }
+            throw MobileError("No se pudo transcribir el audio Live.")
+        }
+
+        private func synthesizeLiveChunk(_ text:String) async throws -> Data {
+            // Preserve the server's 2-second per-account TTS start interval.
             let delay = 2.15 - (ProcessInfo.processInfo.systemUptime-lastLiveTTSStart)
             if delay > 0 { try await Task.sleep(for:.milliseconds(Int(delay*1000)+1)) }
             try Task.checkCancellation()
             guard !duplex.interrupted else { throw CancellationError() }
-            guard duplex.isRunning else { throw MobileError("Audio Live detenido antes de reproducir: "+duplex.diagnostic) }
+            guard duplex.isRunning else { throw MobileError("Audio Live detenido antes de sintetizar: "+duplex.diagnostic) }
             lastLiveTTSStart = ProcessInfo.processInfo.systemUptime
             let bytes = try await cloud.synthesize(text)
             try Task.checkCancellation()
-            guard !duplex.interrupted else { throw CancellationError() }
-            try duplex.play(bytes)
-            while duplex.isPlaying {
-                guard duplex.isRunning else { throw MobileError("Audio Live detenido durante reproducción: "+duplex.diagnostic) }
-                try await Task.sleep(for:.milliseconds(40))
-            }
-            try Task.checkCancellation()
+            return bytes
         }
+
         func emit(_ event:String,_ value:[String:Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject:value,options:[.fragmentsAllowed]),
                   let json = String(data:data,encoding:.utf8) else { return }
