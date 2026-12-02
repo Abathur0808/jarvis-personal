@@ -1,0 +1,245 @@
+import Foundation
+@preconcurrency import AVFoundation
+
+// MARK III: experimental foreground duplex engine. Both input and output
+// share the same voice-processing I/O graph so Apple can cancel speaker echo.
+@MainActor
+final class DuplexAudio {
+    private var engine: AVAudioEngine?
+    private var player: AVAudioPlayerNode?
+    private var inputTap = false
+    private var outputTap = false
+    private var generation = 0
+    private var playbackGeneration = 0
+    private var rate: Double = 0
+    private var preRoll = Data()
+    private var utterance = Data()
+    private var voicedSeconds = 0.0
+    private var silentSeconds = 0.0
+    private var speechSeconds = 0.0
+    private var noiseFloor = -55.0
+    private var ready: Data?
+    private var capturing = false
+    private var responding = false
+    private var heardVoice = false
+    private var playing = false
+    private(set) var interrupted = false
+    var signal: ((String, Double) -> Void)?
+    var onBargeIn: (() -> Void)?
+    var isPlaying: Bool { playing }
+    var isRunning: Bool { engine?.isRunning == true }
+    var inUtterance: Bool { heardVoice && capturing }
+    private let outputRate = 44100.0
+
+    func start() async throws {
+        stop()
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard allowed else { throw MobileError("Permiso de micrófono no concedido.") }
+        try Task.checkCancellation()
+        let session = AVAudioSession.sharedInstance()
+        let e = AVAudioEngine()
+        let p = AVAudioPlayerNode()
+        engine = e
+        player = p
+        do {
+            try session.setCategory(.playAndRecord, mode:.voiceChat, options:[.defaultToSpeaker,.allowBluetooth])
+            try session.setPreferredIOBufferDuration(0.02)
+            try session.setActive(true)
+            let input = e.inputNode
+            try input.setVoiceProcessingEnabled(true)
+            guard input.isVoiceProcessingEnabled else { throw MobileError("AEC de iOS no disponible.") }
+            let fmt = input.outputFormat(forBus:0)
+            guard fmt.sampleRate >= 8000, fmt.sampleRate <= 96000,
+                  fmt.channelCount > 0, fmt.commonFormat == .pcmFormatFloat32,
+                  !fmt.isInterleaved else { throw MobileError("Formato de micrófono no compatible con modo Live.") }
+            rate = fmt.sampleRate
+            guard let out = AVAudioFormat(standardFormatWithSampleRate:outputRate,channels:1) else {
+                throw MobileError("Formato de salida no disponible.")
+            }
+            e.attach(p)
+            e.connect(p,to:e.mainMixerNode,format:out)
+            let epoch = generation
+            input.installTap(onBus:0,bufferSize:960,format:fmt) { @Sendable [weak self] buffer,_ in
+                guard let channel = buffer.floatChannelData?[0] else { return }
+                let n = Int(buffer.frameLength)
+                guard n > 0, n <= 16384 else { return }
+                var pcm = Data(capacity:n*2)
+                var sum = 0.0
+                for i in 0..<n {
+                    let x = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
+                    sum += Double(x)*Double(x)
+                    var v = Int16(x * 32767).littleEndian
+                    withUnsafeBytes(of:&v) { pcm.append(contentsOf:$0) }
+                }
+                let db = 20*log10(max(0.000001,sqrt(sum/Double(n))))
+                let packet = pcm
+                let frames = n
+                Task { @MainActor [weak self] in
+                    guard let self,self.generation == epoch else { return }
+                    self.ingest(packet,frames:frames,db:db)
+                }
+            }
+            inputTap = true
+            p.installTap(onBus:0,bufferSize:1024,format:out) { @Sendable [weak self] buffer,_ in
+                guard let channel = buffer.floatChannelData?[0],buffer.frameLength > 0 else { return }
+                let n = Int(buffer.frameLength)
+                var sum = 0.0
+                for i in 0..<n { let x = Double(channel[i]);sum += x*x }
+                let level = max(0,min(1,(20*log10(max(0.000001,sqrt(sum/Double(n))))+55)/55))
+                Task { @MainActor [weak self] in
+                    guard let self,self.generation == epoch,self.playing else { return }
+                    self.signal?("speaking",level)
+                }
+            }
+            outputTap = true
+            e.prepare()
+            try e.start()
+            try Task.checkCancellation()
+            listen()
+        } catch { stop();throw error }
+    }
+
+    private func resetCapture() {
+        preRoll.removeAll(keepingCapacity:true)
+        utterance.removeAll(keepingCapacity:true)
+        voicedSeconds = 0
+        silentSeconds = 0
+        speechSeconds = 0
+        heardVoice = false
+        ready = nil
+    }
+    func listen() {
+        responding = false
+        interrupted = false
+        resetCapture()
+        capturing = true
+        signal?("listening",0)
+    }
+    func beginResponse() {
+        resetCapture()
+        capturing = true
+        responding = true
+        interrupted = false
+        signal?("thinking",0)
+    }
+    func finishResponse() {
+        if !interrupted { listen() }
+    }
+    func takeUtterance() -> Data? {
+        let value = ready
+        ready = nil
+        return value
+    }
+
+    private func ingest(_ packet:Data,frames:Int,db:Double) {
+        guard capturing,rate > 0 else { return }
+        let dt = Double(frames)/rate
+        if !responding { signal?("listening",max(0,min(1,(db+55)/55))) }
+        // More conservative while the speaker is active; device AEC handles
+        // echo first, this threshold handles residual noise. Tune on-device.
+        let threshold = responding ? max(-34,min(-20,noiseFloor+18)) : max(-45,min(-25,noiseFloor+12))
+        let voiced = db > threshold
+        if !heardVoice {
+            preRoll.append(packet)
+            let limit = Int(rate*0.40)*2
+            if preRoll.count > limit { preRoll.removeFirst(preRoll.count-limit) }
+            if voiced { voicedSeconds += dt }
+            else {
+                voicedSeconds = 0
+                if !responding { noiseFloor = max(-75,min(-35,noiseFloor*0.98+db*0.02)) }
+            }
+            let minimum = responding ? 0.24 : 0.12
+            guard voicedSeconds >= minimum else { return }
+            heardVoice = true
+            utterance = preRoll
+            preRoll.removeAll(keepingCapacity:true)
+            speechSeconds = Double(utterance.count/2)/rate
+            silentSeconds = 0
+            if responding {
+                responding = false
+                interrupted = true
+                stopPlayback()
+                signal?("interrupted",0)
+                onBargeIn?()
+            }
+            return
+        }
+        utterance.append(packet)
+        speechSeconds += dt
+        silentSeconds = voiced ? 0 : silentSeconds+dt
+        // Bound upload to the existing 2 MiB STT limit, even at 96 kHz.
+        if silentSeconds >= 0.72 || speechSeconds >= 15 || utterance.count >= 1_800_000 {
+            capturing = false
+            ready = Self.wav(utterance,rate:Int(rate.rounded()))
+            utterance.removeAll(keepingCapacity:true)
+            signal?("processing",0)
+        }
+    }
+
+    private static func wav(_ pcm:Data,rate:Int) -> Data {
+        var data = Data()
+        func u16(_ x:UInt16) { var v=x.littleEndian;withUnsafeBytes(of:&v){data.append(contentsOf:$0)} }
+        func u32(_ x:UInt32) { var v=x.littleEndian;withUnsafeBytes(of:&v){data.append(contentsOf:$0)} }
+        data.append(contentsOf:"RIFF".utf8);u32(UInt32(36+pcm.count))
+        data.append(contentsOf:"WAVEfmt ".utf8);u32(16);u16(1);u16(1)
+        u32(UInt32(rate));u32(UInt32(rate*2));u16(2);u16(16)
+        data.append(contentsOf:"data".utf8);u32(UInt32(pcm.count));data.append(pcm)
+        return data
+    }
+
+    func play(_ data:Data) throws {
+        guard let player,engine?.isRunning == true,!interrupted else { throw MobileError("Motor de voz no disponible.") }
+        stopPlayback()
+        // The existing Fish endpoint returns validated mono 44.1 kHz PCM WAV.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        defer { try? FileManager.default.removeItem(at:url) }
+        try data.write(to:url,options:.atomic)
+        let file = try AVAudioFile(forReading:url)
+        let format = file.processingFormat
+        guard format.sampleRate == outputRate,format.channelCount == 1,
+              format.commonFormat == .pcmFormatFloat32,!format.isInterleaved,
+              file.length > 0,file.length <= 2_100_000,
+              let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(file.length)) else {
+            throw MobileError("Formato Fish no compatible con modo Live. Usa modo clásico.")
+        }
+        try file.read(into:buffer)
+        guard buffer.frameLength > 0 else { throw MobileError("Audio vacío.") }
+        let epoch = playbackGeneration
+        playing = true
+        signal?("speaking",0)
+        player.scheduleBuffer(buffer,completionCallbackType:.dataPlayedBack) { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,self.playbackGeneration == epoch else { return }
+                self.playing = false
+                if self.responding { self.signal?("thinking",0) }
+            }
+        }
+        player.play()
+    }
+    private func stopPlayback() {
+        playbackGeneration += 1
+        playing = false
+        player?.stop()
+    }
+    func stop() {
+        generation += 1
+        stopPlayback()
+        if let engine {
+            engine.stop()
+            if inputTap { engine.inputNode.removeTap(onBus:0) }
+            if outputTap { player?.removeTap(onBus:0) }
+            if let player { engine.detach(player) }
+        }
+        inputTap = false
+        outputTap = false
+        engine = nil
+        player = nil
+        capturing = false
+        responding = false
+        interrupted = false
+        resetCapture()
+        noiseFloor = -55
+        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        signal?("idle",0)
+    }
+}

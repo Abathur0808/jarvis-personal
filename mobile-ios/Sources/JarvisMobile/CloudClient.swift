@@ -164,15 +164,63 @@ final class CloudClient {
         guard let final, let reply = final["reply"] as? String, !reply.isEmpty else { throw MobileError("Respuesta cloud incompleta; revisa el historial antes de repetir.") }
         return ["reply":reply,"provider":final["provider"] as? String ?? "cloud","user_id":auth.uid]
     }
+    struct LiveReply: Sendable {
+        let text: String
+        let provider: String
+    }
+    // Existing authenticated NDJSON route: consume fragments as they arrive.
+    func chatLive(_ text:String,onFragment:(String)->Void) async throws -> LiveReply {
+        let auth = try require()
+        let epoch = generation
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count <= 8000 else { throw MobileError("Texto inválido.") }
+        let url = URL(string:Self.origin+"/device/chat/stream")!
+        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:60)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject:["message":text])
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("Bearer "+auth.token,forHTTPHeaderField:"Authorization")
+        let (bytes,response) = try await session.bytes(for:request)
+        guard epoch == generation,let http = response as? HTTPURLResponse,http.url == url else { throw MobileError("Respuesta cloud inválida.") }
+        if http.statusCode == 401,auth.token == credential?.token { unlink() }
+        guard http.statusCode == 200 else { throw MobileError("HTTP \(http.statusCode): Chat Live no disponible.") }
+        guard http.value(forHTTPHeaderField:"Content-Type")?.lowercased().hasPrefix("application/x-ndjson") == true else {
+            throw MobileError("Formato de respuesta Live inválido.")
+        }
+        var line = Data()
+        var total = 0
+        var final:LiveReply?
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard epoch == generation else { throw MobileError("Sesión modificada.") }
+            total += 1
+            guard total <= 5*1024*1024,line.count <= 1024*1024 else { throw MobileError("Respuesta Live demasiado grande.") }
+            if byte != 10 { line.append(byte);continue }
+            if line.isEmpty { continue }
+            let event = try object(line)
+            line.removeAll(keepingCapacity:true)
+            if event["type"] as? String == "error" { throw MobileError("El cerebro cloud no pudo responder.") }
+            guard event["user_id"] as? String == auth.uid else { throw MobileError("Identidad de respuesta inválida.") }
+            switch event["type"] as? String {
+            case "fragment":
+                if let fragment = event["text"] as? String,!fragment.isEmpty { onFragment(fragment) }
+            case "done":
+                guard let reply = event["reply"] as? String,!reply.isEmpty else { throw MobileError("Respuesta Live vacía.") }
+                final = LiveReply(text:reply,provider:event["provider"] as? String ?? "cloud")
+            default: break
+            }
+            if let final { return final }
+        }
+        throw MobileError("Respuesta Live incompleta. Revisa el historial antes de repetir.")
+    }
     func voiceStatus() async throws -> [String: Any] {
         let auth = try require()
         let (data, _) = try await request("/device/voice/status",auth:auth)
         return try checked(data,auth)
     }
-    func transcribe(_ audio: Data) async throws -> String {
+    func transcribe(_ audio: Data,mime:String = "audio/mp4") async throws -> String {
         let auth = try require()
         guard !audio.isEmpty, audio.count <= 2*1024*1024 else { throw MobileError("Grabación inválida.") }
-        let (data, _) = try await request("/device/voice/stt",method:"POST",body:audio,mime:"audio/mp4",auth:auth)
+        let (data, _) = try await request("/device/voice/stt",method:"POST",body:audio,mime:mime,auth:auth)
         let value = try checked(data,auth)
         guard let text = value["text"] as? String, !text.isEmpty else { throw MobileError("No se reconoció voz.") }
         return text

@@ -30,6 +30,9 @@ struct MobileSurface: UIViewRepresentable {
         context.coordinator.audio.signal = { [weak coordinator = context.coordinator] state,level in
             coordinator?.emit("jarvis-audio", ["state":state,"level":level])
         }
+        context.coordinator.duplex.signal = { [weak coordinator = context.coordinator] state,level in
+            coordinator?.emit("jarvis-audio", ["state":state,"level":level])
+        }
         if let directory = Bundle.module.resourceURL?.appendingPathComponent("Web"),
            FileManager.default.fileExists(atPath:directory.appendingPathComponent("index.html").path) {
             let index = directory.appendingPathComponent("index.html")
@@ -52,6 +55,8 @@ struct MobileSurface: UIViewRepresentable {
         var entry:URL?
         let cloud = CloudClient()
         let audio = NativeAudio()
+        let duplex = DuplexAudio()
+        private var liveTurn:Task<Void,Error>?
         let googleAuth = MobileGoogleAuth()
         var pending:Task<Void,Never>?
         private var observer:NSObjectProtocol?
@@ -72,25 +77,31 @@ struct MobileSurface: UIViewRepresentable {
         func cancel() {
             pending?.cancel()
             voiceTask?.cancel()
+            liveTurn?.cancel()
+            duplex.stop()
             audio.reset()
         }
         private func setVoicePhase(_ phase:String) {
             voicePhase = phase
             emit("jarvis-voice-mode",["mode":phase])
         }
-        private func startVoice(_ wake:Bool) {
+        private func startVoice(_ wake:Bool,live:Bool = false) {
             previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
             setVoicePhase(wake ? "armed" : "active")
             voiceTask = Task { [weak self] in
                 guard let self else { return }
                 defer {
+                    self.duplex.stop()
                     self.audio.reset()
                     UIApplication.shared.isIdleTimerDisabled = self.previousIdleTimer
                     self.voiceTask = nil
                     self.setVoicePhase("off")
                 }
-                do { try await self.voiceLoop(wake:wake) }
+                do {
+                    if live { try await self.liveLoop(wake:wake) }
+                    else { try await self.voiceLoop(wake:wake) }
+                }
                 catch {
                     if !Task.isCancelled {
                         self.emit("jarvis-voice-error",["message":error.localizedDescription])
@@ -173,6 +184,152 @@ struct MobileSurface: UIViewRepresentable {
                 }
             }
         }
+        // Reuse the local-only wake path before opening the duplex microphone.
+        private func awaitWake() async throws -> String {
+            _ = try await audio.prepareLocalSpeech()
+            setVoicePhase("armed")
+            var failures = 0
+            while !Task.isCancelled {
+                guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
+                guard let _ = try await captureUtterance() else { continue }
+                let text:String
+                do { text = try await audio.localTranscript();failures = 0 }
+                catch {
+                    try Task.checkCancellation()
+                    failures += 1
+                    if failures >= 3 { throw error }
+                    continue
+                }
+                try Task.checkCancellation()
+                if let match = text.range(of:#"\b(yarbis|jarvis|yarvis|jarbis)\b"#,options:[.regularExpression,.caseInsensitive]) {
+                    let prompt = String(text[match.upperBound...]).trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+                    audio.reset()
+                    return prompt
+                }
+            }
+            throw CancellationError()
+        }
+
+        private func liveLoop(wake:Bool) async throws {
+            duplex.onBargeIn = { [weak self] in self?.liveTurn?.cancel() }
+            defer { duplex.onBargeIn = nil;liveTurn?.cancel();liveTurn = nil;duplex.stop() }
+            repeat {
+                var prompt = wake ? try await awaitWake() : ""
+                try Task.checkCancellation()
+                setVoicePhase("active")
+                try await duplex.start()
+                var deadline = ProcessInfo.processInfo.systemUptime + 30
+                while !Task.isCancelled {
+                    guard UIApplication.shared.applicationState == .active else { return }
+                    guard duplex.isRunning else { throw MobileError("Audio Live interrumpido. Reinicia la sesión o usa modo clásico.") }
+                    if prompt.isEmpty {
+                        if let data = duplex.takeUtterance() {
+                            duplex.signal?("processing",0)
+                            prompt = try await cloud.transcribe(data,mime:"audio/wav").trimmingCharacters(in:.whitespacesAndNewlines)
+                            try Task.checkCancellation()
+                            if prompt.isEmpty {
+                                duplex.listen()
+                                deadline = ProcessInfo.processInfo.systemUptime + 30
+                                continue
+                            }
+                        } else {
+                            if !duplex.inUtterance && ProcessInfo.processInfo.systemUptime > deadline { break }
+                            try await Task.sleep(for:.milliseconds(40))
+                            continue
+                        }
+                    }
+                    let question = prompt
+                    prompt = ""
+                    emit("jarvis-voice-message",["role":"user","text":question])
+                    duplex.beginResponse()
+                    let turn = Task { try await self.speakLive(question) }
+                    liveTurn = turn
+                    do { try await turn.value }
+                    catch {
+                        if Task.isCancelled { turn.cancel();throw CancellationError() }
+                        if !duplex.interrupted { throw error }
+                    }
+                    liveTurn = nil
+                    duplex.finishResponse()
+                    deadline = ProcessInfo.processInfo.systemUptime + 30
+                }
+                duplex.stop()
+            } while wake && !Task.isCancelled
+        }
+
+        @MainActor
+        private final class FragmentQueue {
+            var pieces:[String] = []
+            var done = false
+            var result:CloudClient.LiveReply?
+            var error:Error?
+        }
+        private var lastLiveTTSStart = -100.0
+
+        private func speakLive(_ question:String) async throws {
+            let queue = FragmentQueue()
+            let producer = Task {
+                defer { queue.done = true }
+                do {
+                    queue.result = try await cloud.chatLive(question) { fragment in
+                        queue.pieces.append(fragment)
+                    }
+                } catch { queue.error = error }
+            }
+            defer { producer.cancel() }
+            var spoken = false
+            while !queue.done || !queue.pieces.isEmpty {
+                try Task.checkCancellation()
+                guard duplex.isRunning,!duplex.interrupted else { throw CancellationError() }
+                if queue.pieces.isEmpty {
+                    try await Task.sleep(for:.milliseconds(35))
+                    continue
+                }
+                var fragment = queue.pieces.removeFirst()[...]
+                while !fragment.isEmpty {
+                    try Task.checkCancellation()
+                    let end = fragment.index(fragment.startIndex,offsetBy:min(220,fragment.count))
+                    let head = fragment[..<end]
+                    let cut = end == fragment.endIndex ? end : (head.lastIndex(where:{$0.isWhitespace || $0.isPunctuation}).map{fragment.index(after:$0)} ?? end)
+                    let chunk = String(fragment[..<cut]).trimmingCharacters(in:.whitespacesAndNewlines)
+                    fragment = fragment[cut...]
+                    if chunk.isEmpty { continue }
+                    try await playLiveChunk(chunk)
+                    spoken = true
+                }
+            }
+            if let error = queue.error { throw error }
+            guard let result = queue.result else { throw MobileError("Respuesta Live incompleta.") }
+            // Some backend routes return a final reply without speech fragments.
+            if !spoken {
+                var rest = result.text[...]
+                while !rest.isEmpty {
+                    let end = rest.index(rest.startIndex,offsetBy:min(220,rest.count))
+                    try await playLiveChunk(String(rest[..<end]))
+                    rest = rest[end...]
+                }
+            }
+            try Task.checkCancellation()
+            emit("jarvis-voice-message",["role":"assistant","text":result.text,"provider":result.provider])
+        }
+
+        private func playLiveChunk(_ text:String) async throws {
+            // Same server's per-account TTS rate limit, no paid fallback.
+            let delay = 2.15 - (ProcessInfo.processInfo.systemUptime-lastLiveTTSStart)
+            if delay > 0 { try await Task.sleep(for:.milliseconds(Int(delay*1000)+1)) }
+            try Task.checkCancellation()
+            guard duplex.isRunning,!duplex.interrupted else { throw CancellationError() }
+            lastLiveTTSStart = ProcessInfo.processInfo.systemUptime
+            let bytes = try await cloud.synthesize(text)
+            try Task.checkCancellation()
+            guard !duplex.interrupted else { throw CancellationError() }
+            try duplex.play(bytes)
+            while duplex.isPlaying {
+                guard duplex.isRunning else { throw MobileError("Audio Live interrumpido.") }
+                try await Task.sleep(for:.milliseconds(40))
+            }
+            try Task.checkCancellation()
+        }
         func emit(_ event:String,_ value:[String:Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject:value,options:[.fragmentsAllowed]),
                   let json = String(data:data,encoding:.utf8) else { return }
@@ -210,6 +367,8 @@ struct MobileSurface: UIViewRepresentable {
             let value = object["value"] as? String ?? ""
             if command == "voiceStop" {
                 voiceTask?.cancel()
+                liveTurn?.cancel()
+                duplex.stop()
                 audio.reset()
                 emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
                 return
@@ -217,12 +376,12 @@ struct MobileSurface: UIViewRepresentable {
             if command == "voiceStart" {
                 guard pending == nil,voiceTask == nil,cloud.linked,
                       UIApplication.shared.applicationState == .active,
-                      value == "wake" || value == "direct" else {
+                      ["wake","direct","live","liveWake"].contains(value) else {
                     emit("jarvis-reply",["id":id,"ok":false,"error":"Vincula tu cuenta y detén cualquier captura antes de activar la voz."])
                     return
                 }
                 audio.reset()
-                startVoice(value == "wake")
+                startVoice(value == "wake" || value == "liveWake",live:value == "live" || value == "liveWake")
                 emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
                 return
             }

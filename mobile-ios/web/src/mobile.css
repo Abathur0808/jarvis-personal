@@ -35,3 +35,5 @@
 .mobile-voice-focus{position:absolute;z-index:24;left:16px;right:16px;bottom:max(22px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:14px;pointer-events:none}
 .voice-focus-label{font-size:11px;letter-spacing:2px;color:#9ccaff;text-align:center}
 .mobile-voice-focus button{padding:10px 20px;pointer-events:auto}
+
+.mobile-voice-launch button{min-width:0;white-space:nowrap;font-size:11px}
