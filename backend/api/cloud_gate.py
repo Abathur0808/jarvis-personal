@@ -67,7 +67,7 @@ class CloudGate:
                                                    b"x-content-type-options", b"content-security-policy"}]
                     headers += [
                         (b"cache-control", b"no-store"),
-                        (b"referrer-policy", b"same-origin" if diagnostic else b"no-referrer"),
+                        (b"referrer-policy", b"same-origin" if diagnostic or route == ("GET", "/account/gmail") else b"no-referrer"),
                         (b"x-content-type-options", b"nosniff"),
                         (b"content-security-policy", policy),
                     ]

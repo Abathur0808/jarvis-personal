@@ -14,6 +14,7 @@ import re
 import secrets
 import time
 from contextlib import closing
+from html import escape
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -213,7 +214,11 @@ def install(accounts):
             "login_hint": user["email"], "state": state, "nonce": nonce,
             "code_challenge": challenge, "code_challenge_method": "S256",
         })
-        return RedirectResponse(target, 303)
+        # Separate navigation from the protected POST; CSP form-action stays self-only.
+        url = escape(target, quote=True)
+        return HTMLResponse(f'<!doctype html><html lang="es"><meta charset="utf-8">'
+                            f'<meta http-equiv="refresh" content="0;url={url}">'
+                            f'<p><a href="{url}">Continuar con Google</a></p></html>')
 
     @app.get("/auth/gmail/callback")
     async def callback(request: Request, state: str = "", code: str = "", error: str = ""):

@@ -43,3 +43,26 @@ def test_cloud_gate():
 def test_token_required():
     with pytest.raises(RuntimeError):
         CloudGate(FastAPI(), "")
+
+
+def test_gmail_portal_referrer_policy():
+    class Accounts:
+        ROUTES = {("GET", "/account/gmail"), ("GET", "/auth/gmail/callback")}
+        app = FastAPI()
+
+        def close(self):
+            pass
+
+    accounts = Accounts()
+
+    @accounts.app.get("/account/gmail")
+    @accounts.app.get("/auth/gmail/callback")
+    def page():
+        return {"ok": True}
+
+    with TestClient(CloudGate(FastAPI(), TOKEN, accounts)) as client:
+        portal = client.get("/account/gmail")
+        assert portal.headers["referrer-policy"] == "same-origin"
+        assert "form-action 'self'" in portal.headers["content-security-policy"]
+        assert portal.headers["cache-control"] == "no-store"
+        assert client.get("/auth/gmail/callback").headers["referrer-policy"] == "no-referrer"
