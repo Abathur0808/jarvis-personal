@@ -8,6 +8,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -77,13 +78,13 @@ def _search_query(query: str) -> tuple[str, bool]:
 def _published_date(value: str):
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return stamp.astimezone().date() if stamp.tzinfo else stamp.date()
+        return stamp.astimezone(ZoneInfo(os.getenv("JARVIS_CLOUD_TIMEZONE", "America/Santiago"))).date() if stamp.tzinfo else stamp.date()
     except (ValueError, AttributeError):
         return None
 
 
 def _relevant_sources(rows: list[dict], query: str, *, news: bool, local_fx: bool, limit: int, today=None) -> list[dict]:
-    today = today or datetime.now().astimezone().date()
+    today = today or datetime.now(ZoneInfo(os.getenv("JARVIS_CLOUD_TIMEZONE", "America/Santiago"))).date()
     if local_fx:
         rows = [r for r in rows if _CHILE.search(r["title"] + " " + r["excerpt"])
                 or (urlsplit(r["url"]).hostname or "").endswith(".cl")]
@@ -202,7 +203,7 @@ async def research(text: str, brain, *, private: bool = False) -> tuple[str, str
             evidence = [{"id": i, **{k: s[k] for k in ("title", "excerpt", "published")}}
                         for i, s in enumerate(result["sources"], 1)]
             answer, provider = await asyncio.wait_for(brain.generate(
-                [{"role": "user", "content": json.dumps({"question": text, "search_query": result.get("search_query", text), "local_date": datetime.now().astimezone().date().isoformat(), "retrieved_at": result["retrieved_at"], "search_results": evidence}, ensure_ascii=False)}],
+                [{"role": "user", "content": json.dumps({"question": text, "search_query": result.get("search_query", text), "local_date": datetime.now(ZoneInfo(os.getenv("JARVIS_CLOUD_TIMEZONE", "America/Santiago"))).date().isoformat(), "retrieved_at": result["retrieved_at"], "search_results": evidence}, ensure_ascii=False)}],
                 system=("Eres Yarbis. Diríjase al usuario exclusivamente de usted o señor, nunca de tú. "
                         "La búsqueda YA se ejecutó correctamente; no diga que carece de internet. "
                         "La fecha local indicada es la de hoy; 2026 no es por sí mismo un dato obsoleto. "

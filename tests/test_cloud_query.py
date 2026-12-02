@@ -22,6 +22,7 @@ def test_web_intents():
 def test_cloud_capability_routing():
     assert route("¿Puedes revisar mi correo?")[0] == "mail"
     assert route("Lee mis correos electrónicos")[0] == "mail"
+    assert route("No revises mi correo")[0] == "mail_noop"
     assert route("Envía un correo por Gmail")[0] == "mail_write"
     assert route("¿Puedes navegar por internet?")[0] == "web_cap"
     assert route("Busca Cobreloa")[0] == "web"

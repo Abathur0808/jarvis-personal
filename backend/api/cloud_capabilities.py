@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from backend.brain.web import search_web
 
 LOG = logging.getLogger(__name__)
-KINDS = {"mail", "mail_write", "brief", "weather", "web_cap"}
+KINDS = {"mail", "mail_write", "mail_noop", "brief", "weather", "web_cap"}
 
 
 def number(value):
@@ -84,11 +84,9 @@ async def mail_reply(accounts, user):
         return "Señor, no encontré mensajes en su bandeja de entrada."
     unread = sum(bool(r["unread"]) for r in rows)
     out = [f"Señor, consulté {len(rows)} mensajes recientes de su bandeja de entrada; {unread} están sin leer."]
-    for row in rows[:3]:
-        # Literal subject metadata only, no command execution or LLM.
-        subject = " ".join(row["subject"].split())[:120] or "Sin asunto"
-        out.append("Asunto: " + subject + ".")
-    out.append("Solo consulté encabezados, sin modificar mensajes.")
+    # The response may be sent to a remote TTS service. Do not include
+    # subjects, senders, message content, or other raw Gmail data.
+    out.append("Puede revisar remitentes y asuntos en el portal privado. No he modificado ningún mensaje.")
     return " ".join(out)
 
 
@@ -106,6 +104,8 @@ async def brief(accounts, user):
 async def answer(kind, accounts, user):
     if kind == "mail":
         return await mail_reply(accounts, user), "gmail"
+    if kind == "mail_noop":
+        return "Entendido, señor. No consultaré su correo en este turno.", "gmail"
     if kind == "mail_write":
         return "Señor, puedo consultar los encabezados de Gmail. El envío, la edición y el borrado aún no están habilitados por voz.", "gmail"
     if kind == "brief":

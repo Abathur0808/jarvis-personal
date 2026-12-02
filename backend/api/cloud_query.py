@@ -33,6 +33,8 @@ def route(text, previous=""):
     if _CLOCK.fullmatch(n):
         return "clock", ""
     if _MAIL.search(n):
+        if re.search(r"\b(?:no|sin) (?:quiero que |necesito que )?(?:revis\w*|le\w*|consult\w*|mir\w*|busc\w*|acced\w*)\b",n):
+            return "mail_noop", ""
         if _MAIL_WRITE.search(n):
             return "mail_write", ""
         if _MAIL_READ.search(n):
