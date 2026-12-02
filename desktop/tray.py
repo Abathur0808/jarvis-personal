@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from typing import Callable
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
 
 def make_icon(size: int = 64) -> Image.Image:
-    """Orbe JARVIS simple: círculo cian con núcleo brillante."""
+    """Load the branded core if installed; preserve the old icon as fallback."""
+    path = Path(__file__).with_name("jarvis.ico")
+    if path.is_file():
+        try:
+            with Image.open(path) as source:
+                return source.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        except (OSError, ValueError):
+            pass
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     c = size / 2

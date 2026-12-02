@@ -14,6 +14,7 @@ Ciclo de vida:
 from __future__ import annotations
 
 import json
+import inspect
 import sys
 import threading
 import time
@@ -149,10 +150,13 @@ def main() -> None:
 
     # 5. Iniciar webview (bloquea hasta cerrar)
     try:
+        icon_path = PROJECT_ROOT / "desktop" / "jarvis.ico"
+        icon_options = {"icon": str(icon_path)} if icon_path.is_file() and "icon" in inspect.signature(webview.start).parameters else {}
         webview.start(
             gui="edgechromium",  # WebView2 (Edge) — nativo en Windows 11
             private_mode=False,
             storage_path=str(PROJECT_ROOT / "data" / "webview"),
+            **icon_options,
         )
     finally:
         # Si webview termina sin do_quit (p. ej. error), limpiar
