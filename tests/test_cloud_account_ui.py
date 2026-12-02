@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from backend.api.main import create_app
 from backend.brain.cloud_client import CloudChatClient, CloudRequestError
 
-ORIGIN = "https://jarvis-personal.go.altare.global"
+ORIGIN = "https://jarvis-personal.chilecentral.cloudapp.azure.com"
 ACCOUNT = "g_" + "a"*64
 TOKEN = "d_" + "b"*43
 SNAPSHOT = {"user_id":ACCOUNT,"email":"a@example.com","display_name":"A",

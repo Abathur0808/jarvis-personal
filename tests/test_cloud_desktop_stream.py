@@ -70,7 +70,7 @@ def test_connect_error():
 
 ACCOUNT_ID = "g_" + "a" * 64
 DEVICE_TOKEN = "d_" + "b" * 43
-DEVICE_ORIGIN = "https://jarvis-personal.go.altare.global"
+DEVICE_ORIGIN = "https://jarvis-personal.chilecentral.cloudapp.azure.com"
 
 
 def account_client(handler):
@@ -143,3 +143,16 @@ def test_account_opt_in_uses_stored_credential(monkeypatch):
 def test_account_token_not_sent_to_another_origin():
     with pytest.raises(ValueError):
         CloudChatClient("https://example.com", DEVICE_TOKEN, account_id=ACCOUNT_ID)
+
+
+@pytest.mark.parametrize("provider", ["clock","local","gmail","brief","weather"])
+def test_new_cloud_capabilities(provider):
+    client = account_client(lambda req: response([
+        {"type":"fragment","text":"Respuesta", "user_id":ACCOUNT_ID},
+        {"type":"done","reply":"Respuesta","provider":provider,"user_id":ACCOUNT_ID}
+    ]))
+    assert asyncio.run(client.chat("Hola"))["provider"] == provider
+
+def test_old_origin_rejected():
+    with pytest.raises(ValueError):
+        CloudChatClient("https://jarvis-personal.go.altare.global", DEVICE_TOKEN, account_id=ACCOUNT_ID)

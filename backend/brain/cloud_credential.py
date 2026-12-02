@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-ORIGIN = "https://jarvis-personal.go.altare.global"
+ORIGIN = "https://jarvis-personal.chilecentral.cloudapp.azure.com"
 
 class Blob(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]

@@ -26,7 +26,7 @@ class CloudChatClient:
         if len(token) < 32 or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("JARVIS_CLOUD_TOKEN missing or invalid")
         if account_id is not None:
-            if (url != "https://jarvis-personal.go.altare.global"
+            if (url != "https://jarvis-personal.chilecentral.cloudapp.azure.com"
                     or not re.fullmatch(r"g_[a-f0-9]{64}", account_id)
                     or not re.fullmatch(r"d_[A-Za-z0-9_-]{43}", token)):
                 raise ValueError("Vínculo cloud inválido")
@@ -105,7 +105,7 @@ class CloudChatClient:
             reply = data["reply"]
             provider = data["provider"]
             if (data["user_id"] != "default" or not isinstance(reply, str)
-                    or not reply.strip() or provider not in {"groq", "memory", "web", "echo"}):
+                    or not reply.strip() or provider not in {"groq", "memory", "web", "echo", "clock", "local", "gmail", "brief", "weather"}):
                 raise ValueError()
         except (ValueError, TypeError, KeyError):
             raise CloudRequestError("Respuesta cloud inválida") from None
@@ -156,7 +156,7 @@ class CloudChatClient:
                                 yield event
                         elif kind == "done":
                             if (not isinstance(event.get("reply"), str)
-                                    or event.get("provider") not in {"groq", "memory", "web", "echo"}):
+                                    or event.get("provider") not in {"groq", "memory", "web", "echo", "clock", "local", "gmail", "brief", "weather"}):
                                 raise ValueError()
                             if not isinstance(event.get("stats"), dict):
                                 event["stats"] = {}
