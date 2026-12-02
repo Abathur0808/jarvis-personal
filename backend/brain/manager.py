@@ -151,7 +151,7 @@ class BrainManager:
                     )
         raise ProviderError(
             f"Todos los proveedores fallaron. Último error: {last_error}"
-        )
+        ) from last_error
 
     async def voice_fragments(self, messages, *, system="", hedge_delay=2.0):
         """Conservar el intento principal mientras un respaldo local prepara audio."""
@@ -276,4 +276,4 @@ class BrainManager:
                     )
         raise ProviderError(
             f"Todos los proveedores fallaron. Último error: {last_error}"
-        )
+        ) from last_error
