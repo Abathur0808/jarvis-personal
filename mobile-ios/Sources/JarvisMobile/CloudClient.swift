@@ -53,7 +53,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
 
 @MainActor
 final class CloudClient {
-    static let origin = "https://jarvis-personal.go.altare.global"
+    static let origin = "https://jarvis-personal.chilecentral.cloudapp.azure.com"
     private var credential = Vault.load()
     private var generation = 0
     var linked: Bool { credential != nil }
