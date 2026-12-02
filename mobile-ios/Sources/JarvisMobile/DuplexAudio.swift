@@ -24,6 +24,12 @@ final class DuplexAudio {
     private var silentSeconds = 0.0
     private var speechSeconds = 0.0
     private var noiseFloor = -55.0
+    private var bargeWindow = 0.0
+    private var bargeVoiced = 0.0
+    private var bargeGap = 0.0
+    private var bargeMinDB = 0.0
+    private var bargeMaxDB = -120.0
+    private var playbackFloor = -55.0
     private var ready: Data?
     private var capturing = false
     private var responding = false
@@ -169,25 +175,36 @@ final class DuplexAudio {
             guard n > 0, n <= 16384 else { return }
             var pcm = Data(capacity:n*2)
             var sum = 0.0
+            var crossings = 0
+            var previous: Float = 0
             for i in 0..<n {
                 let x = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
                 sum += Double(x)*Double(x)
+                if i > 0 && (x >= 0) != (previous >= 0) { crossings += 1 }
+                previous = x
                 var v = Int16(x * 32767).littleEndian
                 withUnsafeBytes(of:&v) { pcm.append(contentsOf:$0) }
             }
             let db = 20*log10(max(0.000001,sqrt(sum/Double(n))))
             let packet = pcm
             let frames = n
+            let crossingRate = Double(crossings) * buffer.format.sampleRate / Double(n)
             Task { @MainActor [weak self] in
                 guard let self,self.generation == epoch else { return }
                 self.receivedFrames += frames
-                self.ingest(packet,frames:frames,db:db)
+                self.ingest(packet,frames:frames,db:db,crossingRate:crossingRate)
             }
         }
         inputTap = true
     }
 
+    private func resetBarge() {
+        bargeWindow = 0; bargeVoiced = 0; bargeGap = 0
+        bargeMinDB = 0; bargeMaxDB = -120
+    }
+
     private func resetCapture() {
+        resetBarge()
         preRoll.removeAll(keepingCapacity:true)
         utterance.removeAll(keepingCapacity:true)
         voicedSeconds = 0
@@ -207,6 +224,7 @@ final class DuplexAudio {
         resetCapture()
         capturing = true
         responding = true
+        playbackFloor = noiseFloor
         interrupted = false
         signal?("thinking",0)
     }
@@ -219,25 +237,59 @@ final class DuplexAudio {
         return value
     }
 
-    private func ingest(_ packet:Data,frames:Int,db:Double) {
+    private func ingest(_ packet:Data,frames:Int,db:Double,crossingRate:Double) {
         guard capturing,rate > 0 else { return }
         let dt = Double(frames)/rate
         if !responding { signal?("listening",max(0,min(1,(db+55)/55))) }
         // More conservative while the speaker is active; device AEC handles
         // echo first, this threshold handles residual noise. Tune on-device.
-        let threshold = responding ? max(-34,min(-20,noiseFloor+18)) : max(-45,min(-25,noiseFloor+12))
+        let threshold = responding ? max(-30,min(-17,max(noiseFloor,playbackFloor)+18)) : max(-45,min(-25,noiseFloor+12))
         let voiced = db > threshold
         if !heardVoice {
             preRoll.append(packet)
-            let limit = Int(rate*0.40)*2
+            let limit = Int(rate*(responding ? 0.90 : 0.40))*2
             if preRoll.count > limit { preRoll.removeFirst(preRoll.count-limit) }
-            if voiced { voicedSeconds += dt }
-            else {
-                voicedSeconds = 0
-                if !responding { noiseFloor = max(-75,min(-35,noiseFloor*0.98+db*0.02)) }
+            if responding {
+                // Energy alone is not speech. Reject brief transients and
+                // stationary noise; allow short gaps between syllables.
+                let plausible = voiced && crossingRate >= 80 && crossingRate <= 8000
+                if bargeWindow == 0 && !plausible {
+                    playbackFloor = max(-75,min(-35,playbackFloor*0.96+db*0.04))
+                    return
+                }
+                bargeWindow += dt
+                if plausible {
+                    bargeVoiced += dt
+                    bargeGap = 0
+                    bargeMinDB = min(bargeMinDB,db)
+                    bargeMaxDB = max(bargeMaxDB,db)
+                } else {
+                    bargeGap += dt
+                }
+                if bargeGap > 0.14 {
+                    resetBarge()
+                    return
+                }
+                let minimum = playing ? 0.50 : 0.38
+                let enough = bargeWindow >= minimum && bargeVoiced >= minimum*0.78
+                    && bargeMaxDB-bargeMinDB >= 3.0 && plausible
+                if !enough {
+                    if bargeWindow >= 0.90 {
+                        // Persistent, unmodulated noise: learn its floor
+                        // gradually rather than cutting the response.
+                        playbackFloor = max(-75,min(-35,playbackFloor*0.8+db*0.2))
+                        resetBarge()
+                    }
+                    return
+                }
+            } else {
+                if voiced { voicedSeconds += dt }
+                else {
+                    voicedSeconds = 0
+                    noiseFloor = max(-75,min(-35,noiseFloor*0.98+db*0.02))
+                }
+                guard voicedSeconds >= 0.12 else { return }
             }
-            let minimum = responding ? 0.24 : 0.12
-            guard voicedSeconds >= minimum else { return }
             heardVoice = true
             utterance = preRoll
             preRoll.removeAll(keepingCapacity:true)
