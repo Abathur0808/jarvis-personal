@@ -6,9 +6,16 @@ import AVFoundation
 
 @main
 struct JarvisMobileApp: App {
+    @State private var liveRequest: UUID?
     var body: some Scene {
         WindowGroup {
-            MobileSurface()
+            MobileSurface(liveRequest:liveRequest)
+                .onOpenURL { url in
+                    // Keep the OAuth callback distinct from the explicit Live command.
+                    guard url.absoluteString == "cl.jarvis.personal.mobile://live"
+                          || url.absoluteString == "cl.jarvis.personal.mobile://live/" else { return }
+                    liveRequest = UUID()
+                }
                 .preferredColorScheme(.dark)
                 .background(Color.black.ignoresSafeArea())
         }
@@ -16,6 +23,7 @@ struct JarvisMobileApp: App {
 }
 
 struct MobileSurface: UIViewRepresentable {
+    let liveRequest: UUID?
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -43,7 +51,9 @@ struct MobileSurface: UIViewRepresentable {
         }
         return view
     }
-    func updateUIView(_ uiView: WKWebView,context:Context) {}
+    func updateUIView(_ uiView: WKWebView,context:Context) {
+        context.coordinator.requestShortcut(liveRequest)
+    }
     static func dismantleUIView(_ uiView:WKWebView,coordinator:Coordinator) {
         coordinator.cancel()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName:"jarvis")
@@ -64,6 +74,9 @@ struct MobileSurface: UIViewRepresentable {
         private var voiceTask:Task<Void,Never>?
         private var voicePhase = "off"
         private var previousIdleTimer = false
+        private var shortcutReady = false
+        private var lastShortcut: UUID?
+        private var shortcutTask: Task<Void,Never>?
         override init() {
             super.init()
             observer = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main) { [weak self] _ in
@@ -75,6 +88,7 @@ struct MobileSurface: UIViewRepresentable {
             }
         }
         func cancel() {
+            shortcutTask?.cancel()
             pending?.cancel()
             voiceTask?.cancel()
             liveTurn?.cancel()
@@ -85,7 +99,50 @@ struct MobileSurface: UIViewRepresentable {
             voicePhase = phase
             emit("jarvis-voice-mode",["mode":phase])
         }
-        private func startVoice(_ wake:Bool,live:Bool = false) {
+        func requestShortcut(_ request:UUID?) {
+            guard let request,request != lastShortcut else { return }
+            lastShortcut = request
+            guard voiceTask == nil,shortcutTask == nil else { return }
+            shortcutTask = Task { [weak self] in
+                guard let self else { return }
+                defer { self.shortcutTask = nil }
+                do {
+                    // Wait for foreground activation and for the Web UI to
+                    // finish its initial authenticated status/snapshot calls.
+                    let deadline = ProcessInfo.processInfo.systemUptime + 20
+                    while !self.shortcutReady || self.pending != nil
+                        || UIApplication.shared.applicationState != .active {
+                        try Task.checkCancellation()
+                        guard ProcessInfo.processInfo.systemUptime < deadline else {
+                            throw MobileError("No se pudo preparar la activación Live.")
+                        }
+                        try await Task.sleep(for:.milliseconds(80))
+                    }
+                    guard self.voiceTask == nil else { return }
+                    guard self.cloud.linked else { throw MobileError("Vincula tu cuenta antes de activar Live.") }
+                    guard !self.audio.isRecording,!self.audio.isPlaying else {
+                        throw MobileError("Detén la captura o reproducción manual primero.")
+                    }
+                    _ = try await self.cloud.health()
+                    let status = try await self.cloud.voiceStatus()
+                    try Task.checkCancellation()
+                    guard status["stt_configured"] as? Bool == true,
+                          status["tts_configured"] as? Bool == true else {
+                        throw MobileError("Verifica Groq y Fish Audio.")
+                    }
+                    guard self.voiceTask == nil,self.pending == nil,
+                          !self.audio.isRecording,!self.audio.isPlaying,
+                          UIApplication.shared.applicationState == .active else { return }
+                    self.audio.reset()
+                    self.startVoice(false,live:true,greeting:true)
+                } catch {
+                    if !Task.isCancelled {
+                        self.emit("jarvis-voice-error",["message":error.localizedDescription])
+                    }
+                }
+            }
+        }
+        private func startVoice(_ wake:Bool,live:Bool = false,greeting:Bool = false) {
             previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
             setVoicePhase(wake ? "armed" : "active")
@@ -99,7 +156,7 @@ struct MobileSurface: UIViewRepresentable {
                     self.setVoicePhase("off")
                 }
                 do {
-                    if live { try await self.liveLoop(wake:wake) }
+                    if live { try await self.liveLoop(wake:wake,greeting:greeting) }
                     else { try await self.voiceLoop(wake:wake) }
                 }
                 catch {
@@ -210,7 +267,7 @@ struct MobileSurface: UIViewRepresentable {
             throw CancellationError()
         }
 
-        private func liveLoop(wake:Bool) async throws {
+        private func liveLoop(wake:Bool,greeting:Bool = false) async throws {
             duplex.onBargeIn = { [weak self] in self?.liveTurn?.cancel() }
             defer { duplex.onBargeIn = nil;liveTurn?.cancel();liveTurn = nil;duplex.stop() }
             repeat {
@@ -218,6 +275,29 @@ struct MobileSurface: UIViewRepresentable {
                 try Task.checkCancellation()
                 setVoicePhase("active")
                 try await duplex.start()
+                if greeting {
+                    // Use the established Fish pipeline; no artificial user
+                    // message or LLM call just to greet.
+                    duplex.beginResponse()
+                    let welcome = Task {
+                        let bytes = try await self.synthesizeLiveChunk("¿En qué puedo ayudarle, señor?")
+                        try Task.checkCancellation()
+                        try self.duplex.play(bytes)
+                        while self.duplex.isPlaying {
+                            try await Task.sleep(for:.milliseconds(20))
+                        }
+                    }
+                    liveTurn = welcome
+                    do { try await welcome.value }
+                    catch {
+                        if Task.isCancelled { welcome.cancel();throw CancellationError() }
+                        if !duplex.interrupted {
+                            emit("jarvis-voice-error",["message":"No se pudo reproducir el saludo. Live sigue escuchando."])
+                        }
+                    }
+                    liveTurn = nil
+                    duplex.finishResponse()
+                }
                 var deadline = ProcessInfo.processInfo.systemUptime + 30
                 var recoveries = 0
                 while !Task.isCancelled {
@@ -437,7 +517,13 @@ struct MobileSurface: UIViewRepresentable {
                   let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let id = object["id"] as? Int,let command = object["command"] as? String else { return }
             let value = object["value"] as? String ?? ""
+            if command == "shortcutReady" {
+                shortcutReady = true
+                emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
+                return
+            }
             if command == "voiceStop" {
+                shortcutTask?.cancel()
                 voiceTask?.cancel()
                 liveTurn?.cancel()
                 duplex.stop()
@@ -446,7 +532,7 @@ struct MobileSurface: UIViewRepresentable {
                 return
             }
             if command == "voiceStart" {
-                guard pending == nil,voiceTask == nil,cloud.linked,
+                guard pending == nil,voiceTask == nil,shortcutTask == nil,cloud.linked,
                       UIApplication.shared.applicationState == .active,
                       ["wake","direct","live","liveWake"].contains(value) else {
                     emit("jarvis-reply",["id":id,"ok":false,"error":"Vincula tu cuenta y detén cualquier captura antes de activar la voz."])

@@ -53,7 +53,7 @@ function App(){
     try{await fn()}catch(e){const msg=e instanceof Error?e.message:String(e);if(msg.startsWith('HTTP 401'))clear();setError(msg);setState('idle')}
     finally{busyRef.current=false;setBusy(false)}
   }
-  useEffect(()=>{let active=true;const initial=epoch.current;setCheckingCloud(true);void native('health').then(h=>{if(!active||epoch.current!==initial||busyRef.current)return;setOnline(h.online===true);setLinked(h.linked===true);if(h.linked)void run(async()=>{apply(await native('snapshot'));await status()})}).catch(()=>{if(active&&epoch.current===initial)setOnline(false)}).finally(()=>{if(active)setCheckingCloud(false)});return()=>{active=false}},[])
+  useEffect(()=>{let active=true;const initial=epoch.current;setCheckingCloud(true);void native('health').then(async h=>{if(!active||epoch.current!==initial||busyRef.current)return;setOnline(h.online===true);setLinked(h.linked===true);if(h.linked)await run(async()=>{apply(await native('snapshot'));await status()})}).catch(()=>{if(active&&epoch.current===initial)setOnline(false)}).finally(()=>{if(active){setCheckingCloud(false);void native('shortcutReady').catch(()=>{})}});return()=>{active=false}},[])
   useEffect(()=>{setSaved(savePlasma('mobile',plasma))},[plasma])
   useEffect(()=>{
     const receive=(e:Event)=>{const d=(e as CustomEvent).detail;if(typeof d?.state==='string'){setState(d.state);setLevel(Number(d.level)||0);if(d.state==='recorded')setCaptured(true);if(d.state==='error'){setCaptured(false);setError('No se pudo guardar la captura local.')}}}
