@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode, type CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { Activity, AudioLines, Cpu, Globe2, Mic, Pause, Play, Radio, ShieldCheck, Volume2, Waves } from "lucide-react";
 import { JarvisCore } from "../../../frontend-next/src/JarvisCore";
 import { plasmaSignal, type PlasmaSettings } from "../../../frontend-next/src/plasmaSettings";
@@ -14,14 +14,12 @@ type Props = {
   voiceAvailable: boolean;
   confirmationPending?: boolean;
   listening: boolean;
-  showChat: boolean;
   onToggleVoice: () => void;
   onPushToTalk: () => void;
   onToggleChat: () => void;
   onOpenOnboarding: () => void;
   plasmaSettings: PlasmaSettings;
   onOpenCalibration: () => void;
-  children?: ReactNode;
 };
 
 const stateLabels: Record<string, string> = {
@@ -34,7 +32,7 @@ const clamp = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 
 
 export default function MarkVIIICore({
   state, amplitude, micLevel, provider, ttsProvider, connected, voiceAvailable,
-  confirmationPending, listening, showChat, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, plasmaSettings, onOpenCalibration, children,
+  confirmationPending, listening, onToggleVoice, onPushToTalk, onToggleChat, onOpenOnboarding, plasmaSettings, onOpenCalibration,
 }: Props) {
   const speaking = state === "speaking";
   const hearing = state === "listening";
@@ -47,7 +45,7 @@ export default function MarkVIIICore({
   }), []);
   const label = confirmationPending && state === 'listening' ? 'ESPERANDO AUTORIZACIÓN' : stateLabels[state] || state.toUpperCase();
 
-  return <div className={"m8-screen m8-state-" + state + (showChat ? " m8-chat-open" : "")}
+  return <div className={"m8-screen m8-state-" + state}
     style={{ "--m8-energy": activity, "--m8-voice": level } as CSSProperties}>
     <div className="m8-nebula" aria-hidden="true" />
     <div className="m8-top-caption">
@@ -112,11 +110,10 @@ export default function MarkVIIICore({
           {listening ? "TERMINAR CAPTURA" : "INICIAR CAPTURA"}
         </button>
         <button className="m8-control" onClick={onPushToTalk} disabled={!voiceAvailable}><Mic size={16}/> GRABAR / TERMINAR</button>
-        <button className={"m8-control " + (showChat ? "engaged" : "")} onClick={onToggleChat}><AudioLines size={16}/>{showChat ? "CERRAR CANAL" : "ABRIR CANAL"}</button>
+        <button className="m8-control" onClick={onToggleChat}><AudioLines size={16}/>ABRIR CANAL</button>
       </div>
     </div>
 
     <div className="m8-bottom-label"><span><Waves size={13}/> NÚCLEO AUDIO-REACTIVO</span><span><ShieldCheck size={13}/> CUENTA PERSONAL</span><span>PLASMA 01.04 / REACTOR LIVE</span></div>
-    {showChat && <div className="m8-chat-drawer"><div className="m8-chat-drawer-head"><span>CANAL DE COMUNICACIÓN</span><button onClick={onToggleChat}>CERRAR ×</button></div>{children}</div>}
   </div>;
 }

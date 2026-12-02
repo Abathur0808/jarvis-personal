@@ -37,3 +37,9 @@
 .mobile-voice-focus button{padding:10px 20px;pointer-events:auto}
 
 .mobile-voice-launch button{min-width:0;white-space:nowrap;font-size:11px}
+
+/* Channel is a dedicated page, never a drawer over the reactor. */
+.mobile-channel-tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.mobile-universe .mobile-notice,.mobile-universe .mobile-error{position:absolute;top:60px;bottom:auto;max-height:28dvh;overflow:auto;align-items:flex-start;z-index:25}
+.mobile-universe.voice-session .mobile-notice,.mobile-universe.voice-session .mobile-error{top:max(14px,env(safe-area-inset-top))}
+.mobile-universe .mobile-notice button,.mobile-universe .mobile-error button{flex-shrink:0;min-width:36px;min-height:36px}
