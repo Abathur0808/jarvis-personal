@@ -275,16 +275,27 @@ struct MobileSurface: UIViewRepresentable {
                 try Task.checkCancellation()
                 setVoicePhase("active")
                 try await duplex.start()
-                if greeting {
-                    // Use the established Fish pipeline; no artificial user
-                    // message or LLM call just to greet.
+                if greeting && prompt.isEmpty {
+                    // Fetch live facts in parallel with the short spoken greeting.
                     duplex.beginResponse()
                     let welcome = Task {
-                        let bytes = try await self.synthesizeLiveChunk("¿En qué puedo ayudarle, señor?")
-                        try Task.checkCancellation()
-                        try self.duplex.play(bytes)
-                        while self.duplex.isPlaying {
-                            try await Task.sleep(for:.milliseconds(20))
+                        async let report = self.cloud.dailyBrief()
+                        try await self.playWelcomeChunk("A su servicio, señor.")
+                        let reply: String
+                        do { reply = try await report }
+                        catch {
+                            try Task.checkCancellation()
+                            reply = "No pude obtener el informe actualizado. Estoy escuchando."
+                        }
+                        var remaining = reply.trimmingCharacters(in:.whitespacesAndNewlines)
+                        while !remaining.isEmpty {
+                            try Task.checkCancellation()
+                            let limit = remaining.index(remaining.startIndex,offsetBy:min(220,remaining.count))
+                            let head = remaining[..<limit]
+                            let cut = limit == remaining.endIndex ? limit : (head.lastIndex(where:{$0.isWhitespace || $0.isPunctuation}).map{remaining.index(after:$0)} ?? limit)
+                            let chunk = String(remaining[..<cut]).trimmingCharacters(in:.whitespacesAndNewlines)
+                            remaining = String(remaining[cut...]).trimmingCharacters(in:.whitespacesAndNewlines)
+                            if !chunk.isEmpty { try await self.playWelcomeChunk(chunk) }
                         }
                     }
                     liveTurn = welcome
@@ -317,7 +328,17 @@ struct MobileSurface: UIViewRepresentable {
                     if prompt.isEmpty {
                         if let data = duplex.takeUtterance() {
                             duplex.signal?("processing",0)
-                            prompt = try await transcribeLive(data).trimmingCharacters(in:.whitespacesAndNewlines)
+                            do {
+                                prompt = try await transcribeLive(data).trimmingCharacters(in:.whitespacesAndNewlines)
+                            } catch {
+                                try Task.checkCancellation()
+                                if error.localizedDescription == "No se reconoció voz." {
+                                    duplex.listen()
+                                    deadline = ProcessInfo.processInfo.systemUptime + 30
+                                    continue
+                                }
+                                throw error
+                            }
                             try Task.checkCancellation()
                             if prompt.isEmpty {
                                 duplex.listen()
@@ -453,6 +474,18 @@ struct MobileSurface: UIViewRepresentable {
             emit("jarvis-voice-message",["role":"assistant","text":result.text,"provider":result.provider])
         }
 
+        private func playWelcomeChunk(_ text:String) async throws {
+            let bytes = try await synthesizeLiveChunk(text)
+            try Task.checkCancellation()
+            guard !duplex.interrupted else { throw CancellationError() }
+            try duplex.play(bytes)
+            while duplex.isPlaying {
+                try Task.checkCancellation()
+                guard !duplex.interrupted else { throw CancellationError() }
+                try await Task.sleep(for:.milliseconds(20))
+            }
+        }
+
         private func transcribeLive(_ data:Data) async throws -> String {
             // After barge-in a cancelled prefetch might still occupy the
             // server's per-account voice slot. Retry only the explicit local
@@ -539,7 +572,7 @@ struct MobileSurface: UIViewRepresentable {
                     return
                 }
                 audio.reset()
-                startVoice(value == "wake" || value == "liveWake",live:value == "live" || value == "liveWake")
+                startVoice(value == "wake" || value == "liveWake",live:value == "live" || value == "liveWake",greeting:value == "live" || value == "liveWake")
                 emit("jarvis-reply",["id":id,"ok":true,"value":[:]])
                 return
             }

@@ -212,6 +212,15 @@ final class CloudClient {
         }
         throw MobileError("Respuesta Live incompleta. Revisa el historial antes de repetir.")
     }
+    func dailyBrief() async throws -> String {
+        let auth = try require()
+        let (data, _) = try await request("/device/brief",auth:auth)
+        let value = try checked(data,auth)
+        guard let reply = value["reply"] as? String,!reply.isEmpty,reply.count <= 4000 else {
+            throw MobileError("Informe diario inválido.")
+        }
+        return reply
+    }
     func voiceStatus() async throws -> [String: Any] {
         let auth = try require()
         let (data, _) = try await request("/device/voice/status",auth:auth)

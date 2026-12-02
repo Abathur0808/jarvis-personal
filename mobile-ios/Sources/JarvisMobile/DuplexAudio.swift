@@ -26,6 +26,8 @@ final class DuplexAudio {
     private var noiseFloor = -55.0
     private var bargeWindow = 0.0
     private var bargeVoiced = 0.0
+    private var bargeHarmonic = 0.0
+    private var listenHarmonic = 0.0
     private var bargeGap = 0.0
     private var bargeMinDB = 0.0
     private var bargeMaxDB = -120.0
@@ -175,13 +177,25 @@ final class DuplexAudio {
             guard n > 0, n <= 16384 else { return }
             var pcm = Data(capacity:n*2)
             var sum = 0.0
+            var rawSum = 0.0
+            var low: Double = Double(channel[0].isFinite ? channel[0] : 0)
+            let alpha = exp(-2.0 * Double.pi * 150.0 / buffer.format.sampleRate)
+            let step = max(1,Int(buffer.format.sampleRate / 4000))
+            var speechBand = [Double]()
+            speechBand.reserveCapacity(n/step+1)
             var crossings = 0
             var previous: Float = 0
             for i in 0..<n {
-                let x = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
+                let raw = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
+                let sample = Double(raw)
+                rawSum += sample*sample
+                low = alpha*low + (1-alpha)*sample
+                let x = Float(max(-1,min(1,sample-low)))
                 sum += Double(x)*Double(x)
                 if i > 0 && (x >= 0) != (previous >= 0) { crossings += 1 }
                 previous = x
+                if i % step == 0 { speechBand.append(Double(x)) }
+                // Filter the actual upload as well as the detector.
                 var v = Int16(x * 32767).littleEndian
                 withUnsafeBytes(of:&v) { pcm.append(contentsOf:$0) }
             }
@@ -189,17 +203,35 @@ final class DuplexAudio {
             let packet = pcm
             let frames = n
             let crossingRate = Double(crossings) * buffer.format.sampleRate / Double(n)
+            let bandRatio = sum / max(rawSum,0.0000001)
+            // Coarse normalized pitch autocorrelation: cheap, local evidence
+            // of voiced speech. Wind generally lacks a stable pitch period.
+            let sr = buffer.format.sampleRate / Double(step)
+            var harmonic = 0.0
+            let minLag = max(1,Int(sr/350))
+            let maxLag = min(speechBand.count/2,Int(sr/75))
+            if minLag <= maxLag && db > -50 && bandRatio >= 0.12 {
+                for lag in minLag...maxLag {
+                    var product = 0.0, left = 0.0, right = 0.0
+                    for k in lag..<speechBand.count {
+                        let a = speechBand[k], b = speechBand[k-lag]
+                        product += a*b;left += a*a;right += b*b
+                    }
+                    harmonic = max(harmonic,product/sqrt(max(0.000000001,left*right)))
+                }
+            }
+            let pitchConfidence = harmonic
             Task { @MainActor [weak self] in
                 guard let self,self.generation == epoch else { return }
                 self.receivedFrames += frames
-                self.ingest(packet,frames:frames,db:db,crossingRate:crossingRate)
+                self.ingest(packet,frames:frames,db:db,crossingRate:crossingRate,bandRatio:bandRatio,pitch:pitchConfidence)
             }
         }
         inputTap = true
     }
 
     private func resetBarge() {
-        bargeWindow = 0; bargeVoiced = 0; bargeGap = 0
+        bargeWindow = 0; bargeVoiced = 0; bargeGap = 0; bargeHarmonic = 0
         bargeMinDB = 0; bargeMaxDB = -120
     }
 
@@ -208,6 +240,7 @@ final class DuplexAudio {
         preRoll.removeAll(keepingCapacity:true)
         utterance.removeAll(keepingCapacity:true)
         voicedSeconds = 0
+        listenHarmonic = 0
         silentSeconds = 0
         speechSeconds = 0
         heardVoice = false
@@ -237,14 +270,16 @@ final class DuplexAudio {
         return value
     }
 
-    private func ingest(_ packet:Data,frames:Int,db:Double,crossingRate:Double) {
+    private func ingest(_ packet:Data,frames:Int,db:Double,crossingRate:Double,bandRatio:Double,pitch:Double) {
         guard capturing,rate > 0 else { return }
         let dt = Double(frames)/rate
         if !responding { signal?("listening",max(0,min(1,(db+55)/55))) }
         // More conservative while the speaker is active; device AEC handles
         // echo first, this threshold handles residual noise. Tune on-device.
         let threshold = responding ? max(-30,min(-17,max(noiseFloor,playbackFloor)+18)) : max(-45,min(-25,noiseFloor+12))
-        let voiced = db > threshold
+        let speechBandOK = bandRatio >= 0.16 && crossingRate >= 80 && crossingRate <= 8000
+        let voiced = db > threshold && speechBandOK
+        let pitched = voiced && pitch >= 0.52
         if !heardVoice {
             preRoll.append(packet)
             let limit = Int(rate*(responding ? 0.90 : 0.40))*2
@@ -252,7 +287,7 @@ final class DuplexAudio {
             if responding {
                 // Energy alone is not speech. Reject brief transients and
                 // stationary noise; allow short gaps between syllables.
-                let plausible = voiced && crossingRate >= 80 && crossingRate <= 8000
+                let plausible = voiced
                 if bargeWindow == 0 && !plausible {
                     playbackFloor = max(-75,min(-35,playbackFloor*0.96+db*0.04))
                     return
@@ -260,6 +295,7 @@ final class DuplexAudio {
                 bargeWindow += dt
                 if plausible {
                     bargeVoiced += dt
+                    if pitched { bargeHarmonic += dt }
                     bargeGap = 0
                     bargeMinDB = min(bargeMinDB,db)
                     bargeMaxDB = max(bargeMaxDB,db)
@@ -270,9 +306,9 @@ final class DuplexAudio {
                     resetBarge()
                     return
                 }
-                let minimum = playing ? 0.50 : 0.38
+                let minimum = playing ? 0.55 : 0.40
                 let enough = bargeWindow >= minimum && bargeVoiced >= minimum*0.78
-                    && bargeMaxDB-bargeMinDB >= 3.0 && plausible
+                    && bargeHarmonic >= 0.12 && bargeMaxDB-bargeMinDB >= 3.0 && plausible
                 if !enough {
                     if bargeWindow >= 0.90 {
                         // Persistent, unmodulated noise: learn its floor
@@ -283,12 +319,18 @@ final class DuplexAudio {
                     return
                 }
             } else {
-                if voiced { voicedSeconds += dt }
-                else {
-                    voicedSeconds = 0
+                if voiced {
+                    voicedSeconds += dt
+                    if pitched { listenHarmonic += dt }
+                    if voicedSeconds > 0.70 && listenHarmonic < 0.06 {
+                        voicedSeconds = 0;listenHarmonic = 0
+                        noiseFloor = max(-75,min(-35,noiseFloor*0.9+db*0.1))
+                    }
+                } else {
+                    voicedSeconds = 0;listenHarmonic = 0
                     noiseFloor = max(-75,min(-35,noiseFloor*0.98+db*0.02))
                 }
-                guard voicedSeconds >= 0.12 else { return }
+                guard voicedSeconds >= 0.18 && listenHarmonic >= 0.06 else { return }
             }
             heardVoice = true
             utterance = preRoll
