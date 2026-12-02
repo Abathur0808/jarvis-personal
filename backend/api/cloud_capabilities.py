@@ -98,7 +98,10 @@ async def brief(accounts, user):
         alerts = private_alerts(accounts, user["user_id"])
     except Exception:
         alerts = "No pude consultar los avisos pendientes."
-    return f"{greeting}, señor. Son las {moment.hour} horas con {moment.minute:02d} minutos. {forecast} {alerts} {news} Estoy a su disposición."
+    days = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+    months = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+    date = f"{days[moment.weekday()]} {moment.day} de {months[moment.month-1]}"
+    return f"{greeting}, señor. Hoy es {date}. Son las {moment.hour} horas con {moment.minute:02d} minutos. {forecast} {alerts} {news} Estoy a su disposición."
 
 
 async def answer(kind, accounts, user):

@@ -120,7 +120,8 @@ def test_news_second_attempt_uses_real_today_only():
     from datetime import datetime, timedelta
     from types import SimpleNamespace
     from unittest.mock import Mock
-    today = datetime.now().astimezone().date()
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo(os.getenv("JARVIS_CLOUD_TIMEZONE", "America/Santiago"))).date()
     old = {"title": "Chile ayer", "url": "https://example.cl/old",
            "body": "old evidence", "date": (today - timedelta(days=1)).isoformat()}
     new = {"title": "Chile hoy", "url": "https://example.cl/new",

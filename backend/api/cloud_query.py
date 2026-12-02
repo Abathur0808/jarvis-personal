@@ -41,9 +41,11 @@ def route(text, previous=""):
             return "mail", ""
         # Never pass a private mail query to public search.
         return "mail", ""
+    if _ACTION.search(text) or _NEGATED.search(n):
+        return "chat", text
     if _BRIEF.search(n):
         return "brief", ""
-    if _ACTION.search(text) or _NEGATED.search(n):
+    if re.search(r"\b(?:mi memoria|mis recuerdos|mi historial|mis archivos|mis documentos|mis contactos|mi agenda|mis conversaciones)\b", n):
         return "chat", text
     if _REFERENCE.fullmatch(n):
         if _CLOCK.fullmatch(normalize(previous)):

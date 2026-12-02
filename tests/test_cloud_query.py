@@ -26,6 +26,7 @@ def test_cloud_capability_routing():
     assert route("Envía un correo por Gmail")[0] == "mail_write"
     assert route("¿Puedes navegar por internet?")[0] == "web_cap"
     assert route("Busca Cobreloa")[0] == "web"
+    assert route("Busca en mi memoria")[0] == "chat"
     assert route("Dame el resumen del día")[0] == "brief"
     assert route("¿Qué temperatura hay en Calama?")[0] == "weather"
     assert route("¿Puedes verlo en Google?", "Lee mi correo")[0] == "clarify"
