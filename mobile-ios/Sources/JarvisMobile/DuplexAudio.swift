@@ -11,6 +11,8 @@ final class DuplexAudio {
     private var configurationObserver:NSObjectProtocol?
     private var configurationChanges = 0
     private var receivedFrames = 0
+    private var restarts = 0
+    private var inputFormat:AVAudioFormat?
     private var inputTap = false
     private var outputTap = false
     private var generation = 0
@@ -39,7 +41,7 @@ final class DuplexAudio {
         let session = AVAudioSession.sharedInstance()
         let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator:",")
         let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator:",")
-        return "motor=\(isRunning ? "activo" : "detenido"), entrada=\(inputs), salida=\(outputs), Hz=\(Int(session.sampleRate)), frames=\(receivedFrames), cambios=\(configurationChanges)"
+        return "motor=\(isRunning ? "activo" : "detenido"), entrada=\(inputs), salida=\(outputs), Hz=\(Int(session.sampleRate)), frames=\(receivedFrames), cambios=\(configurationChanges), reinicios=\(restarts), entradaHz=\(Int(rate))"
     }
 
     func start() async throws {
@@ -47,33 +49,49 @@ final class DuplexAudio {
         let allowed = await AVAudioApplication.requestRecordPermission()
         guard allowed else { throw MobileError("Permiso de micrófono no concedido.") }
         try Task.checkCancellation()
-        var lastFailure = ""
-        // Voice-processing can cause a delayed route/format reconfiguration
-        // during startup. Require both a running engine and real input.
-        for attempt in 1...3 {
-            try Task.checkCancellation()
-            do {
-                try await buildGraph()
-                let deadline = ProcessInfo.processInfo.systemUptime + 2.0
-                while isRunning && receivedFrames == 0 && ProcessInfo.processInfo.systemUptime < deadline {
-                    try await Task.sleep(for:.milliseconds(50))
+        do {
+            try await buildGraph()
+            guard let e = engine else { throw MobileError("Motor Live inexistente.") }
+            var lastFailure = ""
+            // Reuse the VPIO instance: recreating it repeatedly triggers
+            // the same route change. Retry only after the engine stops.
+            for attempt in 1...6 {
+                try Task.checkCancellation()
+                do {
+                    if !e.isRunning {
+                        if attempt > 1 {
+                            restarts += 1
+                            try refreshInputTap(e)
+                        }
+                        e.prepare()
+                        try e.start()
+                    }
+                    let before = receivedFrames
+                    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+                    while e.isRunning && receivedFrames == before && ProcessInfo.processInfo.systemUptime < deadline {
+                        try await Task.sleep(for:.milliseconds(40))
+                    }
+                    try await Task.sleep(for:.milliseconds(180))
+                    if e.isRunning && receivedFrames > before {
+                        listen()
+                        print("[JARVIS-LIVE] listo: \(diagnostic)")
+                        return
+                    }
+                    lastFailure = diagnostic
+                    // A running engine without samples also needs recovery.
+                    if e.isRunning { e.stop() }
+                } catch {
+                    try Task.checkCancellation()
+                    lastFailure = error.localizedDescription + " · " + diagnostic
                 }
-                try await Task.sleep(for:.milliseconds(250))
-                if isRunning && receivedFrames > 0 {
-                    listen()
-                    print("[JARVIS-LIVE] listo: \(diagnostic)")
-                    return
-                }
-                lastFailure = diagnostic
-            } catch {
-                if Task.isCancelled { stop();throw CancellationError() }
-                lastFailure = error.localizedDescription + " · " + diagnostic
+                print("[JARVIS-LIVE] arranque \(attempt)/6: \(lastFailure)")
+                if attempt < 6 { try await Task.sleep(for:.milliseconds(150)) }
             }
-            print("[JARVIS-LIVE] inicio \(attempt)/3: \(lastFailure)")
+            throw MobileError("Live no pudo reanudar el mismo motor: "+lastFailure)
+        } catch {
             stop()
-            if attempt < 3 { try await Task.sleep(for:.milliseconds(450)) }
+            throw error
         }
-        throw MobileError("Live no pudo estabilizar el audio: "+lastFailure)
     }
 
     private func buildGraph() async throws {
@@ -92,8 +110,9 @@ final class DuplexAudio {
             player = p
             receivedFrames = 0
             configurationChanges = 0
+            restarts = 0
             let epoch = generation
-            configurationObserver = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:e,queue:.main) { [weak self] _ in
+            configurationObserver = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:e,queue:nil) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self,self.generation == epoch else { return }
                     self.configurationChanges += 1
@@ -106,38 +125,17 @@ final class DuplexAudio {
             try await Task.sleep(for:.milliseconds(200))
             try Task.checkCancellation()
             guard input.isVoiceProcessingEnabled else { throw MobileError("AEC de iOS no disponible.") }
-            let fmt = input.outputFormat(forBus:0)
-            guard fmt.sampleRate >= 8000, fmt.sampleRate <= 96000,
-                  fmt.channelCount > 0, fmt.commonFormat == .pcmFormatFloat32,
-                  !fmt.isInterleaved else { throw MobileError("Formato de micrófono no compatible con modo Live.") }
-            rate = fmt.sampleRate
+            // Let the VPIO hardware format become valid before installing taps.
+            let formatDeadline = ProcessInfo.processInfo.systemUptime + 0.8
+            while (input.outputFormat(forBus:0).sampleRate == 0 || input.outputFormat(forBus:0).channelCount == 0) && ProcessInfo.processInfo.systemUptime < formatDeadline {
+                try await Task.sleep(for:.milliseconds(50))
+            }
             guard let out = AVAudioFormat(standardFormatWithSampleRate:outputRate,channels:1) else {
                 throw MobileError("Formato de salida no disponible.")
             }
             e.attach(p)
             e.connect(p,to:e.mainMixerNode,format:out)
-            input.installTap(onBus:0,bufferSize:960,format:fmt) { @Sendable [weak self] buffer,_ in
-                guard let channel = buffer.floatChannelData?[0] else { return }
-                let n = Int(buffer.frameLength)
-                guard n > 0, n <= 16384 else { return }
-                var pcm = Data(capacity:n*2)
-                var sum = 0.0
-                for i in 0..<n {
-                    let x = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
-                    sum += Double(x)*Double(x)
-                    var v = Int16(x * 32767).littleEndian
-                    withUnsafeBytes(of:&v) { pcm.append(contentsOf:$0) }
-                }
-                let db = 20*log10(max(0.000001,sqrt(sum/Double(n))))
-                let packet = pcm
-                let frames = n
-                Task { @MainActor [weak self] in
-                    guard let self,self.generation == epoch else { return }
-                    self.receivedFrames += frames
-                    self.ingest(packet,frames:frames,db:db)
-                }
-            }
-            inputTap = true
+            try refreshInputTap(e)
             p.installTap(onBus:0,bufferSize:1024,format:nil) { @Sendable [weak self] buffer,_ in
                 guard let channel = buffer.floatChannelData?[0],buffer.frameLength > 0 else { return }
                 let n = Int(buffer.frameLength)
@@ -150,10 +148,43 @@ final class DuplexAudio {
                 }
             }
             outputTap = true
-            e.prepare()
-            try e.start()
             try Task.checkCancellation()
         } catch { throw error }
+    }
+
+    private func refreshInputTap(_ e:AVAudioEngine) throws {
+        let input = e.inputNode
+        let fmt = input.outputFormat(forBus:0)
+        guard fmt.sampleRate >= 8000,fmt.sampleRate <= 96000,
+              fmt.channelCount > 0,fmt.commonFormat == .pcmFormatFloat32,
+              !fmt.isInterleaved else { throw MobileError("Formato de micrófono Live no válido.") }
+        if inputTap,let inputFormat,inputFormat.isEqual(fmt) { return }
+        if inputTap { input.removeTap(onBus:0);inputTap = false }
+        rate = fmt.sampleRate
+        inputFormat = fmt
+        let epoch = generation
+        input.installTap(onBus:0,bufferSize:960,format:nil) { @Sendable [weak self] buffer,_ in
+            guard let channel = buffer.floatChannelData?[0] else { return }
+            let n = Int(buffer.frameLength)
+            guard n > 0, n <= 16384 else { return }
+            var pcm = Data(capacity:n*2)
+            var sum = 0.0
+            for i in 0..<n {
+                let x = channel[i].isFinite ? max(-1,min(1,channel[i])) : 0
+                sum += Double(x)*Double(x)
+                var v = Int16(x * 32767).littleEndian
+                withUnsafeBytes(of:&v) { pcm.append(contentsOf:$0) }
+            }
+            let db = 20*log10(max(0.000001,sqrt(sum/Double(n))))
+            let packet = pcm
+            let frames = n
+            Task { @MainActor [weak self] in
+                guard let self,self.generation == epoch else { return }
+                self.receivedFrames += frames
+                self.ingest(packet,frames:frames,db:db)
+            }
+        }
+        inputTap = true
     }
 
     private func resetCapture() {
@@ -291,6 +322,7 @@ final class DuplexAudio {
             if let player { engine.detach(player) }
         }
         inputTap = false
+        inputFormat = nil
         outputTap = false
         engine = nil
         player = nil
