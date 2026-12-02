@@ -6,6 +6,33 @@ struct MobileError: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+struct CloudTurnFailure: LocalizedError {
+    let code: String
+    let reference: String
+    let partial: Bool
+    init(_ event:[String:Any]) {
+        code = event["code"] as? String ?? "internal"
+        let ref = event["reference"] as? String ?? ""
+        reference = ref.range(of:"^[a-f0-9]{12}$",options:.regularExpression) != nil ? ref : ""
+        partial = event["partial"] as? Bool == true
+    }
+    var errorDescription: String? {
+        let messages = [
+            "quota":"El proveedor de IA alcanzó su límite de solicitudes o tokens.",
+            "provider_auth":"La autorización del proveedor de IA falló.",
+            "provider_http":"El proveedor de IA devolvió un error.",
+            "timeout":"La operación cloud agotó el tiempo de espera.",
+            "network":"El servidor perdió la conexión con un servicio externo.",
+            "provider":"El proveedor no completó la respuesta.",
+            "storage":"Falló una operación de almacenamiento.",
+            "session":"HTTP 401: la autorización del dispositivo venció.",
+            "internal":"El servidor no completó el turno."
+        ]
+        return (messages[code] ?? messages["internal"]!) +
+            (partial ? " Respuesta parcial; no se reenviará automáticamente." : "") +
+            (reference.isEmpty ? "" : " Referencia: "+reference)
+    }
+}
 private struct Credential: Codable {
     let token: String
     let uid: String
@@ -157,7 +184,16 @@ final class CloudClient {
         var final: [String: Any]?
         for line in raw.split(separator:"\n") {
             let event = try object(Data(line.utf8))
-            if event["type"] as? String == "error" { throw MobileError("El cerebro cloud no pudo responder.") }
+            if event["type"] as? String == "error" {
+                // Older servers omit identity on generic errors; never use
+                // their untrusted text as diagnostics.
+                if let owner = event["user_id"] as? String, owner != auth.uid {
+                    throw MobileError("Identidad de respuesta inválida.")
+                }
+                let failure = CloudTurnFailure(event)
+                if failure.code == "session",auth.token == credential?.token { unlink() }
+                throw failure
+            }
             guard event["user_id"] as? String == auth.uid else { throw MobileError("Identidad de respuesta inválida.") }
             if event["type"] as? String == "done" { final = event }
         }
@@ -198,7 +234,16 @@ final class CloudClient {
             if line.isEmpty { continue }
             let event = try object(line)
             line.removeAll(keepingCapacity:true)
-            if event["type"] as? String == "error" { throw MobileError("El cerebro cloud no pudo responder.") }
+            if event["type"] as? String == "error" {
+                // Older servers omit identity on generic errors; never use
+                // their untrusted text as diagnostics.
+                if let owner = event["user_id"] as? String, owner != auth.uid {
+                    throw MobileError("Identidad de respuesta inválida.")
+                }
+                let failure = CloudTurnFailure(event)
+                if failure.code == "session",auth.token == credential?.token { unlink() }
+                throw failure
+            }
             guard event["user_id"] as? String == auth.uid else { throw MobileError("Identidad de respuesta inválida.") }
             switch event["type"] as? String {
             case "fragment":

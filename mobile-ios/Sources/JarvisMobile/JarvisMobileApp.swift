@@ -360,7 +360,18 @@ struct MobileSurface: UIViewRepresentable {
                     do { try await turn.value }
                     catch {
                         if Task.isCancelled { turn.cancel();throw CancellationError() }
-                        if !duplex.interrupted { throw error }
+                        if !duplex.interrupted {
+                            // Keep Live available after a recoverable failed
+                            // turn; never repeat a possibly persisted request.
+                            guard cloud.linked,duplex.isRunning,
+                                  UIApplication.shared.applicationState == .active else { throw error }
+                            if error.localizedDescription.contains("Identidad") { throw error }
+                            let detail = error is URLError
+                                ? "Conexión interrumpida. No se reenviará el turno automáticamente."
+                                : error.localizedDescription
+                            emit("jarvis-voice-error",["message":detail])
+                            duplex.listen()
+                        }
                     }
                     liveTurn = nil
                     duplex.finishResponse()
