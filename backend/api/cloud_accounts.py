@@ -369,14 +369,22 @@ class AccountAPI:
             user = self._user(request)
             uid = user["user_id"]
             _, profile, memory, _, brain, conv, lock = self._runtime(user)
-            from backend.brain.web import research, wants_web
+            from backend.brain.web import research
+            from backend.api.cloud_query import route, clock_reply, previous_question
             async with lock:
                 try:
-                    if wants_web(body.message):
+                    kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
+                    if kind in ("clock", "clarify", "web"):
+                        if kind == "clock":
+                            full, provider = clock_reply(), "clock"
+                        elif kind == "clarify":
+                            full, provider = "Señor, indique qué desea buscar, sin incluir información privada.", "local"
+                        else:
+                            _, full = await research(query, brain, private=False)
+                            provider = "web"
                         memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
-                        _, full = await research(body.message, brain, private=False)
-                        memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider="web")
-                        result = {"reply": full, "provider": "web"}
+                        memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider=provider)
+                        result = {"reply": full, "provider": provider}
                     else:
                         result = await conv.chat(uid, body.message, thread_id=body.thread_id,
                                                  is_minor=profile.is_minor, allow_shared_memory=False,

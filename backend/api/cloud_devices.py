@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from contextlib import closing, aclosing
@@ -169,7 +170,8 @@ def install(accounts):
         user = device_user(request)
         uid = user["user_id"]
         _, profile, memory, _, brain, conv, lock = accounts._runtime(user)
-        from backend.brain.web import research, wants_web
+        from backend.brain.web import research
+        from backend.api.cloud_query import route, clock_reply, previous_question
         from backend.memory.conversation import _CLOUD_KEY_QUERY
 
         async def exact():
@@ -181,9 +183,15 @@ def install(accounts):
             yield {"type": "fragment", "text": result["reply"]}
             yield {"type": "done", **result, "stats": {}}
 
-        async def web():
+        async def local_reply(reply, provider):
             memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
-            spoken, full = await research(body.message, brain, private=False)
+            memory.add_message(uid, "assistant", reply, thread_id=body.thread_id, provider=provider)
+            yield {"type": "fragment", "text": reply}
+            yield {"type": "done", "reply": reply, "provider": provider, "stats": {}}
+
+        async def web(query):
+            memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
+            spoken, full = await research(query, brain, private=False)
             memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider="web")
             yield {"type": "fragment", "text": spoken}
             yield {"type": "done", "reply": full, "provider": "web", "stats": {}}
@@ -193,10 +201,15 @@ def install(accounts):
                 async with lock:
                     # Recheck revocation after waiting for another conversation.
                     device_user(request)
+                    kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
                     if _CLOUD_KEY_QUERY.fullmatch(body.message):
                         source = exact()
-                    elif wants_web(body.message):
-                        source = web()
+                    elif kind == "clock":
+                        source = local_reply(clock_reply(), "clock")
+                    elif kind == "clarify":
+                        source = local_reply("Señor, indique qué desea buscar, sin incluir información privada.", "local")
+                    elif kind == "web":
+                        source = web(query)
                     else:
                         source = conv.chat_stream(
                             uid, body.message, thread_id=body.thread_id,
@@ -207,7 +220,8 @@ def install(accounts):
                         async for event in source:
                             if event.get("type") in {"mark", "fragment", "done"}:
                                 yield json.dumps({**event, "user_id": uid}, ensure_ascii=False) + "\n"
-            except Exception:
+            except Exception as exc:
+                logging.getLogger(__name__).warning("device chat stream failed: %s", type(exc).__name__)
                 yield json.dumps({"type": "error", "error": "Error al generar respuesta cloud"}) + "\n"
 
         return StreamingResponse(events(), media_type="application/x-ndjson",
