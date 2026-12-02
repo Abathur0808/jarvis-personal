@@ -17,3 +17,21 @@ def test_web_intents():
     assert route("Abre Google")[0] == "chat"
     assert route("Busca mi contraseña en Google")[0] == "clarify"
     assert route("¿Puedes verlo en Google?", "Mi contraseña es secreta")[0] == "clarify"
+
+
+def test_cloud_capability_routing():
+    assert route("¿Puedes revisar mi correo?")[0] == "mail"
+    assert route("Lee mis correos electrónicos")[0] == "mail"
+    assert route("Envía un correo por Gmail")[0] == "mail_write"
+    assert route("¿Puedes navegar por internet?")[0] == "web_cap"
+    assert route("Busca Cobreloa")[0] == "web"
+    assert route("Dame el resumen del día")[0] == "brief"
+    assert route("¿Qué temperatura hay en Calama?")[0] == "weather"
+    assert route("¿Puedes verlo en Google?", "Lee mi correo")[0] == "clarify"
+
+
+def test_weather_factual():
+    from backend.api.cloud_capabilities import weather_text
+    text = weather_text({"current":{"temperature_2m":24,"wind_speed_10m":18,"wind_gusts_10m":30},
+        "daily":{"temperature_2m_max":[26],"temperature_2m_min":[8],"precipitation_probability_max":[10]}})
+    assert "24 grados" in text and "18 kilómetros" in text and "10 por ciento" in text

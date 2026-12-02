@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 ROUTES = {("GET", "/account/devices"), ("POST", "/account/devices"),
           ("POST", "/device/pair"), ("GET", "/device/me"), ("GET", "/device/memory"),
-          ("POST", "/device/chat/stream"), ("GET", "/device/snapshot"), ("POST", "/device/memory/import")}
+          ("GET", "/device/brief"), ("POST", "/device/chat/stream"), ("GET", "/device/snapshot"), ("POST", "/device/memory/import")}
 PAIR_TTL = 600
 DEVICE_TTL = 30 * 86400
 
@@ -164,6 +164,14 @@ def install(accounts):
         return {"user_id": uid, "memories": accounts._runtime(user)[2].list_memories(uid, shared=False)}
 
 
+    @app.get("/device/brief")
+    async def daily_brief(request: Request):
+        from backend.api.cloud_capabilities import brief
+        user = device_user(request)
+        reply = await brief(accounts, user)
+        device_user(request)
+        return {"user_id": user["user_id"], "reply": reply, "provider": "brief"}
+
     @app.post("/device/chat/stream")
     async def chat_stream(request: Request, body: DeviceChatInput):
         # The account comes only from the device credential, not the payload.
@@ -173,6 +181,7 @@ def install(accounts):
         from backend.brain.web import research
         from backend.api.cloud_query import route, clock_reply, previous_question
         from backend.memory.conversation import _CLOUD_KEY_QUERY
+        from backend.api.cloud_capabilities import KINDS, answer
 
         async def exact():
             result = await conv.chat(
@@ -186,6 +195,12 @@ def install(accounts):
         async def local_reply(reply, provider):
             memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
             memory.add_message(uid, "assistant", reply, thread_id=body.thread_id, provider=provider)
+            yield {"type": "fragment", "text": reply}
+            yield {"type": "done", "reply": reply, "provider": provider, "stats": {}}
+
+        async def capability(kind):
+            # Do not save private mail metadata in model-visible conversation history.
+            reply, provider = await answer(kind, accounts, user)
             yield {"type": "fragment", "text": reply}
             yield {"type": "done", "reply": reply, "provider": provider, "stats": {}}
 
@@ -204,6 +219,8 @@ def install(accounts):
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
                     if _CLOUD_KEY_QUERY.fullmatch(body.message):
                         source = exact()
+                    elif kind in KINDS:
+                        source = capability(kind)
                     elif kind == "clock":
                         source = local_reply(clock_reply(), "clock")
                     elif kind == "clarify":

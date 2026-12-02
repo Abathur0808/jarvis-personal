@@ -374,10 +374,14 @@ class AccountAPI:
             _, profile, memory, _, brain, conv, lock = self._runtime(user)
             from backend.brain.web import research
             from backend.api.cloud_query import route, clock_reply, previous_question
+            from backend.api.cloud_capabilities import KINDS, answer
             async with lock:
                 try:
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
-                    if kind in ("clock", "clarify", "web"):
+                    if kind in KINDS:
+                        full, provider = await answer(kind, self, user)
+                        result = {"reply": full, "provider": provider}
+                    elif kind in ("clock", "clarify", "web"):
                         if kind == "clock":
                             full, provider = clock_reply(), "clock"
                         elif kind == "clarify":
