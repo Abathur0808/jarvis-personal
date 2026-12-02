@@ -212,8 +212,14 @@ def install(accounts):
             yield {"type": "done", "reply": full, "provider": "web", "stats": {}}
 
         async def events():
+            from backend.api.cloud_diagnostics import classify, MESSAGES
+            reference = secrets.token_hex(6)
+            started = time.monotonic()
+            stage = "waiting"
+            fragments = 0
             try:
                 async with lock:
+                    stage = "routing"
                     # Recheck revocation after waiting for another conversation.
                     device_user(request)
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
@@ -233,13 +239,26 @@ def install(accounts):
                             is_minor=profile.is_minor, allow_shared_memory=False,
                             user_name=profile.display_name,
                         )
+                    stage = "generation"
                     async with aclosing(source):
                         async for event in source:
-                            if event.get("type") in {"mark", "fragment", "done"}:
+                            event_type = event.get("type")
+                            if event_type == "mark" and event.get("name") in (
+                                "memory_user_done", "prompt_ready", "llm_first_token", "llm_done"
+                            ):
+                                stage = event["name"]
+                            if event_type == "fragment":
+                                fragments += 1
+                            if event_type in {"mark", "fragment", "done"}:
                                 yield json.dumps({**event, "user_id": uid}, ensure_ascii=False) + "\n"
             except Exception as exc:
-                logging.getLogger(__name__).warning("device chat stream failed: %s", type(exc).__name__)
-                yield json.dumps({"type": "error", "error": "Error al generar respuesta cloud"}) + "\n"
+                code, status = classify(exc)
+                logging.getLogger(__name__).warning(
+                    "CLOUD_TURN_FAILED ref=%s stage=%s code=%s upstream=%s type=%s fragments=%d elapsed_ms=%d",
+                    reference, stage, code, status, type(exc).__name__, fragments,
+                    int((time.monotonic()-started)*1000))
+                yield json.dumps({"type": "error", "user_id": uid, "error": MESSAGES[code],
+                                  "code": code, "reference": reference, "partial": fragments > 0}) + "\n"
 
         return StreamingResponse(events(), media_type="application/x-ndjson",
                                  headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})

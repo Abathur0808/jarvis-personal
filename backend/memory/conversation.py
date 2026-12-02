@@ -11,6 +11,8 @@ Orquesta el flujo de un turno de chat:
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 import unicodedata
@@ -262,13 +264,25 @@ class ConversationManager:
             and self._memory_service is not None
             and provider != "echo"
         ):
-            await self._memory_service.extract_with_llm(
-                user_id,
-                text,
-                provider_name=provider,
-                generate_fn=self._brain.generate,
-                is_minor=is_minor,
-            )
+            if os.environ.get("JARVIS_CLOUD_MODE") == "1":
+                # The completed answer is already persisted. Optional memory
+                # enrichment must not fail the whole cloud turn.
+                try:
+                    await asyncio.wait_for(self._memory_service.extract_with_llm(
+                        user_id, text, provider_name=provider,
+                        generate_fn=self._brain.generate, is_minor=is_minor,
+                    ), timeout=3)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "CLOUD_MEMORY_OPTIONAL_FAILED type=%s", type(exc).__name__)
+            else:
+                await self._memory_service.extract_with_llm(
+                    user_id,
+                    text,
+                    provider_name=provider,
+                    generate_fn=self._brain.generate,
+                    is_minor=is_minor,
+                )
 
         return {"reply": reply, "provider": provider}
 
@@ -421,13 +435,25 @@ class ConversationManager:
             and self._memory_service is not None
             and provider != "echo"
         ):
-            await self._memory_service.extract_with_llm(
-                user_id,
-                text,
-                provider_name=provider,
-                generate_fn=self._brain.generate,
-                is_minor=is_minor,
-            )
+            if os.environ.get("JARVIS_CLOUD_MODE") == "1":
+                # The completed answer is already persisted. Optional memory
+                # enrichment must not fail the whole cloud turn.
+                try:
+                    await asyncio.wait_for(self._memory_service.extract_with_llm(
+                        user_id, text, provider_name=provider,
+                        generate_fn=self._brain.generate, is_minor=is_minor,
+                    ), timeout=3)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "CLOUD_MEMORY_OPTIONAL_FAILED type=%s", type(exc).__name__)
+            else:
+                await self._memory_service.extract_with_llm(
+                    user_id,
+                    text,
+                    provider_name=provider,
+                    generate_fn=self._brain.generate,
+                    is_minor=is_minor,
+                )
 
         yield {
             "type": "done",
