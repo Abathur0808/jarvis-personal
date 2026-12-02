@@ -293,6 +293,25 @@ final class DuplexAudio {
         }
         try file.read(into:buffer)
         guard buffer.frameLength > 0 else { throw MobileError("Audio vacío.") }
+        // Boost the actual PCM before the player node so its voice-processing
+        // echo reference includes the amplified signal. +3 dB, with a smooth
+        // soft knee and a ceiling below full scale to avoid hard clipping.
+        if let samples = buffer.floatChannelData?[0] {
+            let gain: Float = 1.4125375
+            let knee: Float = 0.75
+            let ceiling: Float = 0.98
+            let headroom = ceiling - knee
+            for i in 0..<Int(buffer.frameLength) {
+                let original = samples[i]
+                guard original.isFinite else { samples[i] = 0; continue }
+                let boosted = original * gain
+                let magnitude = abs(boosted)
+                let limited = magnitude <= knee
+                    ? magnitude
+                    : knee + headroom * tanh((magnitude - knee) / headroom)
+                samples[i] = boosted < 0 ? -limited : limited
+            }
+        }
         let epoch = playbackGeneration
         playing = true
         signal?("speaking",0)
