@@ -21,3 +21,17 @@
 .mobile-universe .m8-reactor{--size:min(77vw,37dvh,350px)}
 .mobile-universe .mobile-portal-url{font-size:12px;user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;color:#9ccaff}
 @media(max-height:620px){.mobile-universe .m8-left-hud,.mobile-universe .m8-right-hud{top:20%}.mobile-universe .m8-center{top:55%}.mobile-universe .m8-reactor{--size:min(64vw,32dvh)}}
+
+/* Foreground voice session: same original shader, no HUD or drawer over it. */
+.mobile-voice-launch{position:fixed;bottom:96px;left:0;right:0;height:36px;display:flex;gap:6px;padding:3px 8px;z-index:16}
+.mobile-voice-launch button,.mobile-voice-focus button{flex:1;min-height:30px;border:1px solid #285185;background:#081a30;color:#b9e1ff;border-radius:5px;font-size:12px}
+.mobile-voice-launch button:disabled{opacity:.35}
+.mobile-universe.m8-mode .workspace{bottom:132px}
+.mobile-universe.voice-session .rail,.mobile-universe.voice-session .topbar,.mobile-universe.voice-session .m8-top-caption,.mobile-universe.voice-session .m8-left-hud,.mobile-universe.voice-session .m8-right-hud,.mobile-universe.voice-session .m8-bottom-controls,.mobile-universe.voice-session .m8-bottom-label,.mobile-universe.voice-session .m8-chat-drawer,.mobile-universe.voice-session .mobile-native-status,.mobile-universe.voice-session .mobile-voice-launch{display:none!important}
+.mobile-universe.voice-session .workspace{inset:0!important}
+.mobile-universe.voice-session .m8-center{top:50%;height:65%;width:100%}
+.mobile-universe.voice-session .m8-reactor{--size:min(84vw,48dvh,420px)}
+.mobile-universe.voice-armed .m8-center,.mobile-universe.voice-armed .m8-nebula,.mobile-universe.voice-armed .space-grain{visibility:hidden}
+.mobile-voice-focus{position:absolute;z-index:24;left:16px;right:16px;bottom:max(22px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:14px;pointer-events:none}
+.voice-focus-label{font-size:11px;letter-spacing:2px;color:#9ccaff;text-align:center}
+.mobile-voice-focus button{padding:10px 20px;pointer-events:auto}

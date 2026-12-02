@@ -14,11 +14,16 @@ final class NativeAudio {
     var signal: ((String,Double) -> Void)?
     var isRecording: Bool { recorder != nil }
     var hasCapture: Bool { recorder == nil && recording != nil && FileManager.default.fileExists(atPath: recording!.path) }
-    func start() async throws {
+    private(set) var hadSpeech = false
+    var isPlaying: Bool { player != nil }
+
+    // Local, conservative energy-based endpointing. No audio is sent while armed.
+    func start(automatic: Bool = false) async throws {
         guard recorder == nil else { throw MobileError("Ya estás grabando.") }
         let allowed = await AVAudioApplication.requestRecordPermission()
         guard allowed, !Task.isCancelled else { throw MobileError("Permiso de micrófono no concedido.") }
         reset()
+        hadSpeech = false
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode:.default, options:[.defaultToSpeaker,.allowBluetooth])
         try session.setActive(true)
@@ -34,10 +39,28 @@ final class NativeAudio {
             recorder = r
             signal?("listening",0)
             meter = Task { [weak self] in
+                var voiced = 0
+                var quiet = 0
+                var ticks = 0
+                var floor: Float = -60
                 while !Task.isCancelled, let self, let r = self.recorder {
                     r.updateMeters()
-                    self.signal?("listening",r.isRecording ? Self.level(r.averagePower(forChannel:0)) : 0)
-                    if !r.isRecording {
+                    let db = r.averagePower(forChannel:0)
+                    self.signal?("listening",r.isRecording ? Self.level(db) : 0)
+                    ticks += 1
+                    if automatic && r.isRecording {
+                        let threshold = max(-45, min(-25, floor + 12))
+                        if db > threshold {
+                            voiced += 1
+                            quiet = 0
+                            if voiced >= 3 { self.hadSpeech = true }
+                        } else {
+                            voiced = 0
+                            quiet += 1
+                            if !self.hadSpeech { floor = min(-35, floor * 0.96 + db * 0.04) }
+                        }
+                    }
+                    if !r.isRecording || (automatic && ((self.hadSpeech && quiet >= 11) || (!self.hadSpeech && ticks >= 150))) {
                         do { _ = try self.finish(); self.signal?("recorded",0) }
                         catch { self.reset(); self.signal?("error",0) }
                         break
@@ -62,8 +85,7 @@ final class NativeAudio {
         guard hasCapture, let recording else { throw MobileError("No hay captura terminada.") }
         return try Data(contentsOf:recording)
     }
-    func localTranscript() async throws -> String {
-        guard hasCapture, let url = recording else { throw MobileError("No hay grabación terminada.") }
+    func prepareLocalSpeech() async throws -> SFSpeechRecognizer {
         let authorization = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus,Never>) in
             SFSpeechRecognizer.requestAuthorization { c.resume(returning:$0) }
         }
@@ -71,6 +93,12 @@ final class NativeAudio {
         guard let engine = [Locale(identifier:"es-CL"),Locale(identifier:"es-ES"),Locale(identifier:"es-MX")].compactMap({SFSpeechRecognizer(locale:$0)}).first(where:{$0.isAvailable && $0.supportsOnDeviceRecognition}) else {
             throw MobileError("Reconocimiento local en español no disponible en este iPhone. Puedes reproducir la captura o usar texto.")
         }
+        return engine
+    }
+    func localTranscript() async throws -> String {
+        guard hasCapture, let url = recording else { throw MobileError("No hay grabación terminada.") }
+        let engine = try await prepareLocalSpeech()
+        try Task.checkCancellation()
         let request = SFSpeechURLRecognitionRequest(url:url)
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false

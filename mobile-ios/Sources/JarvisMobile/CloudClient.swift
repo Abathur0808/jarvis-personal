@@ -124,7 +124,7 @@ final class CloudClient {
             let (data, _) = try await request("/auth/mobile/status")
             let value = try object(data)
             guard value["available"] as? Bool == true, value["version"] as? Int == 1 else { throw MobileError("Acceso móvil no habilitado.") }
-        } catch { throw MobileError("Inicio con Google todavía no habilitado en el servidor. Usa el código cuando Altare esté disponible.") }
+        } catch { throw MobileError("Inicio con Google todavía no habilitado en el servidor. Usa el código del portal de Azure.") }
     }
     func googleExchange(code:String,verifier:String) async throws -> [String:Any] {
         guard !linked else { throw MobileError("Desvincula la cuenta anterior primero.") }

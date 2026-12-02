@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleDisplayName</key><string>JARVIS</string>
-<key>NSMicrophoneUsageDescription</key><string>JARVIS utiliza el micrófono solo cuando inicias una captura.</string>
+<key>NSMicrophoneUsageDescription</key><string>JARVIS utiliza el micrófono durante una captura o un modo de voz que activas voluntariamente. La escucha se detiene al salir de la app.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcripción de la voz en el dispositivo cuando está disponible.</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>cl.jarvis.personal.mobile</string></array></dict></array>
 </dict></plist>

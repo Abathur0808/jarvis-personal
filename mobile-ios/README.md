@@ -21,3 +21,10 @@ Copy Package.swift, Info.plist, xtool.yml and Sources to a separate Linux-side f
 
 ## Acceptance
 Build and launch on iPhone, verify actual core and controls, test local microphone/playback, then pair and test chat/memory when Altare serves the existing endpoints. Future cloud voice requires separate backend tests, deployment and provider validation. No production change is required for the existing account/chat routes.
+
+## MARK II — conversación automática en primer plano
+- Núcleo: Activar Yarbis (palabra local, requiere reconocimiento español en el dispositivo) o Conversar ahora (sin wake word).
+- Espera local: no se envía audio al servidor antes de reconocer Yarbis. Detección de voz por energía y silencio, no un detector especializado; puede requerir ajuste en ambientes ruidosos. La palabra puede tardar hasta terminar la frase y completar el reconocimiento local.
+- Conversación por turnos: fin de habla por silencio, Groq STT, chat autenticado y Fish TTS automático por bloques. El micrófono no graba durante la respuesta. Tras aproximadamente 12 s sin voz regresa a espera si se inició con wake word, o sale del modo directo. Detener modo voz cancela la sesión.
+- Conserva la captura manual y la cuenta Keychain. Se cancela al ir a segundo plano o por interrupción del audio. No reemplaza a Siri ni ofrece overlay del sistema o full-duplex. No agrega dependencias ni endpoints.
+- Antes de instalar: reconstruir el bundle web (npm run build), copiar Sources e Info.plist al proyecto xtool, compilar, firmar. Verificar permisos, despertar local, respuesta automática, segundo turno, silencio, detener durante red/audio, salida a segundo plano y recuperación manual. No considerar esta versión validada hasta probarla en el iPhone.
