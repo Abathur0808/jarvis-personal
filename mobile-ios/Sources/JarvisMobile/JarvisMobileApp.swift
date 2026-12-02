@@ -219,9 +219,21 @@ struct MobileSurface: UIViewRepresentable {
                 setVoicePhase("active")
                 try await duplex.start()
                 var deadline = ProcessInfo.processInfo.systemUptime + 30
+                var recoveries = 0
                 while !Task.isCancelled {
                     guard UIApplication.shared.applicationState == .active else { return }
-                    guard duplex.isRunning else { throw MobileError("Audio Live interrumpido. Reinicia la sesión o usa modo clásico.") }
+                    if !duplex.isRunning {
+                        // Only rebuild outside an active cloud turn. Never
+                        // replay a question automatically; it may be saved.
+                        let diagnostic = duplex.diagnostic
+                        guard recoveries < 2 else { throw MobileError("Live se detuvo tras dos recuperaciones: "+diagnostic) }
+                        recoveries += 1
+                        duplex.signal?("reconnecting",0)
+                        print("[JARVIS-LIVE] recuperación \(recoveries)/2: \(diagnostic)")
+                        try await duplex.start()
+                        deadline = ProcessInfo.processInfo.systemUptime + 30
+                        continue
+                    }
                     if prompt.isEmpty {
                         if let data = duplex.takeUtterance() {
                             duplex.signal?("processing",0)
@@ -280,7 +292,8 @@ struct MobileSurface: UIViewRepresentable {
             var spoken = false
             while !queue.done || !queue.pieces.isEmpty {
                 try Task.checkCancellation()
-                guard duplex.isRunning,!duplex.interrupted else { throw CancellationError() }
+                guard !duplex.interrupted else { throw CancellationError() }
+                guard duplex.isRunning else { throw MobileError("Audio Live detenido durante respuesta: "+duplex.diagnostic) }
                 if queue.pieces.isEmpty {
                     try await Task.sleep(for:.milliseconds(35))
                     continue
@@ -318,14 +331,15 @@ struct MobileSurface: UIViewRepresentable {
             let delay = 2.15 - (ProcessInfo.processInfo.systemUptime-lastLiveTTSStart)
             if delay > 0 { try await Task.sleep(for:.milliseconds(Int(delay*1000)+1)) }
             try Task.checkCancellation()
-            guard duplex.isRunning,!duplex.interrupted else { throw CancellationError() }
+            guard !duplex.interrupted else { throw CancellationError() }
+            guard duplex.isRunning else { throw MobileError("Audio Live detenido antes de reproducir: "+duplex.diagnostic) }
             lastLiveTTSStart = ProcessInfo.processInfo.systemUptime
             let bytes = try await cloud.synthesize(text)
             try Task.checkCancellation()
             guard !duplex.interrupted else { throw CancellationError() }
             try duplex.play(bytes)
             while duplex.isPlaying {
-                guard duplex.isRunning else { throw MobileError("Audio Live interrumpido.") }
+                guard duplex.isRunning else { throw MobileError("Audio Live detenido durante reproducción: "+duplex.diagnostic) }
                 try await Task.sleep(for:.milliseconds(40))
             }
             try Task.checkCancellation()

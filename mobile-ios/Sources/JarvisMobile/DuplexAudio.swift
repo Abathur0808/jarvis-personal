@@ -7,6 +7,10 @@ import Foundation
 final class DuplexAudio {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    private var ownsSession = false
+    private var configurationObserver:NSObjectProtocol?
+    private var configurationChanges = 0
+    private var receivedFrames = 0
     private var inputTap = false
     private var outputTap = false
     private var generation = 0
@@ -31,22 +35,76 @@ final class DuplexAudio {
     var inUtterance: Bool { heardVoice && capturing }
     private let outputRate = 44100.0
 
+    var diagnostic:String {
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator:",")
+        let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator:",")
+        return "motor=\(isRunning ? "activo" : "detenido"), entrada=\(inputs), salida=\(outputs), Hz=\(Int(session.sampleRate)), frames=\(receivedFrames), cambios=\(configurationChanges)"
+    }
+
     func start() async throws {
         stop()
         let allowed = await AVAudioApplication.requestRecordPermission()
         guard allowed else { throw MobileError("Permiso de micrófono no concedido.") }
         try Task.checkCancellation()
+        var lastFailure = ""
+        // Voice-processing can cause a delayed route/format reconfiguration
+        // during startup. Require both a running engine and real input.
+        for attempt in 1...3 {
+            try Task.checkCancellation()
+            do {
+                try await buildGraph()
+                let deadline = ProcessInfo.processInfo.systemUptime + 2.0
+                while isRunning && receivedFrames == 0 && ProcessInfo.processInfo.systemUptime < deadline {
+                    try await Task.sleep(for:.milliseconds(50))
+                }
+                try await Task.sleep(for:.milliseconds(250))
+                if isRunning && receivedFrames > 0 {
+                    listen()
+                    print("[JARVIS-LIVE] listo: \(diagnostic)")
+                    return
+                }
+                lastFailure = diagnostic
+            } catch {
+                if Task.isCancelled { stop();throw CancellationError() }
+                lastFailure = error.localizedDescription + " · " + diagnostic
+            }
+            print("[JARVIS-LIVE] inicio \(attempt)/3: \(lastFailure)")
+            stop()
+            if attempt < 3 { try await Task.sleep(for:.milliseconds(450)) }
+        }
+        throw MobileError("Live no pudo estabilizar el audio: "+lastFailure)
+    }
+
+    private func buildGraph() async throws {
         let session = AVAudioSession.sharedInstance()
-        let e = AVAudioEngine()
-        let p = AVAudioPlayerNode()
-        engine = e
-        player = p
         do {
+            // Establish the audio session before constructing the I/O graph.
             try session.setCategory(.playAndRecord, mode:.voiceChat, options:[.defaultToSpeaker,.allowBluetooth])
             try session.setPreferredIOBufferDuration(0.02)
             try session.setActive(true)
+            ownsSession = true
+            try await Task.sleep(for:.milliseconds(200))
+            try Task.checkCancellation()
+            let e = AVAudioEngine()
+            let p = AVAudioPlayerNode()
+            engine = e
+            player = p
+            receivedFrames = 0
+            configurationChanges = 0
+            let epoch = generation
+            configurationObserver = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:e,queue:.main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self,self.generation == epoch else { return }
+                    self.configurationChanges += 1
+                    print("[JARVIS-LIVE] configuración: \(self.diagnostic)")
+                }
+            }
             let input = e.inputNode
+            _ = e.outputNode
             try input.setVoiceProcessingEnabled(true)
+            try await Task.sleep(for:.milliseconds(200))
+            try Task.checkCancellation()
             guard input.isVoiceProcessingEnabled else { throw MobileError("AEC de iOS no disponible.") }
             let fmt = input.outputFormat(forBus:0)
             guard fmt.sampleRate >= 8000, fmt.sampleRate <= 96000,
@@ -58,7 +116,6 @@ final class DuplexAudio {
             }
             e.attach(p)
             e.connect(p,to:e.mainMixerNode,format:out)
-            let epoch = generation
             input.installTap(onBus:0,bufferSize:960,format:fmt) { @Sendable [weak self] buffer,_ in
                 guard let channel = buffer.floatChannelData?[0] else { return }
                 let n = Int(buffer.frameLength)
@@ -76,11 +133,12 @@ final class DuplexAudio {
                 let frames = n
                 Task { @MainActor [weak self] in
                     guard let self,self.generation == epoch else { return }
+                    self.receivedFrames += frames
                     self.ingest(packet,frames:frames,db:db)
                 }
             }
             inputTap = true
-            p.installTap(onBus:0,bufferSize:1024,format:out) { @Sendable [weak self] buffer,_ in
+            p.installTap(onBus:0,bufferSize:1024,format:nil) { @Sendable [weak self] buffer,_ in
                 guard let channel = buffer.floatChannelData?[0],buffer.frameLength > 0 else { return }
                 let n = Int(buffer.frameLength)
                 var sum = 0.0
@@ -95,8 +153,7 @@ final class DuplexAudio {
             e.prepare()
             try e.start()
             try Task.checkCancellation()
-            listen()
-        } catch { stop();throw error }
+        } catch { throw error }
     }
 
     private func resetCapture() {
@@ -189,7 +246,8 @@ final class DuplexAudio {
 
     func play(_ data:Data) throws {
         guard let player,engine?.isRunning == true,!interrupted else { throw MobileError("Motor de voz no disponible.") }
-        stopPlayback()
+        if playing { stopPlayback() }
+        playbackGeneration += 1
         // The existing Fish endpoint returns validated mono 44.1 kHz PCM WAV.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
         defer { try? FileManager.default.removeItem(at:url) }
@@ -214,7 +272,7 @@ final class DuplexAudio {
                 if self.responding { self.signal?("thinking",0) }
             }
         }
-        player.play()
+        if !player.isPlaying { player.play() }
     }
     private func stopPlayback() {
         playbackGeneration += 1
@@ -223,6 +281,8 @@ final class DuplexAudio {
     }
     func stop() {
         generation += 1
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
         stopPlayback()
         if let engine {
             engine.stop()
@@ -239,7 +299,10 @@ final class DuplexAudio {
         interrupted = false
         resetCapture()
         noiseFloor = -55
-        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        if ownsSession {
+            try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+            ownsSession = false
+        }
         signal?("idle",0)
     }
 }
