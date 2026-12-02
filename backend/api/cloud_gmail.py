@@ -9,6 +9,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -33,6 +34,9 @@ ROUTES = {
     ("POST", "/account/gmail/disconnect"), ("GET", "/device/gmail"),
 }
 TTL = 600
+WATCH_INTERVAL = 120
+LOG = logging.getLogger(__name__)
+WATCH_FILTER = '{is:important subject:entrevista subject:reunión subject:interview subject:meeting subject:urgente subject:deadline subject:vencimiento subject:postulación}'
 
 
 def digest(s):
@@ -51,6 +55,7 @@ class Gmail:
     def __init__(self, accounts):
         self.accounts = accounts
         self.locks = {}
+        self.worker = None
 
     @property
     def redirect(self):
@@ -65,6 +70,11 @@ class Gmail:
                     session_hash TEXT NOT NULL, nonce TEXT NOT NULL,
                     verifier TEXT NOT NULL, expires INTEGER NOT NULL);
             """)
+            db.execute('''CREATE TABLE IF NOT EXISTS gmail_watch (
+                user_id TEXT PRIMARY KEY, since INTEGER NOT NULL, started INTEGER NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS gmail_seen (
+                user_id TEXT NOT NULL, message_hash TEXT NOT NULL, seen_at INTEGER NOT NULL,
+                PRIMARY KEY(user_id,message_hash))''')
             return db
         except BaseException:
             db.close()
@@ -174,6 +184,97 @@ class Gmail:
                     raise HTTPException(502, "No se pudo consultar la bandeja de Gmail") from None
 
 
+    def watched_users(self):
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT * FROM accounts").fetchall()
+        return [dict(row) for row in rows if row["email"].casefold() in self.accounts.allowed
+                and self.path(row["user_id"]).is_file()]
+
+    def watermark(self, uid, now):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO gmail_watch VALUES (?,?,?)", (uid, now, now))
+            row = db.execute("SELECT since,started FROM gmail_watch WHERE user_id=?", (uid,)).fetchone()
+        return max(row["started"], row["since"] - 120)
+
+    def record_matches(self, uid, ids, now):
+        # Never persist headers/body or send mail to an LLM. Only hashes and a
+        # generic private alert. The user can open the actual inbox separately.
+        with closing(self.accounts.initiative.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for mid in ids:
+                key = digest("gmail:" + uid + ":" + mid)
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO gmail_seen VALUES (?,?,?)", (uid,key,now)).rowcount
+                if inserted:
+                    db.execute("""INSERT OR IGNORE INTO initiative_alerts
+                        (id,user_id,title,body,created_at) VALUES (?,?,?,?,?)""",
+                        (key[:32], uid, "Correo importante",
+                         "Gmail recibió un mensaje que coincide con tus filtros. Consulta tu bandeja de entrada.", now))
+            db.execute("UPDATE gmail_watch SET since=MAX(since,?) WHERE user_id=?", (now,uid))
+            db.execute("DELETE FROM gmail_seen WHERE user_id=? AND seen_at<?",
+                       (uid,now-30*86400))
+
+    async def watch_once(self, user):
+        uid = user["user_id"]
+        async with self.lock(uid):
+            if user["email"].casefold() not in self.accounts.allowed or not self.path(uid).is_file():
+                return
+            now = int(time.time())
+            since = self.watermark(uid,now)
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                token = await self.exchange(client, {"grant_type":"refresh_token","refresh_token":self.load(uid)})
+                access = token.get("access_token")
+                if not isinstance(access,str) or not access:
+                    raise HTTPException(502,"Google no entregó acceso")
+                if token.get("refresh_token"):
+                    self.save(uid,token["refresh_token"])
+                headers = {"Authorization":"Bearer "+access}
+                profile = await client.get(GMAIL+"/profile",headers=headers)
+                profile.raise_for_status()
+                if profile.json().get("emailAddress","").casefold() != user["email"].casefold():
+                    raise HTTPException(403,"Cuenta Gmail distinta")
+                params = {"labelIds":"INBOX","q":f"after:{since} before:{now+1} "+WATCH_FILTER,
+                          "maxResults":100}
+                ids = set()
+                for _ in range(10):
+                    response = await client.get(GMAIL+"/messages",headers=headers,params=params)
+                    response.raise_for_status()
+                    data = response.json()
+                    for item in data.get("messages",[]):
+                        mid = item.get("id","")
+                        if isinstance(mid,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",mid):
+                            ids.add(mid)
+                    page = data.get("nextPageToken")
+                    if not page:
+                        self.record_matches(uid,sorted(ids),now)
+                        return
+                    params["pageToken"] = page
+                # Do not advance a cursor if a full window was not read.
+                LOG.warning("Gmail watch window exceeds bounded page limit")
+
+    async def watch_loop(self):
+        while True:
+            try:
+                for user in self.watched_users():
+                    try:
+                        await self.watch_once(user)
+                    except Exception as exc:
+                        LOG.warning("Gmail watch failed: %s",type(exc).__name__)
+            except Exception as exc:
+                LOG.warning("Gmail watch scan failed: %s",type(exc).__name__)
+            await asyncio.sleep(WATCH_INTERVAL)
+
+    def start(self):
+        if self.accounts.enabled and self.worker is None:
+            self.worker = asyncio.create_task(self.watch_loop())
+
+    async def stop(self):
+        task,self.worker = self.worker,None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
 def install(accounts):
     gmail = Gmail(accounts)
     app = accounts.app
@@ -190,6 +291,8 @@ def install(accounts):
         diez correos más recientes de la bandeja de entrada. No envía ni modifica mensajes.</p>
         <form method="post" action="/account/gmail/connect"><button>Autorizar Gmail</button></form>
         <p><a href="/account/gmail/inbox">Consultar bandeja de entrada</a></p>
+        <p>Vigilancia automática de correos importantes cada dos minutos mientras la cuenta esté vinculada.</p>
+        <p><a href="/account/initiative">Consultar avisos privados</a></p>
         <form method="post" action="/account/gmail/disconnect"><button>Desconectar Gmail de JARVIS</button></form>
         <p>Para revocar el permiso en Google: <a href="https://myaccount.google.com/connections">Conexiones de cuenta</a>.</p>
         <p><a href="/auth">Volver al portal</a></p></html>""")
@@ -267,6 +370,8 @@ def install(accounts):
         async with gmail.lock(uid):
             with closing(gmail.connect()) as db, db:
                 db.execute("DELETE FROM gmail_state WHERE user_id=?", (uid,))
+                db.execute("DELETE FROM gmail_watch WHERE user_id=?", (uid,))
+                db.execute("DELETE FROM gmail_seen WHERE user_id=?", (uid,))
             gmail.path(uid).unlink(missing_ok=True)
         return RedirectResponse("/account/gmail", 303)
 

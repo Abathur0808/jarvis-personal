@@ -16,7 +16,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
 ROUTES = {
-    ("GET", "/device/initiative"),
+    ("GET", "/device/initiative"), ("GET", "/account/initiative"),
     ("POST", "/device/initiative/reminder"),
     ("POST", "/device/initiative/cancel"),
     ("POST", "/device/initiative/ack"),
@@ -146,8 +146,14 @@ class Initiative:
     def start(self):
         if self.accounts.enabled and self.worker is None:
             self.worker = asyncio.create_task(self.loop())
+            gmail = getattr(self.accounts, 'gmail', None)
+            if gmail is not None:
+                gmail.start()
 
     async def stop(self):
+        gmail = getattr(self.accounts, 'gmail', None)
+        if gmail is not None:
+            await gmail.stop()
         task, self.worker = self.worker, None
         if task is not None:
             task.cancel()
@@ -157,6 +163,10 @@ class Initiative:
 def install(accounts):
     service = Initiative(accounts)
     app = accounts.app
+
+    @app.get("/account/initiative")
+    async def web_snapshot(request: Request):
+        return service.snapshot(accounts._user(request)["user_id"])
 
     @app.get("/device/initiative")
     async def snapshot(request: Request):

@@ -23,3 +23,25 @@ def test_same_account():
     assert same_account(claims,user,"n")
     assert not same_account(claims,user,"different")
     assert not same_account({**claims,"sub":"456"},user,"n")
+
+
+def test_watch_deduplication(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from backend.api.cloud_initiative import Initiative
+    uid = "g_" + "a"*64
+    def connect():
+        db = sqlite3.connect(tmp_path/"accounts.db")
+        db.row_factory = sqlite3.Row
+        return db
+    accounts = SimpleNamespace(_connect=connect)
+    accounts.initiative = Initiative(accounts)
+    service = Gmail(accounts)
+    assert service.watermark(uid,1000) == 1000
+    service.record_matches(uid,["m1","m2"],1120)
+    service.record_matches(uid,["m1"],1240)
+    assert service.watermark(uid,1300) == 1120
+    result = accounts.initiative.snapshot(uid)
+    assert result["unread"] == 2
+    assert all(row["title"] == "Correo importante" for row in result["alerts"])
+    assert accounts.initiative.snapshot("other")["unread"] == 0
