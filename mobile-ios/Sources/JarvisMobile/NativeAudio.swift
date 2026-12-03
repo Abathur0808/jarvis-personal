@@ -127,15 +127,16 @@ final class NativeAudio {
     }
     func replay() throws {
         guard let url = recording, recorder == nil else { throw MobileError("No hay captura terminada.") }
-        try play(Data(contentsOf:url))
+        try play(Data(contentsOf:url),boostVoice:false)
     }
-    func play(_ data: Data) throws {
+    func play(_ data: Data,boostVoice:Bool = true) throws {
         stopPlayback()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback,mode:.default)
         try session.setActive(true)
         do {
-            let p = try AVAudioPlayer(data:data)
+            let p = try AVAudioPlayer(data:boostVoice ? VoiceBoost.wav(data) : data)
+            p.volume = 1
             p.isMeteringEnabled = true
             guard p.prepareToPlay(),p.play() else { throw MobileError("iOS no pudo reproducir el audio.") }
             player = p
