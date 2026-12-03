@@ -266,3 +266,7 @@ def test_native_device_voice(tmp_path,monkeypatch):
         assert r.status_code == 200 and r.content == sample_wav()
         assert r.headers["content-type"] == "audio/wav"
         assert c.post("/account/voice/tts",headers={"Origin":ORIGIN},json={"text":"Hola"}).status_code == 429
+        # Streaming native clients can submit the next fragment before 2 seconds.
+        r = c.post("/device/voice/tts",headers=auth,json={"text":"Segundo fragmento"})
+        assert r.status_code == 200 and r.content == sample_wav()
+

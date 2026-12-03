@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import io
+import logging
 import wave
 import re
 import secrets
@@ -28,6 +29,9 @@ MAX_AUDIO = 2 * 1024 * 1024
 MAX_REPLY = 4 * 1024 * 1024
 TEST_AUDIO_TTL = 300
 MAX_TEST_AUDIO = 4
+VOICE_INTERVAL = 2.0
+NATIVE_TTS_WAIT = 8.0
+LOG = logging.getLogger(__name__)
 FORMATS = {"audio/mp4":"m4a", "audio/x-m4a":"m4a", "audio/m4a":"m4a",
            "audio/webm":"webm", "audio/wav":"wav", "audio/x-wav":"wav",
            "audio/mpeg":"mp3", "audio/ogg":"ogg", "video/mp4":"mp4"}
@@ -138,6 +142,7 @@ async def read_audio(request):
 def install(accounts):
     app = accounts.app
     busy = set()
+    waiting = set()
     last = {}
     test_audio = {}
 
@@ -148,17 +153,53 @@ def install(accounts):
             raise HTTPException(403,"Origen no autorizado")
         return user
 
-    async def run(user, operation, callback):
+    async def run(user, operation, callback, *, reauthorize=None):
         uid = user["user_id"]
-        now = time.monotonic()
-        if uid in busy or len(busy)>=2 or now-last.get((uid,operation),-100)<2:
-            raise HTTPException(429,"Otra operación de voz está activa o es demasiado reciente")
+        deadline = time.monotonic() + NATIVE_TTS_WAIT
+
+        def reason(now):
+            if uid in busy:
+                return "account_busy"
+            if len(busy)>=2:
+                return "server_busy"
+            if now-last.get((uid,operation),-100)<VOICE_INTERVAL:
+                return "interval"
+            return None
+
+        def reject(why):
+            LOG.warning("VOICE_LIMIT operation=%s reason=%s", operation, why)
+            raise HTTPException(429,"Otra operación de voz está activa o es demasiado reciente",
+                                headers={"Retry-After":"2"})
+
+        # Only native TTS may wait: microphone input must not queue stale speech.
+        why = reason(time.monotonic())
+        if uid in waiting:
+            reject("queue_full")
+        if why:
+            if reauthorize is None or operation != "tts" or len(waiting)>=2:
+                reject(why)
+            waiting.add(uid)
+            LOG.warning("VOICE_QUEUE operation=tts reason=%s", why)
+            try:
+                while reason(time.monotonic()):
+                    remaining = deadline-time.monotonic()
+                    if remaining <= 0:
+                        reject("wait_timeout")
+                    await asyncio.sleep(min(0.1,remaining))
+                # Device may have been revoked while waiting.
+                if reauthorize()["user_id"] != uid:
+                    raise HTTPException(401,"Autorización inválida")
+            finally:
+                waiting.discard(uid)
         busy.add(uid)
-        last[(uid,operation)] = now
+        last[(uid,operation)] = time.monotonic()
         started = time.perf_counter()
         try:
             result = await callback()
             return result, round((time.perf_counter()-started)*1000)
+        except HTTPException as exc:
+            LOG.warning("VOICE_UPSTREAM operation=%s status=%d",operation,exc.status_code)
+            raise
         finally:
             busy.discard(uid)
 
@@ -208,7 +249,8 @@ def install(accounts):
         user = accounts._device_user(request)
         if not body.text.strip():
             raise HTTPException(400,"Texto vacío")
-        audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()))
+        audio,ms = await run(user,"tts",lambda:synthesize(body.text.strip()),
+                             reauthorize=lambda:accounts._device_user(request))
         accounts._device_user(request)
         return Response(audio,media_type="audio/wav",headers={"X-Jarvis-TTS-Ms":str(ms)})
 
