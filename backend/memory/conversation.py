@@ -169,6 +169,15 @@ class ConversationManager:
         except Exception as exc:
             logging.getLogger(__name__).warning("COGNITIVE_AUTO_FAILED type=%s",type(exc).__name__)
 
+    def adaptive_notice(self, user_id, kind):
+        if self._cognitive is None or kind != "web":
+            return None
+        try:
+            return self._cognitive.adaptive_notice(user_id,kind)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("COGNITIVE_ADAPTIVE_FAILED type=%s",type(exc).__name__)
+            return None
+
     def observe_cognitive(self, user_id, kind, outcome):
         if self._cognitive is not None:
             self._cognitive.observe(user_id,kind,outcome)

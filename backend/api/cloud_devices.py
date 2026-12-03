@@ -224,6 +224,12 @@ def install(accounts):
                     # Recheck revocation after waiting for another conversation.
                     device_user(request)
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
+                    notice = conv.adaptive_notice(uid,kind)
+                    if notice is not None:
+                        # Deferred work is neither a successful search nor a new failure.
+                        yield json.dumps({"type":"fragment","text":notice,"user_id":uid},ensure_ascii=False)+"\n"
+                        yield json.dumps({"type":"done","reply":notice,"provider":"local","stats":{},"user_id":uid},ensure_ascii=False)+"\n"
+                        return
                     if kind == "cognitive" or _CLOUD_KEY_QUERY.fullmatch(body.message):
                         source = exact()
                     elif kind in KINDS:

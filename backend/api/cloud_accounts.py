@@ -381,6 +381,9 @@ class AccountAPI:
                 kind = "chat"
                 try:
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
+                    notice = conv.adaptive_notice(uid,kind)
+                    if notice is not None:
+                        return {"reply":notice,"provider":"local","user_id":uid}
                     if kind in KINDS:
                         full, provider = await answer(kind, self, user)
                         result = {"reply": full, "provider": provider}
