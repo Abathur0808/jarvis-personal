@@ -101,7 +101,7 @@ END;
 STOP = set("que como para sobre quien cuando donde cual cuales esta esto este unas unos los las del con por una uno dime puedes jarvis yarbis aprendido aprendizaje aprender has tienes quiero necesito favor".split())
 KINDS = {"knowledge":"conocimiento","experience":"experiencia","personality":"personalidad"}
 OPS = frozenset(("chat","web","clock","weather","brief","mail","web_cap","clarify"))
-OUTCOMES = frozenset(("completed","quota","provider_auth","provider_http","timeout","network","provider","storage","session","internal"))
+OUTCOMES = frozenset(("completed","quota","provider_auth","provider_http","timeout","network","provider","storage","session","internal","no_results"))
 _SECRET = re.compile(r"(?i)\b(?:contrase(?:ña|na)|password|token|api[_ -]?key|credencial(?:es)?|bearer|clave privada|private key)\b|-----BEGIN |gsk_[a-z0-9]+")
 _PRIVATE = re.compile(r"(?i)\b(?:gmail|mi[s]? correo[s]?|bandeja de entrada|mi[s]? contacto[s]?|mi[s]? archivo[s]?|mi[s]? documento[s]?)\b")
 _PREFIX = re.compile(r"^\s*(?:(?:jarvis|yarbis|yarvis)[,:\s]+)?",re.I)
@@ -125,6 +125,7 @@ ADAPTIVE_COOLDOWN_SECONDS = 30
 ADAPTIVE_TRANSIENT = frozenset(("quota","timeout","network","provider"))
 
 ADVICE = {
+    "no_results": "Reformular la consulta o revisar las fuentes disponibles; no inventar resultados.",
     "quota": "Evitar reintentos inmediatos y revisar los límites del proveedor.",
     "provider_auth": "Revisar la autorización del proveedor sin mostrar credenciales.",
     "provider_http": "Revisar el estado del servicio externo y sus diagnósticos.",

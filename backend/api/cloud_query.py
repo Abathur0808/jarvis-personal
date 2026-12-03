@@ -16,6 +16,7 @@ def normalize(text):
 _CLOCK = re.compile(r"(?:(?:jarvis|yarbis)[, ]+)?(?:(?:dime|diga|me puedes decir|puedes decirme) )?(?:que hora es|que hora tienes|cual es la hora|la hora exacta|la hora actual)(?: (?:ahora|en este momento|en chile|en calama|en santiago|por favor))*")
 _GOOGLE = re.compile(r"\b(?:busca(?:r|me|lo|la)?|consulta(?:r|lo|la)?|averigua(?:r|lo|la)?|investiga(?:r|lo|la)?|ver(?:lo|la)?|mira(?:r|lo|la)?|revisa(?:r|lo|la)?|comprueba(?:r|lo|la)?)\b.{0,100}\b(?:google|internet|web)\b")
 _REFERENCE = re.compile(r"(?:(?:y )?(?:puedes|podrias|puede|podria) )?(?:buscarlo|buscarla|buscalo|buscala|verlo|verla|consultarlo|consultarla|consultalo|consultala|revisarlo|revisarla|revisalo|revisala|comprobarlo|comprobarla|mirarlo|mirarla|miralo|mirala)(?: (?:en|por) (?:google|internet|la web|web))(?: por favor)?")
+_FOLLOWUP = re.compile(r"(?:(?:jarvis|yarbis|yarvis)[, ]+)?(?:investiga mas|busca mas|averigua mas|comprueba eso|verifica eso|busca eso|revisa eso)(?: por favor)?")
 _NEGATED = re.compile(r"\b(?:no (?:busques|buscar|consultes|consultar|investigues|investigar|uses|usar|quiero que busques)|sin (?:buscar|consultar|usar|internet)|no (?:en|por) (?:google|internet))\b")
 
 _MAIL = re.compile(r"\b(?:gmail|(?:mi[s]?|el|los) correos?(?: electronicos?)?|bandeja de entrada)\b")
@@ -50,10 +51,10 @@ def route(text, previous=""):
         return "brief", ""
     if re.search(r"\b(?:mi memoria|mis recuerdos|mi historial|mis archivos|mis documentos|mis contactos|mi agenda|mis conversaciones)\b", n):
         return "chat", text
-    if _REFERENCE.fullmatch(n):
+    if _REFERENCE.fullmatch(n) or _FOLLOWUP.fullmatch(n):
         if _CLOCK.fullmatch(normalize(previous)):
             return "clock", ""
-        if previous and len(previous) <= 700 and not _PRIVATE.search(previous) and not _ACTION.search(previous) and not _MAIL.search(normalize(previous)):
+        if previous and len(previous) <= 700 and not _PRIVATE.search(previous) and not _ACTION.search(previous) and not _MAIL.search(normalize(previous)) and command(previous) is None and not re.search(r"\b(?:mi[s]?|nuestro[s]?|nuestra[s]?)\s+(?:memoria|recuerdos?|historial|archivos?|documentos?|contactos?|agenda|conversaciones?|datos?|direccion|telefono)\b", normalize(previous)):
             return "web", previous
         return "clarify", ""
     if _WEB_CAP.search(n) and not re.search(r"\b(?:sobre|acerca de|que|cuanto|cuando|quien|cual)\b", n):

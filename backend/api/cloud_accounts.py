@@ -374,7 +374,7 @@ class AccountAPI:
             user = self._user(request)
             uid = user["user_id"]
             _, profile, memory, _, brain, conv, lock = self._runtime(user)
-            from backend.brain.web import research
+            from backend.brain.web import research_with_status
             from backend.api.cloud_query import route, clock_reply, previous_question
             from backend.api.cloud_capabilities import KINDS, answer
             async with lock:
@@ -393,7 +393,8 @@ class AccountAPI:
                         elif kind == "clarify":
                             full, provider = "Señor, indique qué desea buscar, sin incluir información privada.", "local"
                         else:
-                            _, full = await research(query, brain, private=False)
+                            _, full, outcome = await research_with_status(query, brain, private=False)
+                            conv.observe_cognitive(uid, "web", outcome)
                             provider = "web"
                         memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
                         memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider=provider)
@@ -402,7 +403,8 @@ class AccountAPI:
                         result = await conv.chat(uid, body.message, thread_id=body.thread_id,
                                                  is_minor=profile.is_minor, allow_shared_memory=False,
                                                  user_name=profile.display_name)
-                    conv.observe_cognitive(uid, kind, "completed")
+                    if kind != "web":
+                        conv.observe_cognitive(uid, kind, "completed")
                 except Exception as exc:
                     from backend.api.cloud_diagnostics import classify
                     conv.observe_cognitive(uid, kind, classify(exc)[0])

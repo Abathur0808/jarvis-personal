@@ -178,7 +178,7 @@ def install(accounts):
         user = device_user(request)
         uid = user["user_id"]
         _, profile, memory, _, brain, conv, lock = accounts._runtime(user)
-        from backend.brain.web import research
+        from backend.brain.web import research_with_status
         from backend.api.cloud_query import route, clock_reply, previous_question
         from backend.memory.conversation import _CLOUD_KEY_QUERY
         from backend.api.cloud_capabilities import KINDS, answer
@@ -206,7 +206,8 @@ def install(accounts):
 
         async def web(query):
             memory.add_message(uid, "user", body.message, thread_id=body.thread_id)
-            spoken, full = await research(query, brain, private=False)
+            spoken, full, outcome = await research_with_status(query, brain, private=False)
+            conv.observe_cognitive(uid, "web", outcome)
             memory.add_message(uid, "assistant", full, thread_id=body.thread_id, provider="web")
             yield {"type": "fragment", "text": spoken}
             yield {"type": "done", "reply": full, "provider": "web", "stats": {}}
@@ -261,7 +262,7 @@ def install(accounts):
                                     continue
                                 event = {**event, "text": clean}
                                 fragments += 1
-                            if event_type == "done":
+                            if event_type == "done" and kind != "web":
                                 conv.observe_cognitive(uid, kind, "completed")
                             if event_type in {"mark", "fragment", "done"}:
                                 yield json.dumps({**event, "user_id": uid}, ensure_ascii=False) + "\n"

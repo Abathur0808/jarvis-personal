@@ -37,3 +37,11 @@ def test_weather_factual():
     text = weather_text({"current":{"temperature_2m":24,"wind_speed_10m":18,"wind_gusts_10m":30},
         "daily":{"temperature_2m_max":[26],"temperature_2m_min":[8],"precipitation_probability_max":[10]}})
     assert "24 grados" in text and "18 kilómetros" in text and "10 por ciento" in text
+
+
+def test_public_research_followups():
+    assert route("Investiga más", "¿Cuándo salió el iPhone 12?")==("web","¿Cuándo salió el iPhone 12?")
+    assert route("Comprueba eso", "Mi contraseña es secreta")[0]=="clarify"
+    assert route("Investiga más", "Aprende que Python es un lenguaje")[0]=="clarify"
+    assert route("Busca eso", "Revisa mi historial")[0]=="clarify"
+    assert route("Investiga más")[0]=="clarify"

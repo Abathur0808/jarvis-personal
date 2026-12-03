@@ -168,3 +168,34 @@ def test_search_failure_reports_safe_error_type():
     assert result["error_type"] == "TimeoutError"
     assert "do not expose" not in str(result)
     assert engine.text.call_count == 2
+
+
+def test_registry_only_uses_available_backends(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from backend.brain.web import _ddgs_backends
+    monkeypatch.setitem(sys.modules, "ddgs.engines", SimpleNamespace(ENGINES={"text":{"yahoo":object()}, "news":{"yahoo":object()}}))
+    assert _ddgs_backends(False)==["yahoo","auto"]
+    assert _ddgs_backends(True)==["yahoo","auto"]
+
+
+def test_searx_failure_falls_back_to_ddgs(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    monkeypatch.setenv("JARVIS_SEARXNG_URL","http://127.0.0.1:8080")
+    engine=Mock()
+    engine.text.return_value=[{"title":"Cobreloa","href":"https://cobreloa.cl/","body":"Club chileno"}]
+    monkeypatch.setitem(sys.modules,"ddgs",SimpleNamespace(DDGS=lambda **kw:engine))
+    monkeypatch.setitem(sys.modules,"ddgs.engines",SimpleNamespace(ENGINES={"text":{"yahoo":object()}}))
+    with patch("backend.brain.web.httpx.Client",side_effect=TimeoutError):
+        result=search_web("Cobreloa")
+    assert result["ok"] and result["provider"]=="ddgs" and result["backend"]=="yahoo"
+    assert engine.text.call_args.kwargs["backend"]=="yahoo"
+
+
+def test_research_returns_real_failure_outcome():
+    from backend.brain.web import research_with_status
+    with patch("backend.brain.web.search_web",return_value={"ok":False,"error":"offline","outcome":"provider"}):
+        spoken,full,outcome=asyncio.run(research_with_status("Cobreloa",object()))
+    assert spoken==full and outcome=="provider"
