@@ -140,11 +140,12 @@ class ConversationManager:
         self._memory_service = memory_service
         self._cognitive = cognitive
 
-    def _cognitive_reply(self, user_id, text):
+    def _cognitive_reply(self, user_id, text, *, is_minor=False):
         if self._cognitive is None:
             return None
         from backend.memory.cognitive import command
-        if command(text) is None:
+        cmd = command(text)
+        if cmd is None or (is_minor and cmd[0] in ("candidate","confirm_candidate","automatic")):
             return None
         try:
             return self._cognitive.handle(user_id, text)
@@ -175,7 +176,7 @@ class ConversationManager:
         allow_shared_memory: bool = False,
         user_name: str | None = None,
     ) -> dict[str, str]:
-        learned = self._cognitive_reply(user_id,text)
+        learned = self._cognitive_reply(user_id,text,is_minor=is_minor)
         if learned is not None:
             # No duplicate lesson in raw history; deletion is meaningful here.
             return {"reply":learned,"provider":"local"}
@@ -350,7 +351,7 @@ class ConversationManager:
                 "ms": round((time.perf_counter() - t_start) * 1000, 1),
             }
 
-        learned = self._cognitive_reply(user_id,text)
+        learned = self._cognitive_reply(user_id,text,is_minor=is_minor)
         if learned is not None:
             yield {"type":"fragment","text":learned}
             yield {"type":"done","reply":learned,"provider":"local","stats":{}}
