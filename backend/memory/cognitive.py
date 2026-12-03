@@ -108,7 +108,7 @@ _PREFIX = re.compile(r"^\s*(?:(?:jarvis|yarbis|yarvis)[,:\s]+)?",re.I)
 _LEARN = re.compile(r"^(aprende de esta experiencia|aprende para tu personalidad|aprende que|aprende esto)\s*[: ,]\s*(.+)$",re.I|re.S)
 _FORGET = re.compile(r"^olvida (?:el )?aprendizaje (?:numero |número )?(\d{1,12})[.!]?$",re.I)
 _RECALL = re.compile(r"^(?:qu[eé] has aprendido|muestra tus aprendizajes|dime tus aprendizajes)(?: sobre (.+?))?[?!.]?$",re.I)
-_STATUS = re.compile(r"^estado de tu aprendizaje[?!.]?$",re.I)
+_STATUS = re.compile(r"^(?:(?:dime el |cu[aá]l es el )?estado (?:de tu|del) aprendizaje|cu[aá]nt(?:os recuerdos|as ense[nñ]anzas|os aprendizajes) tienes(?: guardad[oa]s)?)[?!.]*$",re.I)
 
 _REVIEW = re.compile(r"^revisa (?:el )?aprendizaje (?:n[uú]mero )?(\d{1,12})[?!.]?$",re.I)
 _CORRECT = re.compile(r"^corrige (?:el )?aprendizaje (?:n[uú]mero )?(\d{1,12})\s*[:,]\s*(.+)$",re.I|re.S)
@@ -118,7 +118,7 @@ _RELATE = re.compile(r"^(?:relaciona|consolida) (?:los )?aprendizajes (\d{1,12})
 _UNLINK = re.compile(r"^desvincula (?:los )?aprendizajes (\d{1,12}) y (\d{1,12})[.!]?$",re.I)
 _LINKS = re.compile(r"^(?:muestra|dime) (?:los )?aprendizajes relacionados con (?:el )?aprendizaje (?:n[uú]mero )?(\d{1,12})[?!.]?$",re.I)
 _COMPARE = re.compile(r"^compara (?:los )?aprendizajes (\d{1,12}) y (\d{1,12})[?!.]?$",re.I)
-_AUDIT = re.compile(r"^(?:revisa|busca) (?:posibles )?contradicciones sobre (.+?)[?!.]?$",re.I)
+_AUDIT = re.compile(r"^(?:revisa|busca|detecta|encuentra|hay) (?:si hay )?(?:posibles )?contradicciones (?:sobre|en|acerca de) (.+?)[?!.]*$",re.I)
 
 ADVICE = {
     "quota": "Evitar reintentos inmediatos y revisar los límites del proveedor.",
@@ -137,6 +137,7 @@ OP_LABELS = {"chat":"conversación","web":"búsqueda web","clock":"hora","weathe
 def command(text):
     """Strict first-person commands only; never infer intent from external text."""
     t = _PREFIX.sub("",text, count=1).strip(" ¿¡")
+    t = re.sub(r"\s+", " ", t)
     m = _LEARN.fullmatch(t)
     if m:
         kind = {"aprende de esta experiencia":"experience",
@@ -189,6 +190,16 @@ def query_terms(text):
     words = list(dict.fromkeys(t for t in re.findall(r"[a-z0-9]+",norm)
                                if len(t)>=3 and t not in STOP))[:12]
     return " OR ".join('"'+t+'"' for t in words)
+
+
+def topic_query(text):
+    """Explicit topic lookups must match all meaningful words, not any one."""
+    norm = unicodedata.normalize("NFKD",text.casefold())
+    norm = "".join(c for c in norm if not unicodedata.combining(c))
+    stop = STOP | {"tema","temas","respecto","acerca","recuerdos","recuerdo"}
+    words = list(dict.fromkeys(t for t in re.findall(r"[a-z0-9]+",norm)
+                               if len(t)>=3 and t not in stop))[:12]
+    return " AND ".join('"'+t+'"' for t in words)
 
 
 def _normalized_lesson(text):
@@ -273,10 +284,10 @@ class CognitiveMemory:
         self.db.execute("INSERT INTO cognitive_auto_sources(lesson_id,source_message_id) VALUES(?,?)",(cur.lastrowid,str(source_message_id)))
         return True
 
-    def recall(self, uid, topic="", limit=5):
+    def recall(self, uid, topic="", limit=5, *, strict=False):
         limit = max(1,min(8,int(limit)))
         if topic:
-            q = query_terms(topic)
+            q = topic_query(topic) if strict else query_terms(topic)
             if not q:
                 return []
             rows = self.db.query("""SELECT l.id,l.kind,l.lesson FROM cognitive_fts
@@ -349,13 +360,14 @@ class CognitiveMemory:
                 "Es una señal textual, no una contradicción demostrada. No modifiqué las enseñanzas.")
 
     def audit(self, uid, topic):
-        rows = self.recall(uid,topic,8)
+        rows = self.recall(uid,topic,8,strict=True)
         findings = []
         for i,left in enumerate(rows):
             for right in rows[i+1:]:
                 hint = _relation_hint(left["lesson"],right["lesson"])
                 if hint.startswith(("posible contradicción","posibles valores")):
-                    findings.append(f"Aprendizajes {left['id']} y {right['id']}: {hint}.")
+                    findings.append(f"Aprendizajes {left['id']} y {right['id']}: {hint}. "
+                                    f"Primero: {left['lesson'][:180]}. Segundo: {right['lesson'][:180]}.")
         if not findings:
             return "No detecté señales de contradicción en los aprendizajes recuperados. La revisión textual es limitada."
         return " ".join(findings[:5]) + " Revisa ambos antes de corregirlos. No modifiqué ningún aprendizaje."
@@ -400,6 +412,7 @@ class CognitiveMemory:
         cmd = command(text)
         if cmd is None:
             return None
+        LOG.info("COGNITIVE_COMMAND action=%s",cmd[0])
         if cmd[0] == "learn":
             return self.learn(uid,cmd[1],cmd[2])
         if cmd[0] == "review":
@@ -418,13 +431,20 @@ class CognitiveMemory:
             cur = self.db.execute("DELETE FROM cognitive_lessons WHERE owner_id=? AND id=?",(uid,cmd[1]))
             return "Eliminé esa enseñanza de la memoria cognitiva." if cur.rowcount else "No encontré ese aprendizaje."
         if cmd[0] == "recall":
-            rows = self.recall(uid,cmd[1],5)
+            rows = self.recall(uid,cmd[1],5,strict=True)
             return "\n".join(f"Aprendizaje {r['id']} ({KINDS[r['kind']]}): {r['lesson']}" for r in rows) if rows else "Todavía no tengo enseñanzas guardadas sobre eso."
         count = self.db.query_one("SELECT count(*) AS n FROM cognitive_lessons WHERE owner_id=?",(uid,))["n"]
         stats = self.db.query("SELECT outcome,sum(count) AS n FROM cognitive_outcomes WHERE owner_id=? GROUP BY outcome",(uid,))
         done = sum(r["n"] for r in stats if r["outcome"]=="completed")
         errors = sum(r["n"] for r in stats if r["outcome"]!="completed")
-        return f"Señor, tengo {count} enseñanzas, {done} respuestas completadas y {errors} fallos observados. Completar una respuesta no prueba que una tarea externa haya tenido éxito."
+        kinds = self.db.query("SELECT kind,count(*) AS n FROM cognitive_lessons WHERE owner_id=? GROUP BY kind",(uid,))
+        breakdown = {r["kind"]:r["n"] for r in kinds}
+        return (f"Señor, tengo {count} enseñanzas en la memoria cognitiva: "
+                f"{breakdown.get('knowledge',0)} de conocimiento, {breakdown.get('experience',0)} de experiencia y "
+                f"{breakdown.get('personality',0)} de personalidad. "
+                "Este conteo no incluye la memoria convencional ni el historial. "
+                f"Registro {done} respuestas completadas y {errors} fallos observados. "
+                "Completar una respuesta no prueba que una tarea externa haya tenido éxito.")
 
     def context(self, uid, text):
         if not has_headroom() or _PRIVATE.search(text) or _SECRET.search(text):
