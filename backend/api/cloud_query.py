@@ -29,6 +29,9 @@ _LOCAL_WEATHER = re.compile(r"\b(?:calama|aqui|ahora|hoy|manana)\b")
 
 def route(text, previous=""):
     """Return (clock|web|chat|clarify, query). Never send memory wholesale."""
+    from backend.memory.cognitive import command
+    if command(text) is not None:
+        return "cognitive", ""
     n = normalize(text)
     if _CLOCK.fullmatch(n):
         return "clock", ""

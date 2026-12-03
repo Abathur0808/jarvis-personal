@@ -217,13 +217,14 @@ def install(accounts):
             started = time.monotonic()
             stage = "waiting"
             fragments = 0
+            kind = "chat"
             try:
                 async with lock:
                     stage = "routing"
                     # Recheck revocation after waiting for another conversation.
                     device_user(request)
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
-                    if _CLOUD_KEY_QUERY.fullmatch(body.message):
+                    if kind == "cognitive" or _CLOUD_KEY_QUERY.fullmatch(body.message):
                         source = exact()
                     elif kind in KINDS:
                         source = capability(kind)
@@ -249,10 +250,13 @@ def install(accounts):
                                 stage = event["name"]
                             if event_type == "fragment":
                                 fragments += 1
+                            if event_type == "done":
+                                conv.observe_cognitive(uid, kind, "completed")
                             if event_type in {"mark", "fragment", "done"}:
                                 yield json.dumps({**event, "user_id": uid}, ensure_ascii=False) + "\n"
             except Exception as exc:
                 code, status = classify(exc)
+                conv.observe_cognitive(uid, kind, code)
                 logging.getLogger(__name__).warning(
                     "CLOUD_TURN_FAILED ref=%s stage=%s code=%s upstream=%s type=%s fragments=%d elapsed_ms=%d",
                     reference, stage, code, status, type(exc).__name__, fragments,

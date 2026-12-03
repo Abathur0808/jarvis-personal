@@ -119,6 +119,7 @@ class AccountAPI:
             from backend.memory.service import MemoryService
             from backend.users.profiles import ProfileStore
             from backend.memory.conversation import ConversationManager
+            from backend.memory.cognitive import CognitiveMemory
             from backend.brain.manager import BrainManager
             settings = self.core.state.settings
             db = Database(Path(settings.data_dir) / "accounts" / uid / "jarvis.db")
@@ -127,8 +128,9 @@ class AccountAPI:
                 memory = MemoryRepository(db, excluded_message_ids=())
                 service = MemoryService(db)
                 brain = BrainManager(settings.brain)
+                cognitive = CognitiveMemory(db)
                 conv = ConversationManager(memory, brain, history_limit=settings.history_limit,
-                                           memory_service=service)
+                                           memory_service=service, cognitive=cognitive)
                 self.runtimes[uid] = (db, profile, memory, service, brain, conv, asyncio.Lock())
             except BaseException:
                 db.close()
@@ -376,6 +378,7 @@ class AccountAPI:
             from backend.api.cloud_query import route, clock_reply, previous_question
             from backend.api.cloud_capabilities import KINDS, answer
             async with lock:
+                kind = "chat"
                 try:
                     kind, query = route(body.message, previous_question(memory, uid, body.thread_id))
                     if kind in KINDS:
@@ -396,6 +399,9 @@ class AccountAPI:
                         result = await conv.chat(uid, body.message, thread_id=body.thread_id,
                                                  is_minor=profile.is_minor, allow_shared_memory=False,
                                                  user_name=profile.display_name)
-                except Exception:
+                    conv.observe_cognitive(uid, kind, "completed")
+                except Exception as exc:
+                    from backend.api.cloud_diagnostics import classify
+                    conv.observe_cognitive(uid, kind, classify(exc)[0])
                     raise HTTPException(502, "Error al generar respuesta") from None
             return {**result, "user_id": uid}

@@ -967,6 +967,12 @@ class MemoryService:
             )
         except Exception:  # noqa: BLE001
             return []
+        # BrainManager.generate returns (text, provider); provider adapters
+        # and test doubles may return plain text.
+        if isinstance(raw, tuple) and len(raw) == 2:
+            raw = raw[0]
+        if not isinstance(raw, str):
+            return []
         return self._parse_llm_memories(user_id, raw, is_minor=is_minor)
 
     def _parse_llm_memories(
