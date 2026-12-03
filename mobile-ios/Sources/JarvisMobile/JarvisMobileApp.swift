@@ -4,17 +4,45 @@ import Foundation
 import UIKit
 import AVFoundation
 
+// Use an ordinary main-actor mailbox rather than SwiftUI @State.
+// Newer SDK macro expansion may reference LazyState, missing on iOS 18.
+// Buffer a cold-launch request until the native coordinator exists.
+@MainActor
+private enum LiveShortcutInbox {
+    private static weak var coordinator: MobileSurface.Coordinator?
+    private static var pending: UUID?
+
+    static func receive(_ url: URL) {
+        guard url.absoluteString == "cl.jarvis.personal.mobile://live"
+              || url.absoluteString == "cl.jarvis.personal.mobile://live/" else { return }
+        let request = UUID()
+        if let coordinator {
+            coordinator.requestShortcut(request)
+        } else {
+            pending = request
+        }
+    }
+
+    static func attach(_ value: MobileSurface.Coordinator) {
+        coordinator = value
+        if let request = pending {
+            pending = nil
+            value.requestShortcut(request)
+        }
+    }
+
+    static func detach(_ value: MobileSurface.Coordinator) {
+        if coordinator === value { coordinator = nil }
+    }
+}
+
 @main
 struct JarvisMobileApp: App {
-    @State private var liveRequest: UUID?
     var body: some Scene {
         WindowGroup {
-            MobileSurface(liveRequest:liveRequest)
+            MobileSurface()
                 .onOpenURL { url in
-                    // Keep the OAuth callback distinct from the explicit Live command.
-                    guard url.absoluteString == "cl.jarvis.personal.mobile://live"
-                          || url.absoluteString == "cl.jarvis.personal.mobile://live/" else { return }
-                    liveRequest = UUID()
+                    Task { @MainActor in LiveShortcutInbox.receive(url) }
                 }
                 .preferredColorScheme(.dark)
                 .background(Color.black.ignoresSafeArea())
@@ -23,7 +51,6 @@ struct JarvisMobileApp: App {
 }
 
 struct MobileSurface: UIViewRepresentable {
-    let liveRequest: UUID?
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -49,12 +76,12 @@ struct MobileSurface: UIViewRepresentable {
         } else {
             view.loadHTMLString("<body style='background:black;color:white'>Interfaz no compilada.</body>",baseURL:nil)
         }
+        LiveShortcutInbox.attach(context.coordinator)
         return view
     }
-    func updateUIView(_ uiView: WKWebView,context:Context) {
-        context.coordinator.requestShortcut(liveRequest)
-    }
+    func updateUIView(_ uiView: WKWebView,context:Context) {}
     static func dismantleUIView(_ uiView:WKWebView,coordinator:Coordinator) {
+        LiveShortcutInbox.detach(coordinator)
         coordinator.cancel()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName:"jarvis")
         uiView.navigationDelegate = nil
