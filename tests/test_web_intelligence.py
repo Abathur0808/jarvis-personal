@@ -199,3 +199,47 @@ def test_research_returns_real_failure_outcome():
     with patch("backend.brain.web.search_web",return_value={"ok":False,"error":"offline","outcome":"provider"}):
         spoken,full,outcome=asyncio.run(research_with_status("Cobreloa",object()))
     assert spoken==full and outcome=="provider"
+
+
+def test_rss_news_independent_fallback(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from unittest.mock import Mock
+    today = datetime.now(ZoneInfo("America/Santiago")).date().isoformat()
+    monkeypatch.setenv("JARVIS_CLOUD_TIMEZONE","America/Santiago")
+    monkeypatch.setenv("JARVIS_SEARXNG_URL","")
+    engine = Mock()
+    engine.news.side_effect = RuntimeError("offline")
+    monkeypatch.setitem(sys.modules,"ddgs",SimpleNamespace(DDGS=lambda **kw:engine))
+    monkeypatch.setitem(sys.modules,"ddgs.engines",SimpleNamespace(ENGINES={"news":{"yahoo":object(),"bing":object()}}))
+    rows = [{"title":"Titular actual","url":"https://news.google.com/rss/articles/example","body":"Titular solamente","date":today,"publisher_url":"https://example.cl"}]
+    with patch("backend.brain.web._google_news_rss",return_value=rows) as rss:
+        result = search_web("noticias de Chile hoy",news=True)
+    assert result["ok"] and result["provider"]=="google_news_rss"
+    assert engine.news.call_count==2 and rss.call_count==1
+    assert result["sources"][0]["title"]=="Titular actual"
+
+
+def test_rss_date_and_country_filter_remain_strict():
+    from datetime import date
+    from backend.brain.web import _relevant_sources
+    rows = [{"title":"Titular antiguo","url":"https://news.google.com/a","excerpt":"Titular","published":"2026-12-02","publisher_url":"https://example.cl"},
+            {"title":"Titular extranjero","url":"https://news.google.com/b","excerpt":"Titular","published":"2026-12-03","publisher_url":"https://example.pe"},
+            {"title":"Titular actual","url":"https://news.google.com/c","excerpt":"Titular","published":"2026-12-03","publisher_url":"https://example.cl"}]
+    assert _relevant_sources(rows,"noticias Chile hoy",news=True,local_fx=False,limit=6,today=date(2026,12,3))==rows[2:]
+
+
+def test_google_rss_parse_no_article_claim(monkeypatch):
+    import httpx
+    from backend.brain import web
+    real_client = httpx.Client
+    xml = b'<rss><channel><item><title>Headline</title><link>https://news.google.com/rss/articles/example</link><pubDate>Thu, 03 Dec 2026 12:00:00 GMT</pubDate><source url="https://example.cl">Medio</source></item></channel></rss>'
+    def handle(request):
+        assert request.url.host=="news.google.com"
+        return httpx.Response(200,content=xml)
+    monkeypatch.setattr(web.httpx,"Client",lambda **kw:real_client(transport=httpx.MockTransport(handle),**kw))
+    row = web._google_news_rss("noticias Chile")[0]
+    assert row["date"]=="2026-12-03T12:00:00+00:00"
+    assert "no artículo leído" in row["body"] and row["publisher_url"]=="https://example.cl"
