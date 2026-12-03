@@ -255,6 +255,11 @@ def install(accounts):
                             ):
                                 stage = event["name"]
                             if event_type == "fragment":
+                                from backend.brain.speech_text import spoken_text
+                                clean = spoken_text(event.get("text", ""))
+                                if not clean:
+                                    continue
+                                event = {**event, "text": clean}
                                 fragments += 1
                             if event_type == "done":
                                 conv.observe_cognitive(uid, kind, "completed")

@@ -14,6 +14,7 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from backend.brain.speech_text import spoken_text
 
 ROUTES = {("GET", "/account/voice/status"),
           ("POST", "/account/voice/stt"), ("POST", "/account/voice/tts"),
@@ -91,6 +92,9 @@ def wav_info(audio):
 
 
 async def synthesize(text, *, transport=None):
+    text = spoken_text(text)
+    if not text:
+        raise HTTPException(400, "No hay texto pronunciable")
     key = fish_key()
     if not key:
         raise HTTPException(503, "Fish Audio cloud no habilitado")
