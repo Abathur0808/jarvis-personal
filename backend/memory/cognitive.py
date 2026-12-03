@@ -35,6 +35,13 @@ CREATE TRIGGER IF NOT EXISTS cognitive_ad AFTER DELETE ON cognitive_lessons BEGI
     INSERT INTO cognitive_fts(cognitive_fts,rowid,lesson)
     VALUES('delete',old.id,old.lesson);
 END;
+CREATE TABLE IF NOT EXISTS cognitive_auto_sources (
+    lesson_id INTEGER PRIMARY KEY,
+    source_message_id TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS cognitive_auto_ad AFTER DELETE ON cognitive_lessons BEGIN
+    DELETE FROM cognitive_auto_sources WHERE lesson_id=old.id;
+END;
 CREATE TABLE IF NOT EXISTS cognitive_outcomes (
     owner_id TEXT NOT NULL, operation TEXT NOT NULL, outcome TEXT NOT NULL,
     count INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT(datetime('now')),
@@ -121,6 +128,33 @@ class CognitiveMemory:
             return "Alcancé el límite de enseñanzas. Revise o elimine alguna antes de agregar otra."
         cur = self.db.execute("INSERT INTO cognitive_lessons(owner_id,kind,lesson) VALUES(?,?,?)",(uid,kind,lesson))
         return f"Aprendizaje {cur.lastrowid} guardado como {KINDS[kind]}, señor. Lo tendré en cuenta cuando sea relevante."
+
+    def learn_from_message(self, uid, text, source_message_id, *, is_minor=False):
+        """Conservative user-authored feedback only; no extra provider calls."""
+        if (is_minor or source_message_id is None or not has_headroom()
+                or not 12 <= len(text) <= 550 or command(text) is not None
+                or is_sensitive(text) or _SECRET.search(text) or _PRIVATE.search(text)
+                or re.search(r'[?\n\r"“”«»\x60]|https?://|\b(?:ejemplo|imagina|supongamos|hipot[eé]ticamente)\b', text, re.I)):
+            return False
+        t = _PREFIX.sub("", text, count=1).strip().rstrip(".!")
+        patterns = (
+            ("personality", r"prefiero que (?:me respondas|me hables|me expliques|uses|evites)\s+.+"),
+            ("experience", r"(?:he comprobado|me di cuenta|aprend[ií] por experiencia) que\s+.+"),
+            ("knowledge", r"(?:te corrijo|una correcci[oó]n importante):\s+.+"),
+        )
+        kind = next((k for k, p in patterns if re.fullmatch(p, t, re.I)), None)
+        if kind is None or not query_terms(t):
+            return False
+        # Do not guess whether similar lessons contradict one another.
+        if any(r["kind"] == kind for r in self.recall(uid,t,8)):
+            return False
+        if self.db.query_one("SELECT count(*) AS n FROM cognitive_lessons WHERE owner_id=?",(uid,))["n"] >= 10000:
+            return False
+        cur = self.db.execute("INSERT OR IGNORE INTO cognitive_lessons(owner_id,kind,lesson) VALUES(?,?,?)",(uid,kind,t))
+        if not cur.rowcount:
+            return False
+        self.db.execute("INSERT INTO cognitive_auto_sources(lesson_id,source_message_id) VALUES(?,?)",(cur.lastrowid,str(source_message_id)))
+        return True
 
     def recall(self, uid, topic="", limit=5):
         limit = max(1,min(8,int(limit)))

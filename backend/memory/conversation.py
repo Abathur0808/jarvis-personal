@@ -161,6 +161,14 @@ class ConversationManager:
             logging.getLogger(__name__).warning("COGNITIVE_CONTEXT_FAILED type=%s",type(exc).__name__)
             return ""
 
+    def _learn_cognitive(self, user_id, text, msg_id, is_minor):
+        if self._cognitive is None:
+            return
+        try:
+            self._cognitive.learn_from_message(user_id, text, msg_id, is_minor=is_minor)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("COGNITIVE_AUTO_FAILED type=%s",type(exc).__name__)
+
     def observe_cognitive(self, user_id, kind, outcome):
         if self._cognitive is not None:
             self._cognitive.observe(user_id,kind,outcome)
@@ -219,6 +227,7 @@ class ConversationManager:
         msg_id = self._memory.add_message(
             user_id, "user", text, thread_id=thread_id
         )
+        self._learn_cognitive(user_id, text, msg_id, is_minor)
         stored_items: list = []
         if self._memory_service is not None:
             stored_items = self._memory_service.process_user_message(
@@ -377,6 +386,7 @@ class ConversationManager:
         msg_id = self._memory.add_message(
             user_id, "user", text, thread_id=thread_id
         )
+        self._learn_cognitive(user_id, text, msg_id, is_minor)
         stored_items: list = []
         if self._memory_service is not None:
             stored_items = self._memory_service.process_user_message(
