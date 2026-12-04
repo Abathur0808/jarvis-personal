@@ -191,7 +191,7 @@ class BrainManager:
                     try:
                         first = task.result()
                     except Exception as exc:
-                        errors.append(str(exc) or "flujo vacío")
+                        errors.append(exc)
                         continue
                     for other in pending:
                         other.cancel()
@@ -199,7 +199,9 @@ class BrainManager:
                     async for fragment in streams[index]:
                         yield fragment
                     return
-            raise ProviderError("Sin respuesta: " + " / ".join(errors))
+            if errors:
+                raise ProviderError("Sin respuesta de los proveedores de voz") from errors[-1]
+            raise ProviderError("Sin respuesta de los proveedores de voz")
         finally:
             for task in tasks:
                 if not task.done():
