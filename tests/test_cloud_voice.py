@@ -270,3 +270,67 @@ def test_native_device_voice(tmp_path,monkeypatch):
         r = c.post("/device/voice/tts",headers=auth,json={"text":"Segundo fragmento"})
         assert r.status_code == 200 and r.content == sample_wav()
 
+
+
+def test_native_stt_and_tts_overlap(monkeypatch):
+    """Same account may listen and synthesize concurrently; duplicate STT may not."""
+    app=FastAPI()
+    user={"user_id":UID}
+    accounts=SimpleNamespace(app=app,_device_user=lambda request:user)
+    cloud_voice.install(accounts)
+    monkeypatch.setattr(cloud_voice,"NATIVE_STT_WAIT",0.05)
+    monkeypatch.setattr(cloud_voice,"NATIVE_STT_INTERVAL",0)
+    async def scenario():
+        tts_started=asyncio.Event()
+        stt_started=asyncio.Event()
+        release=asyncio.Event()
+        async def tts(text):
+            tts_started.set()
+            await release.wait()
+            return sample_wav()
+        async def stt(audio,mime):
+            stt_started.set()
+            await release.wait()
+            return "Hola"
+        monkeypatch.setattr(cloud_voice,"synthesize",tts)
+        monkeypatch.setattr(cloud_voice,"transcribe",stt)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url=ORIGIN) as client:
+            playing=asyncio.create_task(client.post("/device/voice/tts",json={"text":"Hola"}))
+            listening=None
+            try:
+                await asyncio.wait_for(tts_started.wait(),1)
+                listening=asyncio.create_task(client.post("/device/voice/stt",headers={"Content-Type":"audio/mp4"},content=b"audio"))
+                await asyncio.wait_for(stt_started.wait(),1)
+                duplicate=await client.post("/device/voice/stt",headers={"Content-Type":"audio/mp4"},content=b"audio")
+                assert duplicate.status_code==429
+            finally:
+                release.set()
+                await playing
+                if listening is not None:
+                    await listening
+            assert playing.result().status_code==200
+            assert listening.result().json()["text"]=="Hola"
+            fresh=await client.post("/device/voice/stt",headers={"Content-Type":"audio/mp4"},content=b"audio")
+            assert fresh.status_code==200
+    asyncio.run(scenario())
+
+
+def test_voice_slot_released_after_failure(monkeypatch):
+    app=FastAPI()
+    accounts=SimpleNamespace(app=app,_device_user=lambda request:{"user_id":UID})
+    cloud_voice.install(accounts)
+    monkeypatch.setattr(cloud_voice,"NATIVE_STT_INTERVAL",0)
+    async def scenario():
+        calls=0
+        async def stt(audio,mime):
+            nonlocal calls
+            calls+=1
+            if calls==1:
+                raise HTTPException(502,"upstream")
+            return "Hola"
+        monkeypatch.setattr(cloud_voice,"transcribe",stt)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url=ORIGIN) as client:
+            for status in (502,200):
+                response=await client.post("/device/voice/stt",headers={"Content-Type":"audio/mp4"},content=b"audio")
+                assert response.status_code==status
+    asyncio.run(scenario())

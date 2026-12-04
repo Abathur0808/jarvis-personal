@@ -31,6 +31,8 @@ TEST_AUDIO_TTL = 300
 MAX_TEST_AUDIO = 4
 VOICE_INTERVAL = 2.0
 NATIVE_TTS_WAIT = 8.0
+NATIVE_STT_WAIT = 1.5
+NATIVE_STT_INTERVAL = 0.35
 LOG = logging.getLogger(__name__)
 FORMATS = {"audio/mp4":"m4a", "audio/x-m4a":"m4a", "audio/m4a":"m4a",
            "audio/webm":"webm", "audio/wav":"wav", "audio/x-wav":"wav",
@@ -155,14 +157,17 @@ def install(accounts):
 
     async def run(user, operation, callback, *, reauthorize=None):
         uid = user["user_id"]
-        deadline = time.monotonic() + NATIVE_TTS_WAIT
+        slot = (uid, operation)
+        native = reauthorize is not None
+        interval = NATIVE_STT_INTERVAL if native and operation == "stt" else VOICE_INTERVAL
+        deadline = time.monotonic() + (NATIVE_STT_WAIT if operation == "stt" else NATIVE_TTS_WAIT)
 
         def reason(now):
-            if uid in busy:
-                return "account_busy"
+            if slot in busy:
+                return "same_operation_busy"
             if len(busy)>=2:
                 return "server_busy"
-            if now-last.get((uid,operation),-100)<VOICE_INTERVAL:
+            if now-last.get(slot,-100)<interval:
                 return "interval"
             return None
 
@@ -171,15 +176,16 @@ def install(accounts):
             raise HTTPException(429,"Otra operación de voz está activa o es demasiado reciente",
                                 headers={"Retry-After":"2"})
 
-        # Only native TTS may wait: microphone input must not queue stale speech.
+        # One slot per operation and account; retain the global concurrency cap.
+        # A short bounded STT wait avoids building a backlog of stale recordings.
         why = reason(time.monotonic())
-        if uid in waiting:
+        if slot in waiting:
             reject("queue_full")
         if why:
-            if reauthorize is None or operation != "tts" or len(waiting)>=2:
+            if not native or len(waiting)>=2:
                 reject(why)
-            waiting.add(uid)
-            LOG.warning("VOICE_QUEUE operation=tts reason=%s", why)
+            waiting.add(slot)
+            LOG.warning("VOICE_QUEUE operation=%s reason=%s", operation, why)
             try:
                 while reason(time.monotonic()):
                     remaining = deadline-time.monotonic()
@@ -190,18 +196,25 @@ def install(accounts):
                 if reauthorize()["user_id"] != uid:
                     raise HTTPException(401,"Autorización inválida")
             finally:
-                waiting.discard(uid)
-        busy.add(uid)
-        last[(uid,operation)] = time.monotonic()
+                waiting.discard(slot)
+        busy.add(slot)
+        last[slot] = time.monotonic()
         started = time.perf_counter()
         try:
-            result = await callback()
+            if (uid, "tts" if operation == "stt" else "stt") in busy:
+                LOG.warning("VOICE_PARALLEL operation=%s", operation)
+            # Bound total duration, not just individual upstream network reads.
+            try:
+                result = await asyncio.wait_for(callback(), timeout=25 if operation == "stt" else 35)
+            except asyncio.TimeoutError:
+                LOG.warning("VOICE_TIMEOUT operation=%s", operation)
+                raise HTTPException(504, "La operación de voz agotó el tiempo de espera") from None
             return result, round((time.perf_counter()-started)*1000)
         except HTTPException as exc:
             LOG.warning("VOICE_UPSTREAM operation=%s status=%d",operation,exc.status_code)
             raise
         finally:
-            busy.discard(uid)
+            busy.discard(slot)
 
     @app.get("/account/voice/status")
     async def status(request: Request):
@@ -240,7 +253,8 @@ def install(accounts):
     async def device_stt(request: Request):
         user = accounts._device_user(request)
         audio,mime = await read_audio(request)
-        text,ms = await run(user,"stt",lambda:transcribe(audio,mime))
+        text,ms = await run(user,"stt",lambda:transcribe(audio,mime),
+                            reauthorize=lambda:accounts._device_user(request))
         accounts._device_user(request)
         return {"user_id":user["user_id"],"text":text,"stt_ms":ms,"model":STT_MODEL}
 
