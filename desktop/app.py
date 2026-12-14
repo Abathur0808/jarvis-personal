@@ -2,6 +2,7 @@
 
 Uso:
     python -m desktop.app            # ventana completa
+    python -m desktop.app --center   # recuperar en la pantalla principal
     python -m desktop.app --minimized # inicia minimizado a bandeja
 
 Ciclo de vida:
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import inspect
+import os
 import sys
 import threading
 import time
@@ -25,6 +27,7 @@ import webview
 
 from desktop.backend_manager import BackendManager, SingleInstance
 from desktop.tray import create_tray
+from desktop.window_position import show_desktop_window
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_FILE = PROJECT_ROOT / "data" / "desktop_settings.json"
@@ -62,12 +65,16 @@ def _post(path: str, body: dict | None = None) -> None:
 
 def main() -> None:
     minimized = "--minimized" in sys.argv
-    settings = _load_settings()
+    center = "--center" in sys.argv
+    settings = {} if center else _load_settings()
 
     # 1. Instancia única
     lock = SingleInstance()
     if not lock.acquire():
-        print("JARVIS ya está en ejecución.")
+        if not minimized and lock.owner_pid and show_desktop_window(APP_NAME, lock.owner_pid, center=center):
+            print("JARVIS ya estaba abierto. Recuperé la ventana.")
+        else:
+            print("JARVIS ya está en ejecución. Abre JARVIS desde el icono junto al reloj.")
         return
 
     # 2. Backend
@@ -108,7 +115,10 @@ def main() -> None:
             )
         except Exception:  # noqa: BLE001
             pass
-        # No cerrar del todo: minimizar a bandeja
+        # Keep the window reachable if the tray failed to initialize.
+        if tray is None:
+            window.minimize()
+            return False
         window.hide()
         return False
 
@@ -134,10 +144,16 @@ def main() -> None:
         try:
             window.show()
             window.restore()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:
+            print(f"JARVIS: error al mostrar la ventana: {exc}")
+        show_desktop_window(APP_NAME, os.getpid())
+
+    def on_shown() -> None:
+        if not minimized:
+            show_desktop_window(APP_NAME, os.getpid(), center=center)
 
     window.events.closing += on_closing
+    window.events.shown += on_shown
 
     # 4. Bandeja
     try:

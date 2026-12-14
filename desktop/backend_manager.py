@@ -44,12 +44,26 @@ def _open_backend_log():
 
 
 def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
+    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
         return False
+    if os.name == "nt":
+        # On Windows os.kill(pid, 0) terminates the process. Wait without
+        # requesting permission to change it, even when the lock is stale.
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except (OSError, OverflowError):
         return False
 
 
@@ -58,6 +72,7 @@ class SingleInstance:
 
     def __init__(self) -> None:
         self.acquired = False
+        self.owner_pid: int | None = None
 
     def acquire(self) -> bool:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -65,8 +80,9 @@ class SingleInstance:
             try:
                 pid = json.loads(LOCK_FILE.read_text()).get("pid", 0)
                 if _pid_alive(pid):
+                    self.owner_pid = pid
                     return False
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError, AttributeError):
                 pass
         LOCK_FILE.write_text(json.dumps({"pid": os.getpid()}))
         self.acquired = True
