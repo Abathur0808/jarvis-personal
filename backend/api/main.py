@@ -38,7 +38,7 @@ from backend.agent.executor import AgentManager
 from backend.brain.manager import BrainManager
 from backend.brain.cloud_client import CloudChatClient, CloudUnavailable, CloudRequestError, CloudStreamUnsupported, eligible, spoken_reply
 from backend.brain.tools import ToolRegistry, Tool
-from backend.brain.web import research, search_web, wants_web
+from backend.brain.web import deep_query, research, search_web, wants_web
 from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
 from backend.computer.actions import VoiceActions, action_kind
 from backend.core.config import BrainConfig, Settings, load_settings
@@ -250,8 +250,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield {"type": "done", "reply": result["reply"], "provider": result["provider"], "stats": {}}
 
     async def _research_turn(user_id: str, text: str, thread_id: str | None):
+        app.state.cloud_last_route = "local"
         app.state.memory.add_message(user_id, "user", text, thread_id=thread_id)
-        spoken, full = await research(text, app.state.brain, private=_web_private())
+        if deep_query(text):
+            spoken, full = await research(text, app.state.brain, private=_web_private(), read_pages=True)
+        else:
+            spoken, full = await research(text, app.state.brain, private=_web_private())
         app.state.memory.add_message(user_id, "assistant", full, thread_id=thread_id, provider="web")
         return spoken, full
 
@@ -552,6 +556,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         app.state.computer_actions.run, user_id, thread_id, text, allowed,
                         memory_pending=bool(app.state.memory_service.pending_voice_proposal(user_id)),
                     )
+                    if action_kind(text) in ("instagram", "browser_step"):
+                        return {"reply": result, "provider": "agent"}
                     # A history write failure cannot turn a verified operation
                     # into an apparent hang or trigger another operation.
                     try:
@@ -580,6 +586,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return await _voice_desktop_demo(user_id, text, thread_id)
                     if action_kind(text):
                         return await _voice_computer(user_id, text, thread_id)
+                    if deep_query(text):
+                        spoken, _ = await _research_turn(user_id, text, thread_id)
+                        return {"reply": spoken, "provider": "web"}
                     try:
                         result = await _try_cloud(user_id, text, thread_id, profile)
                     except CloudRequestError as exc:
@@ -613,6 +622,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return _voice_desktop_stream(user_id, text, thread_id)
                     if action_kind(text):
                         return _voice_computer_stream(user_id, text, thread_id)
+                    if deep_query(text):
+                        return _research_stream(user_id, text, thread_id)
                     def fallback():
                         if wants_web(text):
                             return _research_stream(user_id, text, thread_id)
@@ -856,12 +867,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Text chat does not authorize a local voice file operation. Never
         # simulate an unexecuted computer action as a conversational reply.
-        if action_kind(req.message) in ("recycle", "open", "search") and not desktop_demo_intent(req.message):
+        if (action_kind(req.message) in ("recycle", "open", "search", "instagram", "browser_step")
+                and not desktop_demo_intent(req.message)):
             return ChatResponse(reply="Señor, use el canal de voz para las acciones locales habilitadas. No he ejecutado ningún cambio desde este chat.", provider="agent", user_id=req.user_id)
         # Preserve explicit agent requests and local computer routing.
         web_request = wants_web(req.message) and req.mode in ("auto", "chat")
         use_agent = req.mode == "agent" or (req.mode == "auto" and bool(_TASK_RE.search(req.message)))
-        if (web_request or not use_agent) and req.mode in ("auto", "chat") and not desktop_demo_intent(req.message):
+        if ((web_request or not use_agent) and req.mode in ("auto", "chat")
+                and not desktop_demo_intent(req.message) and not deep_query(req.message)):
             try:
                 remote = await _try_cloud(req.user_id, req.message, req.thread_id, profile)
             except CloudRequestError as exc:

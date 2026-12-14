@@ -11,6 +11,7 @@ import time
 import unicodedata
 from urllib.parse import urlencode, urlsplit, parse_qs
 
+from backend.computer.browser_steps import VisibleBrowser, browser_intent, session
 from backend.computer.adapters import ComputerError, _run, resolve_native
 
 _APPROVE = {"si", "si autorizo", "autorizo", "confirmo", "si confirmo", "si hazlo"}
@@ -29,6 +30,9 @@ def normalize(text):
 
 def action_kind(text):
     q = normalize(text)
+    step = browser_intent(q)
+    if step:
+        return step
     if re.search(r"\b(?:navegar|navegas|navegacion|acceder|acceso)\b.*\b(?:internet|web|navegador)\b", q) and re.search(r"\b(?:puedes|eres capaz|tienes|sabes|capacidad)\b", q):
         return "capabilities"
     if _ACTION.match(q):
@@ -148,14 +152,14 @@ def browser_url(text, kind):
 _BROWSER_LOCK = threading.Lock()
 
 
-def open_browser(url, allowed):
+def open_browser(url, allowed, user="default"):
     if not allowed():
         raise ComputerError("Navegación no autorizada.")
     if not _BROWSER_LOCK.acquire(blocking=False):
         raise ComputerError("El navegador está ocupado.")
     try:
         exe = resolve_native("agent-browser")
-        args = ["--session", "jarvis-visible", "--headed"]
+        args = ["--session", session(user), "--headed"]
         if not allowed():
             raise ComputerError("Navegación cancelada.")
         _run(exe, [*args, "open", url], timeout=20)
@@ -182,10 +186,12 @@ class VoiceActions:
     def __init__(self):
         self._lock = threading.RLock()
         self._pending = None
+        self._drafts = {}
 
     def clear(self):
         with self._lock:
             self._pending = None
+            self._drafts.clear()
 
     def pending(self, user):
         with self._lock:
@@ -211,8 +217,8 @@ class VoiceActions:
                 self.clear()
             else:
                 if kind == "capabilities":
-                    return ("Señor, puedo abrir Google, YouTube, Wikipedia y GitHub en un navegador aislado y realizar búsquedas web. "
-                            "No tengo control libre de todas las páginas ni de todas sus aplicaciones.") if allowed() else "Señor, la navegación está deshabilitada para esta sesión."
+                    return ("Puedo navegar por enlaces, leer páginas, investigar fuentes y preparar mensajes en Instagram. "
+                            "También puedo abrir Google, YouTube, Wikipedia y GitHub.") if allowed() else "Señor, la navegación está deshabilitada para esta sesión."
                 if not allowed():
                     return "Señor, el control del computador no está autorizado o está desactivado."
                 if kind == "recycle":
@@ -227,7 +233,7 @@ class VoiceActions:
                         return f"Señor, no puedo preparar la operación. {exc}"
                     self._pending = Pending(user, thread, target, time.monotonic() + 60)
                     return f"Señor, encontré {target.path.name} en su escritorio. ¿Autoriza enviarlo a la papelera? Diga sí autorizo o no."
-                if kind not in ("open", "search"):
+                if kind not in ("open", "search", "instagram", "browser_step"):
                     return "Señor, esa acción aún no está habilitada. No he realizado ningún cambio."
         try:
             if p is not None:
@@ -237,10 +243,20 @@ class VoiceActions:
                 if verified:
                     return f"Señor, envié {p.target.path.name} a la papelera y comprobé que ya no está en el escritorio."
                 return "Señor, no pude verificar la operación de papelera."
+            if kind in ("instagram", "browser_step"):
+                if not _BROWSER_LOCK.acquire(blocking=False):
+                    raise ComputerError("El navegador está ocupado.")
+                try:
+                    browser = VisibleBrowser(user, kind == "instagram", allowed)
+                    if kind == "instagram":
+                        return browser.instagram(text, q, self._drafts, (user, thread))
+                    return browser.public_step(q, normalize)
+                finally:
+                    _BROWSER_LOCK.release()
             url = browser_url(text, kind)
             if not url:
                 return "Señor, por ahora puedo abrir Google, YouTube, Wikipedia o GitHub. No he abierto otra página."
-            open_browser(url, allowed)
+            open_browser(url, allowed, user)
             return "Señor, abrí el navegador y comprobé que llegó a la página solicitada."
         except ComputerError as exc:
             return f"Señor, no puedo confirmar que la acción se haya completado. {exc}"
