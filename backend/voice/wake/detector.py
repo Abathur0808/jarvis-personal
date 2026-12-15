@@ -2,7 +2,7 @@
 
 Estado actual (Fase 3):
 - Modo 'whisper': el VAD segmenta la voz; cada segmento se transcribe
-  con el STT local y se comprueba si contiene la palabra de activación.
+  con el STT local y se comprueba si empieza con la palabra de activación.
 - Modo 'manual': activación por botón (push-to-talk) — siempre disponible.
 
 Pronunciación: el nombre canónico es «jarvis», pero se aceptan las
@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Protocol
 
 
 # Variantes aceptadas (todas en minúsculas, sin diacríticos).
@@ -42,17 +41,16 @@ WAKE_PREFIX_ALIASES = ("gerbys", "gervis", "yarbis", "gervies", "gerbis", "jervi
 
 # Cortesías iniciales + errores típicos de Whisper («Ode» por «Oye»).
 _COURTESY_PREFIX = (
-    r"(?:hey|ok|okay|hola|oye|ode|o de|hoy|eh|um|a ver|oye que|oiga)?"
+    r"hey|ok|okay|hola|oye que|oye|ode|o de|hoy|eh|um|a ver|oiga"
 )
 
-_TRAILING_PUNCT = r"[\s,!.:;¡¿?-]*"
+_SEPARATORS = r"[\s,!.:;¡¿?…—–-]"
 
 
 def _normalize(text: str) -> str:
-    """Minúsculas, sin diacríticos, espacios colapsados. Solo para matching."""
+    """Minúsculas sin diacríticos. Solo para matching."""
     text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.sub(r"\s+", " ", text).strip()
+    return "".join(c for c in text if not unicodedata.combining(c))
 
 
 class WhisperWakeDetector:
@@ -60,51 +58,41 @@ class WhisperWakeDetector:
 
     def __init__(self, wake_word: str = "jarvis", aliases: tuple = ()) -> None:
         self.wake_word = wake_word.lower()
-        variants = [self.wake_word, *WAKE_VARIANTS, *aliases]
-        # Deduplicar manteniendo orden
-        seen = set()
-        self.variants = [v for v in variants if not (v in seen or seen.add(v))]
+        variants = (self.wake_word, *WAKE_VARIANTS, *WAKE_PREFIX_ALIASES, *aliases)
+        self.variants = list(dict.fromkeys(
+            normalized for variant in variants
+            if (normalized := " ".join(_normalize(variant).split()))
+        ))
         pat = "|".join(
-            re.escape(v) for v in sorted(self.variants, key=len, reverse=True)
+            r"\s+".join(re.escape(word) for word in variant.split())
+            for variant in sorted(self.variants, key=len, reverse=True)
         )
-        # Detección sobre texto normalizado (sin diacríticos ni mayúsculas)
-        self._contains = re.compile(rf"\b(?:{pat})\b")
-        # Extracción sobre el texto original (con puntuación española)
+        # La misma regla se usa para detectar y extraer. Una mención en
+        # medio de otra conversación no puede activar el asistente.
         self._pattern = re.compile(
-            rf"^{_COURTESY_PREFIX}\s*(?:{pat})\b{_TRAILING_PUNCT}",
-            re.IGNORECASE,
-        )
-        # Búsqueda de la variante en texto original para el fallback
-        self._search = re.compile(rf"\b(?:{pat})\b", re.IGNORECASE)
-        alias_pat = "|".join(re.escape(a) for a in WAKE_PREFIX_ALIASES)
-        self._alias_prefix = re.compile(
-            rf"^[\s¡¿]*{_COURTESY_PREFIX}\s*(?:{alias_pat})\b[\s,!.:;¡¿?—-]*",
-            re.IGNORECASE,
+            rf"^{_SEPARATORS}*(?:(?:{_COURTESY_PREFIX}){_SEPARATORS}+)?"
+            rf"(?:{pat})\b{_SEPARATORS}*"
         )
 
     def check(self, transcript: str) -> bool:
-        """True si la transcripción contiene la wake word (normalizada)."""
-        return bool(self._contains.search(_normalize(transcript))
-                    or self._alias_prefix.match(transcript))
+        """True si el segmento empieza con el nombre o una cortesía y el nombre."""
+        return self._pattern.match(_normalize(transcript)) is not None
 
     def strip_wake_word(self, transcript: str) -> str:
-        """Elimina la wake word y la cortesía inicial; devuelve la consulta."""
-        # Quitar signos de apertura para que el patrón case al inicio
-        text = transcript.strip().strip("¡¿").strip()
-        # Los alias nuevos deben usar exactamente el mismo criterio de
-        # extracción que de activación. No dejar el nombre como consulta.
-        alias = self._alias_prefix.match(text)
-        if alias:
-            return text[alias.end():].strip(" ,.!;:-¡¿")
-        # Intento 1: wake word al inicio (con cortesía opcional)
-        stripped = self._pattern.sub("", text)
-        if stripped != text:
-            return stripped.strip(" ,.!;:-¡¿")
-        # Intento 2: wake word en cualquier posición -> quitar solo la palabra
-        m = self._search.search(text)
-        if not m:
-            return text
-        return (text[: m.start()] + text[m.end():]).strip(" ,.!;:-¡¿")
+        """Devuelve el texto original tras el nombre cuando este va al inicio."""
+        match = self._pattern.match(_normalize(transcript))
+        if match is None:
+            return transcript.strip()
+        # Traducir la posición normalizada al texto original para preservar
+        # los acentos, la puntuación y las mayúsculas de la consulta.
+        normalized_length = 0
+        for end, char in enumerate(transcript, start=1):
+            normalized_length += len(_normalize(char))
+            if normalized_length >= match.end():
+                break
+        while end < len(transcript) and unicodedata.combining(transcript[end]):
+            end += 1
+        return transcript[end:].strip(" ,.!;:-¡¿")
 
 
 class ManualWakeDetector:

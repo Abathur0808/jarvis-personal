@@ -463,17 +463,15 @@ def test_standby_long_segment_wake_works(tmp_path):
 
 
 def test_standby_hallucination_boundary_with_wake_rejected(tmp_path):
-    """Eco del TTS alucinado como «Transcripción en español. ... JARVIS»
-    en STANDBY: tras el strip de la wake word fantasma, el resto empieza
-    con una frase alucinada -> debe rechazarse, no llegar al LLM."""
+    """Un nombre incidental dentro de eco alucinado no activa JARVIS."""
     vm, audio, stt, queries = _manager(
         tmp_path,
         transcript="Transcripción en español. El asistente se llama JARVIS.",
     )
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(np.zeros(16000, dtype=np.float32))  # 1 s
-    assert _events_of(vm, "wake_word_detected")
-    assert _events_of(vm, "wake_query_rejected")
+    assert not _events_of(vm, "wake_word_detected")
+    assert _events_of(vm, "wake_word_rejected")
     assert queries == []
 
 
@@ -569,16 +567,16 @@ def test_multiple_normal_turns(tmp_path):
     assert vm.state.state == VoiceState.LISTENING
 
 
-@pytest.mark.parametrize("transcript", [
-    "El asistente se llama JARVIS.",
-    "JARVIS, el asistente se llama.",
+@pytest.mark.parametrize("transcript,rejection_event", [
+    ("El asistente se llama JARVIS.", "wake_word_rejected"),
+    ("JARVIS, el asistente se llama.", "wake_query_rejected"),
 ])
-def test_legacy_stt_prompt_does_not_trigger_query(tmp_path, transcript):
+def test_legacy_stt_prompt_does_not_trigger_query(tmp_path, transcript, rejection_event):
     vm, audio, stt, queries = _manager(tmp_path, transcript=transcript)
     vm.state.set(VoiceState.STANDBY)
     vm._handle_segment(np.zeros(16000, dtype=np.float32))
     assert queries == []
-    assert _events_of(vm, "wake_query_rejected")
+    assert _events_of(vm, rejection_event)
 
 
 def test_legitimate_assistant_name_question_still_works(tmp_path):

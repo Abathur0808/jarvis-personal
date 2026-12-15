@@ -2151,7 +2151,7 @@ class VoiceManager:
                 return
             if not self._wake.check(transcript):
                 self._cycle_event(
-                    "wake_word_rejected", reason="sin wake word",
+                    "wake_word_rejected", reason="sin palabra de activación al inicio",
                     text=transcript[:120],
                 )
                 self.state.set(VoiceState.STANDBY)

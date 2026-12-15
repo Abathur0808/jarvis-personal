@@ -79,6 +79,8 @@ def test_wake_detector_strip():
     w = WhisperWakeDetector("jarvis")
     assert w.strip_wake_word("Jarvis, qué hora es") == "qué hora es"
     assert w.strip_wake_word("hola jarvis dime algo") == "dime algo"
+    assert w.strip_wake_word("¡Oye, JÁRVIS! ¿Qué hora es?") == "Qué hora es?"
+    assert w.strip_wake_word("  Y   ARVIS, ¿cómo estás?") == "cómo estás?"
 
 
 def test_manual_wake_always_true():
@@ -560,6 +562,21 @@ def test_wake_ack_keeps_ambient_baseline_for_the_next_question():
     assert mgr.state.state == VoiceState.LISTENING
     capture_utterance()
     assert mgr.metrics["queries_answered"] == 1
+
+
+def test_wake_name_inside_tv_dialogue_does_not_submit_a_query():
+    tv = "Ella explicó lo que pasó, Jarvis, y prefirió regresar. Era un sueldo, Jarvis."
+    mgr, audio, calls = _make_manager([tv, "Oye, Yarbis, ¿qué hora es?"], [])
+    mgr.state.set(VoiceState.STANDBY)
+    mgr._handle_segment(_tone(2.0))
+    assert mgr.state.state == VoiceState.STANDBY
+    assert mgr.metrics["wake_detections"] == 0
+    assert not calls and not audio.played
+    assert not any(row["kind"] == "conversation" for row in mgr.recent_transcripts())
+
+    mgr._handle_segment(_tone(1.5))
+    assert mgr.metrics["queries_answered"] == 1
+    assert audio.played
 
 
 def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
