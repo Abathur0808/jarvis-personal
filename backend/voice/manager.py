@@ -1781,7 +1781,9 @@ class VoiceManager:
                 self._streaming_stt.abort_capture()
             return
         if self._vad_ack_boundary != ack_boundary:
-            self._vad.reset()
+            # Discard the previous utterance after the acknowledgment,
+            # while retaining the ambient level learned on this mic.
+            self._vad.reset(keep_noise_floor=True)
             self._vad_ack_boundary = ack_boundary
         stream = self._streaming_stt
         before = self._vad.capture_token if stream is not None else None

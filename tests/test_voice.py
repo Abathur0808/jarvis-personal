@@ -540,6 +540,28 @@ def test_rejected_segment_after_wake_leaves_time_for_question(rejected):
     assert len(audio.played) > 1
 
 
+def test_wake_ack_keeps_ambient_baseline_for_the_next_question():
+    mgr, _, _ = _make_manager(["Yarbis", "¿Qué hora es?"], [])
+    mgr._ack_cache[0] = (_tone(0.1), 16000)
+    mgr.state.set(VoiceState.STANDBY)
+    fan = _tone(0.032, freq=62.5, amp=0.0014)
+    for _ in range(160):
+        mgr._on_audio_block(fan)
+    assert not mgr._vad.in_speech
+
+    def capture_utterance():
+        mgr._on_audio_block(_tone(0.8, amp=0.03))
+        for _ in range(24):
+            mgr._on_audio_block(fan)
+        segment, barge_in = mgr._segment_queue.get_nowait()
+        mgr._handle_segment(segment, is_barge_in=barge_in)
+
+    capture_utterance()
+    assert mgr.state.state == VoiceState.LISTENING
+    capture_utterance()
+    assert mgr.metrics["queries_answered"] == 1
+
+
 def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
     mgr, audio, calls = _make_manager(["Yarbis", "Yarbis"], [])
     mgr.config.conversation_mode = True

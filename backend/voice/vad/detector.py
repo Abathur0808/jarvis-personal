@@ -73,8 +73,9 @@ class VoiceActivityDetector:
     # API
     # ------------------------------------------------------------------
 
-    def reset(self) -> None:
-        self._noise_floor = 0.0
+    def reset(self, *, keep_noise_floor: bool = False) -> None:
+        if not keep_noise_floor:
+            self._noise_floor = 0.0
         self._in_speech = False
         self._silence_samples = 0
         self._speech_samples = 0
