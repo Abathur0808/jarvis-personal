@@ -1788,8 +1788,13 @@ class VoiceManager:
         stream = self._streaming_stt
         before = self._vad.capture_token if stream is not None else None
         capture_state = self.state.state
-        if capture_state == VoiceState.LISTENING and self._speaker_gate is None:
-            event, segment = self._vad.process(block, conversational=True)
+        if capture_state == VoiceState.LISTENING:
+            if self._speaker_gate is None:
+                event, segment = self._vad.process(block, conversational=True)
+            else:
+                # La identificación del hablante sigue evaluando el audio
+                # completo después del corte, antes de procesar la pregunta.
+                event, segment = self._vad.process(block, end_on_level_drop=True)
         else:
             event, segment = self._vad.process(block)
         stream_ticket = None

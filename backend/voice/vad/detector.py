@@ -50,6 +50,7 @@ class VoiceActivityDetector:
         self._in_speech = False
         self._silence_samples = 0
         self._speech_samples = 0
+        self._speech_rms = 0.0
         self._buffered_samples = 0
         self._buffer: list[np.ndarray] = []
         self._frame_size = int(self.config.sample_rate * self.config.frame_ms / 1000)
@@ -79,6 +80,7 @@ class VoiceActivityDetector:
         self._in_speech = False
         self._silence_samples = 0
         self._speech_samples = 0
+        self._speech_rms = 0.0
         self._buffered_samples = 0
         self._buffer = []
 
@@ -91,7 +93,9 @@ class VoiceActivityDetector:
         """Opaque identity of the current utterance, changed by reset/end."""
         return self._buffer if self._in_speech else None
 
-    def process(self, block: np.ndarray, *, conversational: bool = False) -> tuple[str | None, np.ndarray | None]:
+    def process(
+        self, block: np.ndarray, *, conversational: bool = False, end_on_level_drop: bool = False,
+    ) -> tuple[str | None, np.ndarray | None]:
         """Procesa un bloque de audio.
 
         Devuelve (evento, segmento):
@@ -110,6 +114,7 @@ class VoiceActivityDetector:
             if rms > effective_start:
                 self._in_speech = True
                 self._speech_samples = len(block)
+                self._speech_rms = 0.0
                 self._silence_samples = 0
                 self._buffered_samples = len(block)
                 self._buffer = [block.copy()]
@@ -119,7 +124,16 @@ class VoiceActivityDetector:
         # Dentro de habla
         self._buffer.append(block.copy())
         self._buffered_samples += len(block)
+        if end_on_level_drop:
+            # Una caída sostenida de 12 dB también puede señalar una pausa
+            # cuando el fondo está por encima del umbral fijo de silencio.
+            effective_end = max(effective_end, self._speech_rms * 0.25)
         if rms > effective_end:
+            if end_on_level_drop:
+                # Suavizar en unos 200 ms para que un pico aislado no cambie
+                # de golpe el nivel que usamos para detectar la pausa.
+                alpha = min(1.0, 5.0 * len(block) / self.config.sample_rate)
+                self._speech_rms += alpha * (rms - self._speech_rms)
             self._speech_samples += len(block)
             self._silence_samples = 0
         else:

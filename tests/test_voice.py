@@ -564,6 +564,41 @@ def test_wake_ack_keeps_ambient_baseline_for_the_next_question():
     assert mgr.metrics["queries_answered"] == 1
 
 
+def test_verified_question_ends_when_the_tv_keeps_playing():
+    from types import SimpleNamespace
+
+    from backend.voice.speaker.live_gate import GateResult
+
+    mgr, audio, calls = _make_manager(["Yarbis", "¿Qué hora es?"], [])
+    checked = []
+
+    def verify(user_id, segment, sample_rate):
+        checked.append(segment)
+        return GateResult(True, "accepted", 0.85)
+
+    mgr._speaker_gate = SimpleNamespace(check=verify)
+    mgr._ack_cache[0] = (_tone(0.1), 16000)
+    mgr.state.set(VoiceState.STANDBY)
+    mgr._handle_segment(_tone(0.8))
+    assert mgr.state.state == VoiceState.LISTENING
+
+    # La tele permanece por encima del umbral fijo de fin de voz
+    # incluso después de que el usuario termina la pregunta.
+    tv = _tone(0.032, freq=250.0, amp=0.004)
+    speech = tv + _tone(0.032, freq=375.0, amp=0.032)
+    for _ in range(28):
+        mgr._on_audio_block(speech)
+    for _ in range(24):
+        mgr._on_audio_block(tv)
+    segment, barge_in = mgr._segment_queue.get_nowait()
+    mgr._handle_segment(segment, is_barge_in=barge_in)
+
+    assert len(checked) == 1
+    assert mgr.metrics["queries_answered"] == 1
+    assert len(audio.played) > 1
+    assert not calls
+
+
 def test_wake_name_inside_tv_dialogue_does_not_submit_a_query():
     tv = "Ella explicó lo que pasó, Jarvis, y prefirió regresar. Era un sueldo, Jarvis."
     mgr, audio, calls = _make_manager([tv, "Oye, Yarbis, ¿qué hora es?"], [])
