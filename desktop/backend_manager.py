@@ -211,6 +211,7 @@ class BackendManager:
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=str(PROJECT_ROOT),
+                env={"JARVIS_TTS_GAIN": "2.0", **os.environ},
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 creationflags=creationflags,

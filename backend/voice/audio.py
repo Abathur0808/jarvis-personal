@@ -66,6 +66,7 @@ class AudioManager:
         block_size: int = 512,
         input_device: int | None = None,
         output_device: int | None = None,
+        playback_gain: float = 1.0,
     ) -> None:
         if sd is None:
             raise AudioError("sounddevice no está instalado")
@@ -73,6 +74,7 @@ class AudioManager:
         self.block_size = block_size
         self.input_device = input_device
         self.output_device = output_device
+        self.playback_gain = playback_gain
         # MARK 7.10.4: frecuencia de captura nativa del dispositivo.
         # Se detecta al abrir el stream; puede diferir de sample_rate.
         self.capture_sample_rate: int | None = None
@@ -602,6 +604,15 @@ class AudioManager:
                     data = audio.astype(np.float32)
                     if out_sr != sr:
                         data = self._resample(data, sr, out_sr)
+                    if self.playback_gain != 1.0:
+                        data *= self.playback_gain
+                        # Comprimir suavemente los picos por encima de 0.8
+                        # para mantener la voz dentro del rango de salida.
+                        peaks = np.abs(data) > 0.8
+                        loud = data[peaks]
+                        data[peaks] = np.sign(loud) * (
+                            0.8 + 0.2 * np.tanh((np.abs(loud) - 0.8) / 0.2)
+                        )
                     # Referencia AEC a 16 kHz, consumida por el callback al
                     # ritmo real de reproducción.
                     if out_sr != 16000.0:

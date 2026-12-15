@@ -507,7 +507,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     voice_cfg.tts_voice = edge_voice
                 else:
                     tts = piper
-                audio = AudioManager(sample_rate=voice_cfg.sample_rate)
+                try:
+                    playback_gain = float(os.environ.get("JARVIS_TTS_GAIN", "1.0"))
+                except ValueError:
+                    playback_gain = 1.0
+                if not 0.0 <= playback_gain <= 3.0:
+                    playback_gain = 1.0
+                audio = AudioManager(sample_rate=voice_cfg.sample_rate, playback_gain=playback_gain)
 
                 async def _voice_desktop_demo(user_id: str, text: str, thread_id: str | None):
                     def allowed():
