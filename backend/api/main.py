@@ -62,6 +62,8 @@ class BrainConfigRequest(BaseModel):
 try:
     from backend.voice.audio import AudioManager
     from backend.voice.manager import VoiceConfig, VoiceManager
+    from backend.voice.personal_voice import PersonalVoice
+    from backend.voice.voice_setup import VoiceSetup, voice_setup_router
     from backend.voice.stt.whisper import FasterWhisperSTT
     from backend.voice.tts.edge import EdgeTTS
     from backend.voice.tts.fallback import FallbackTTS
@@ -469,6 +471,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Sistema de voz (opcional: requiere sounddevice + micrófono)
         app.state.voice = None
+        app.state.voice_setup = None
         app.state.voice_init_error = None
         app.state.voice_start_error = None
         if _VOICE_AVAILABLE:
@@ -706,6 +709,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Reuse local onboarding embeddings, CPU only. No new
                 # enrollment, uploads or GPU allocation in live verification.
                 _configure_speaker_gate(app.state.voice)
+                personal_voice = PersonalVoice(settings.data_dir)
+                app.state.voice._personal_voice = personal_voice
+                app.state.voice_setup = VoiceSetup(app.state.voice, personal_voice)
                 app.state.voice._computer_actions = app.state.computer_actions
                 app.state.voice._pending_memory_check = lambda uid: bool(app.state.memory_service.pending_voice_proposal(uid))
                 _resolve_audio_devices(app.state.voice, audio)
@@ -737,6 +743,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
             except Exception as exc:  # voz opcional, pero error visible
                 app.state.voice = None
+                app.state.voice_setup = None
                 app.state.voice_init_error = (
                     f"{type(exc).__name__}: {str(exc)[:300]}"
                 )
@@ -2393,6 +2400,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     except Exception as exc:
         # Si falla la importación, registrar error pero no bloquear la API
         print(f"Warning: Failed to initialize onboarding API: {exc}")
+
+    if _VOICE_AVAILABLE:
+        app.include_router(voice_setup_router())
 
     # ---------- Interfaz única: React ----------
     project_root = Path(__file__).resolve().parents[2]

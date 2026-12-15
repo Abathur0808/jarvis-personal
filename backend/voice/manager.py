@@ -433,6 +433,7 @@ class VoiceManager:
         # Optional local enrolled-speaker gate, installed by API at startup.
         self._speaker_gate = None
         self._speaker_gate_status = "disabled"
+        self._personal_voice = None
         self._last_speech_start_ts = 0.0   # monotonic del último speech_start
         self._barge_candidate_ts = 0.0     # speech_start durante SPEAKING (barge-in)
         self._speaking_since: float | None = None  # inicio del turno SPEAKING actual
@@ -1789,7 +1790,7 @@ class VoiceManager:
         before = self._vad.capture_token if stream is not None else None
         capture_state = self.state.state
         if capture_state == VoiceState.LISTENING:
-            if self._speaker_gate is None:
+            if not self._has_voice_filter():
                 event, segment = self._vad.process(block, conversational=True)
             else:
                 # La identificación del hablante sigue evaluando el audio
@@ -2039,7 +2040,7 @@ class VoiceManager:
                     self._listening_since = now
                 # In enrolled-speaker mode raw VAD activity is not proof of
                 # interaction. Background conversation cannot extend the window.
-                elif self._speaker_gate is None and (self._vad.in_speech or not self._segment_queue.empty()):
+                elif not self._has_voice_filter() and (self._vad.in_speech or not self._segment_queue.empty()):
                     self._listening_since = now
                 elif self._listening_expired(now):
                     self._listening_since = None
@@ -2120,6 +2121,39 @@ class VoiceManager:
         finally:
             self.last_stage_ms["speaker_verification"] = round((time.perf_counter() - started) * 1000, 1)
 
+    def _has_voice_filter(self) -> bool:
+        personal = getattr(self, "_personal_voice", None)
+        profile = personal.profile if personal is not None else None
+        return self._speaker_gate is not None or (
+            profile is not None and profile.user_id == self.config.user_id
+        )
+
+    def _verified_query_audio(self, segment: np.ndarray) -> np.ndarray | None:
+        personal = getattr(self, "_personal_voice", None)
+        profile = None
+        if (personal is not None and personal.profile is not None
+                and personal.profile.user_id == self.config.user_id):
+            device = self.device_status()["effective_input_id"]
+            profile = personal.matching(self.config.user_id, device)
+            if profile is None and self._speaker_gate is None:
+                self._speaker_gate_status = "profile_microphone_changed"
+                self._cycle_event("speaker_rejected", reason="profile_microphone_changed")
+                return None
+        if profile is None:
+            return segment if self._speaker_allowed(segment) else None
+        try:
+            clean = personal.isolate(profile, segment)
+            result = personal.check(profile, clean)
+            self._speaker_gate_status = result.reason
+            self._cycle_event("speaker_verified" if result.accepted else "speaker_rejected",
+                              reason=result.reason, score=round(result.score, 3), engine="voxlock")
+            return clean if result.accepted else None
+        except Exception as exc:
+            self._speaker_gate_status = "isolation_unavailable"
+            self._last_error = f"Aislamiento de voz: {exc}"
+            self._cycle_event("speaker_rejected", reason="isolation_unavailable")
+            return None
+
     def _handle_segment(self, segment: np.ndarray, *, is_barge_in: bool = False,
                         stream_ticket=None) -> None:
         if getattr(self, "_onboarding_audio_pause", None) is not None \
@@ -2166,14 +2200,21 @@ class VoiceManager:
             # matching (real owner scores .371 and .221). Opening a bounded
             # listening window is not authorization. Every actual command,
             # including combined wake+query and confirmation, stays gated.
-            if remainder and not self._speaker_allowed(segment):
-                self.state.set(VoiceState.STANDBY)
-                return
+            if remainder:
+                checked = self._verified_query_audio(segment)
+                if checked is None:
+                    self.state.set(VoiceState.STANDBY)
+                    return
+                if checked is not segment:
+                    # A transcript of the original mix may include words
+                    # from another speaker. Decode the isolated audio again.
+                    cleaned_text = self._transcribe(checked)
+                    remainder = self._wake.strip_wake_word(cleaned_text) if self._wake.check(cleaned_text) else ""
             if self._stop_event.is_set():
                 return
             self.metrics["wake_detections"] += 1
             self._cycle_event("wake_word_detected", text=transcript[:120])
-            if not remainder and self._speaker_gate is not None:
+            if not remainder and self._has_voice_filter():
                 self._cycle_event("wake_ack_only", reason="verify_next_utterance")
             if not remainder:
                 # Solo la palabra: ack + LISTENING, sin LLM.
@@ -2236,11 +2277,15 @@ class VoiceManager:
         if state == VoiceState.LISTENING:
             # Never send a different speaker's audio to the LLM or authorize
             # operations on that audio. Rejected speech does not refresh time.
-            if not self._speaker_allowed(segment):
+            checked = self._verified_query_audio(segment)
+            if checked is None:
                 if self._listening_expired(time.monotonic()):
                     self._listening_since = None
                     self.state.set(self._idle_state())
                 return
+            if checked is not segment:
+                segment = checked
+                stream_ticket = None
             if self._stop_event.is_set():
                 return
             # Loop breaker: tras 2 rechazos anti-eco consecutivos se
@@ -4000,7 +4045,7 @@ class VoiceManager:
             "user_id": self.config.user_id,
             "conversation_mode": self.config.conversation_mode,
             "confirmation_pending": self._has_pending_confirmation(),
-            "speaker_gate": {"enabled": self._speaker_gate is not None, "status": self._speaker_gate_status},
+            "speaker_gate": {"enabled": self._has_voice_filter(), "status": self._speaker_gate_status},
             "stt": (
                 self._stt.status()
                 if hasattr(self._stt, "status")

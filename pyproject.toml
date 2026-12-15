@@ -42,6 +42,7 @@ dependencies = [
 
 [project.optional-dependencies]
 web = ["ddgs>=9,<11"]
+voice-isolation = ["voxlock==1.3.1"]
 computer = ["pywin32>=306; platform_system == 'Windows'"]
 dev = [
     "pytest>=8.0",
@@ -53,6 +54,9 @@ jarvis = "backend.main:run"
 
 [tool.setuptools.packages.find]
 include = ["backend*"]
+
+[tool.setuptools.package-data]
+"backend.voice" = ["voice_setup.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

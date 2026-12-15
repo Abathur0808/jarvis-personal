@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="setup-token" content="__SETUP_TOKEN__">
+  <title>Configurar mi voz · JARVIS</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0a1018; color: #e7eff7; }
+    body { margin: 0; }
+    main { max-width: 43rem; margin: 9vh auto; padding: 1.5rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.2rem); letter-spacing: -.04em; margin: 0 0 .6rem; }
+    h2 { font-size: 1.35rem; margin: 0 0 .7rem; }
+    p { line-height: 1.55; color: #b4c5d6; }
+    .step { margin-top: 2rem; background: #101d2a; border: 1px solid #263d52; border-radius: 1rem; padding: 1.4rem; }
+    .sample { color: #d9f6ff; border-left: 3px solid #6bd7fa; margin-left: 0; padding-left: .8rem; }
+    button { background: #8be2ff; color: #07141c; border: 0; border-radius: .55rem; padding: .8rem 1rem; font: inherit; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .65; cursor: wait; }
+    button:focus-visible { outline: 2px solid white; outline-offset: 4px; }
+    #reset { margin-left: .6rem; color: #b8d1e2; background: transparent; }
+    #device { color: #86cfe9; font-size: .9rem; }
+    #status { min-height: 2.8rem; }
+    #status.error { color: #ffb5b5; }
+    footer { margin-top: 1.2rem; font-size: .85rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Configurar mi voz</h1>
+  <p id="device"></p>
+  <section class="step" aria-labelledby="stage-title">
+    <h2 id="stage-title"></h2>
+    <p id="instruction"></p>
+    <blockquote class="sample" id="sample" hidden></blockquote>
+    <button id="run"></button>
+    <button id="reset" hidden>Empezar de nuevo</button>
+    <p id="status" role="status" aria-live="polite"></p>
+  </section>
+  <footer><p>La referencia de voz y su perfil se guardan en este PC al pasar las pruebas. La configuración puede descargar los modelos la primera vez.</p></footer>
+</main>
+<script nonce="__SCRIPT_NONCE__">
+  const token = document.querySelector('meta[name="setup-token"]').content;
+  const el = name => document.getElementById(name);
+  const stages = {
+    prepare: ['Preparar el micrófono', 'Conecta el micrófono que usas para hablarle a JARVIS. Para grabar tu referencia, deja la tele apagada.', '', 'Preparar modelos', 'Preparando modelos locales…'],
+    reference: ['Grabar tu voz', 'Al pulsar, habla con tu tono normal. Tienes cinco segundos.', 'Estoy configurando mi voz. Ahora estoy hablando con mi micrófono habitual.', 'Grabar referencia', 'Grabando y revisando el nivel de entrada…'],
+    question: ['Probar una pregunta', 'Con la tele apagada, pulsa y di la frase completa a volumen normal.', 'Dime qué hora es ahora.', 'Probar mi pregunta', 'Grabando y comprobando tu voz y la transcripción…'],
+    background: ['Probar el diálogo de fondo', 'Pon una conversación en la tele o pídele a alguien que hable. Pulsa y quédate callado durante cuatro segundos.', '', 'Probar el fondo y guardar', 'Comprobando que el diálogo de fondo quede fuera…'],
+    ready: ['Perfil listo', 'Vuelve a JARVIS, di «Yarbis» y haz una pregunta con el micrófono que acabas de configurar.', '', '', '']
+  };
+  let stage = 'prepare';
+  function render(next, message = '') {
+    stage = next;
+    const [title, instruction, sample, action] = stages[stage];
+    el('stage-title').textContent = title;
+    el('instruction').textContent = instruction;
+    el('sample').textContent = sample;
+    el('sample').hidden = !sample;
+    el('run').textContent = action;
+    el('run').hidden = !action;
+    el('reset').hidden = stage === 'prepare';
+    el('status').classList.remove('error');
+    el('status').textContent = message;
+  }
+  el('run').onclick = async () => {
+    el('run').disabled = true;
+    el('reset').disabled = true;
+    el('status').classList.remove('error');
+    el('status').textContent = stages[stage][4];
+    try {
+      const response = await fetch('/voice/setup/' + stage, {
+        method: 'POST', headers: { 'X-Jarvis-Voice-Setup': token }
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Falló la prueba.');
+      if (data.device) el('device').textContent = data.device;
+      const message = data.answer
+        ? 'Pregunta reconocida. JARVIS respondió «' + data.answer + '»'
+        : data.stage === 'ready' ? 'El diálogo de fondo fue rechazado. Se guardó tu nuevo perfil.'
+        : data.stage === 'question' ? 'Referencia capturada. Ahora prueba una frase distinta.' : '';
+      render(data.stage, message);
+    } catch (error) {
+      el('status').classList.add('error');
+      el('status').textContent = error.message;
+    } finally {
+      el('run').disabled = false;
+      el('reset').disabled = false;
+    }
+  };
+  el('reset').onclick = () => render('prepare');
+  render('prepare');
+</script>
+</body>
+</html>

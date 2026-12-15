@@ -614,6 +614,40 @@ def test_wake_name_inside_tv_dialogue_does_not_submit_a_query():
     assert audio.played
 
 
+def test_voice_isolation_checks_filtered_pcm_and_decodes_it_locally(monkeypatch):
+    from types import SimpleNamespace
+    from backend.voice.speaker.live_gate import GateResult
+
+    mgr, _, _ = _make_manager([], [])
+    source = _tone(1.0)
+    clean = source * 0.4
+    profile = object()
+    matcher = SimpleNamespace(
+        profile=profile, matching=lambda user, device: profile,
+        isolate=lambda p, pcm: clean,
+        check=lambda p, pcm: GateResult(pcm is clean, "accepted", 0.8),
+    )
+    mgr._personal_voice = matcher
+    monkeypatch.setattr(mgr, "device_status", lambda: {"effective_input_id": "Intel"})
+    submitted = []
+    matcher.profile = SimpleNamespace(user_id=mgr.config.user_id)
+
+    def transcribe(pcm, **kwargs):
+        assert pcm is clean and kwargs.get("stream_ticket") is None
+        return "¿Qué hora es?"
+
+    monkeypatch.setattr(mgr, "_transcribe", transcribe)
+    monkeypatch.setattr(mgr, "_run_query", submitted.append)
+    mgr.state.set(VoiceState.LISTENING)
+    mgr._handle_segment(source, stream_ticket=object())
+    assert submitted == ["¿Qué hora es?"]
+
+    matcher.check = lambda p, pcm: GateResult(False, "other", 0.1)
+    mgr.state.set(VoiceState.LISTENING)
+    mgr._handle_segment(source)
+    assert submitted == ["¿Qué hora es?"]
+
+
 def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
     mgr, audio, calls = _make_manager(["Yarbis", "Yarbis"], [])
     mgr.config.conversation_mode = True

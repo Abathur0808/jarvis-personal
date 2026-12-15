@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 import webview
@@ -168,7 +169,10 @@ def main() -> None:
 
     # 4. Bandeja
     try:
-        tray = create_tray(on_open, do_quit, toggle_listen)
+        tray = create_tray(
+            on_open, do_quit, toggle_listen,
+            on_voice_setup=lambda: webbrowser.open(f"{backend.base_url}/voice/setup"),
+        )
         tray_thread = threading.Thread(target=tray.run, daemon=True)
         tray_thread.start()
     except Exception as exc:  # noqa: BLE001

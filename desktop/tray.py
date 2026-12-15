@@ -33,6 +33,7 @@ def create_tray(
     on_open: Callable[[], None],
     on_quit: Callable[[], None],
     on_toggle_listen: Callable[[], None] | None = None,
+    on_voice_setup: Callable[[], None] | None = None,
 ):
     """Crea y devuelve el icono de bandeja (pystray.Icon)."""
     import pystray
@@ -44,6 +45,8 @@ def create_tray(
         menu_items.append(
             pystray.MenuItem("Alternar escucha", lambda *_: on_toggle_listen())
         )
+    if on_voice_setup is not None:
+        menu_items.append(pystray.MenuItem("Configurar mi voz", lambda *_: on_voice_setup()))
     menu_items.append(pystray.MenuItem("Salir", lambda *_: on_quit()))
 
     return pystray.Icon(
