@@ -506,6 +506,88 @@ def test_start_refuses_to_resurrect_stopping_worker():
         old.join(timeout=1)
 
 
+def test_wake_again_while_listening_then_real_question():
+    mgr, audio, calls = _make_manager(["Yarbis", "¡Yarbis!", "¿Qué hora es?"], [])
+    mgr.config.echo_tail_ms = 0
+    mgr.state.set(VoiceState.STANDBY)
+    mgr._ack_cache[4] = (_tone(0.1), 16000)
+    mgr._handle_segment(_tone(0.8))
+    assert mgr.state.state == VoiceState.LISTENING
+    mgr._handle_segment(_tone(0.8))
+    assert audio.played == [1600, 1600]
+    assert mgr.metrics["wake_detections"] == 2
+    assert mgr.state.state == VoiceState.LISTENING
+    assert not calls
+    mgr._handle_segment(_tone(1.5))
+    assert mgr.metrics["queries_answered"] == 1
+    assert len(audio.played) > 2
+    assert not calls
+
+
+def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
+    mgr, audio, calls = _make_manager(["Yarbis", "Yarbis"], [])
+    mgr.config.conversation_mode = True
+    mgr.state.set(VoiceState.LISTENING)
+    monkeypatch.setattr(mgr, "_speaker_allowed", lambda segment: False)
+    mgr._handle_segment(_tone(0.9))
+    monkeypatch.setattr(mgr, "_speaker_allowed", lambda segment: True)
+    mgr._handle_segment(_tone(0.9), is_barge_in=True)
+    mgr._handle_segment(_tone(0.2))
+    assert not audio.played and not calls
+
+
+def test_live_worker_reconnects_input_once_and_handles_next_turn(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    mgr, audio, calls = _make_manager(["Yarbis, hola"], [])
+    mgr.config.tts_enabled = False
+    recovered = threading.Event()
+    answered = threading.Event()
+    starts = []
+
+    def open_input(callback):
+        starts.append(callback)
+        audio._stream = SimpleNamespace(active=True)
+        recovered.set()
+
+    def answer(text):
+        calls.append(text)
+        answered.set()
+
+    audio._stream = SimpleNamespace(active=False)
+    monkeypatch.setattr(audio, "start_capture", open_input)
+    monkeypatch.setattr(mgr, "_run_query", answer)
+    mgr.state.set(VoiceState.STANDBY)
+    worker = threading.Thread(target=mgr._worker_loop, daemon=True)
+    mgr._worker = worker
+    worker.start()
+    try:
+        assert recovered.wait(2)
+        mgr.start()
+        assert mgr._worker is worker and len(starts) == 1
+        assert mgr.status()["worker_alive"] and mgr.status()["stream_connected"]
+        starts[0](_tone(0.1))
+        starts[0](_tone(0.6))
+        starts[0](_silence(1.0))
+        assert answered.wait(2) and calls == ["hola"]
+        assert mgr.status()["input_age_ms"] is not None
+    finally:
+        mgr.stop()
+    assert not worker.is_alive()
+
+
+def test_reconnect_skips_onboarding_and_stop(monkeypatch):
+    mgr, audio, _ = _make_manager([], [])
+    audio._stream = None
+    monkeypatch.setattr(audio, "start_capture", lambda callback: pytest.fail("mic reopened"))
+    mgr._onboarding_audio_pause.set()
+    mgr._reopen_input_locked()
+    mgr._onboarding_audio_pause.clear()
+    mgr._stop_event.set()
+    mgr._reopen_input_locked()
+
+
 def test_old_progress_default_is_migrated(tmp_path):
     import json
     from backend.voice.manager import VoiceConfig, VoiceManager

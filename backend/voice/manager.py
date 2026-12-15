@@ -302,6 +302,7 @@ class VoiceManager:
         self._speech_end_ts = 0.0  # perf_counter del fin de habla del turno
         self.config = config or VoiceConfig()
         self._mic_level = 0.0  # RMS suavizado 0..1 para telemetría/UI
+        self._last_input_block_at: float | None = None
         self._cycle_seq = 0
         self._cycle_id: str | None = None
         self._cycle_t0 = 0.0
@@ -985,18 +986,45 @@ class VoiceManager:
         with self._lifecycle_lock:
             self._start_locked()
 
+    def _input_age_ms(self) -> int | None:
+        last_block = self._last_input_block_at
+        return None if last_block is None else round((time.monotonic() - last_block) * 1000)
+
+    def _capture_active(self) -> bool:
+        stream = getattr(self._audio, "_stream", None)
+        try:
+            return bool(stream is not None and stream.active)
+        except Exception:  # PortAudio can invalidate the handle on removal.
+            return False
+
+    def _reopen_input_locked(self) -> None:
+        """Recover a lost input without starting another voice worker."""
+        with self._device_transition_lock:
+            if self._stop_event.is_set() or self._onboarding_audio_pause.is_set() or self._capture_active():
+                return
+            if getattr(self._audio, "_stream", None) is not None:
+                self._audio.stop_capture()
+            if self._streaming_stt is not None:
+                self._streaming_stt.abort_capture()
+            self._vad.reset()
+            self._last_input_block_at = None
+            self._audio.start_capture(self._on_audio_block)
+            if not self._capture_active():
+                raise AudioError("El micrófono no volvió a entregar audio.")
+            if self._last_error and self._last_error.startswith("input_reconnect_failed:"):
+                self._last_error = None
+            self._cycle_event("input_reconnected", reason="capture_inactive")
+
     def _start_locked(self) -> None:
         if self._worker is not None and self._worker.is_alive():
             if self._stop_event.is_set():
                 raise AudioError("El turno anterior todavía se está cerrando.")
+            if hasattr(self._audio, "_stream") and not self._capture_active():
+                self._reopen_input_locked()
             return
-        # Un estado STANDBY/LISTENING no es prueba de captura: el
-        # onboarding puede haber hecho speak_text() sin abrir un stream.
-        stream = getattr(self._audio, "_stream", None)
-        capture_active = stream is not None and bool(getattr(stream, "active", False))
-        if self.state.is_listening() and capture_active:
-            return
+        # An open stream alone cannot consume a queued command.
         self._stop_event.clear()
+        self._last_input_block_at = None
         # A new capture session must not consume segments from a stopped one.
         while True:
             try:
@@ -1268,11 +1296,13 @@ class VoiceManager:
             ack_cache = self._ack_cache
             # Round-robin sin repetir la última frase
             n = len(ACK_PHRASES)
-            for _ in range(n):
-                self._ack_idx = (self._ack_idx + 1) % n
-                if self._ack_idx != self._ack_last:
-                    break
-            idx = self._ack_idx
+            # During warmup an adjacent slot can still require a network
+            # call. Prefer any ready phrase, even if only one is cached.
+            order = [(self._ack_idx + offset) % n for offset in range(1, n + 1)]
+            ready = [i for i in order if i in ack_cache]
+            candidates = ready or order
+            idx = next((i for i in candidates if i != self._ack_last), candidates[0])
+            self._ack_idx = idx
             entry = ack_cache.get(idx)
             phrase = ACK_PHRASES[idx]
         if entry is None:
@@ -1665,6 +1695,7 @@ class VoiceManager:
         # Se usan para alinear el reloj near del motor full-duplex con el
         # far del altavoz y para detectar discontinuidades.
         block_end_ts = timestamp if timestamp is not None else time.monotonic()
+        self._last_input_block_at = block_end_ts
         discontinuity = self._input_discontinuity(status)
         # Nivel de micrófono para la UI (RMS suavizado, antes de la ganancia)
         rms = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
@@ -1986,6 +2017,7 @@ class VoiceManager:
     # ------------------------------------------------------------------
 
     def _worker_loop(self) -> None:
+        retry_at = 0.0
         while not self._stop_event.is_set():
             # M6-2: límite de captura por turno. Si estamos en LISTENING
             # más de listen_timeout_s sin voz del usuario, el turno
@@ -2011,6 +2043,21 @@ class VoiceManager:
                 segment, is_barge_in = item[:2]
                 stream_ticket = item[2] if len(item) > 2 else None
             except queue.Empty:
+                # stop() holds the lifecycle lock while joining this worker.
+                # Never wait on that lock or restart an intentionally closed mic.
+                if (time.monotonic() >= retry_at
+                        and self.state.state in (VoiceState.STANDBY, VoiceState.LISTENING)
+                        and hasattr(self._audio, "_stream") and not self._capture_active()
+                        and not self._onboarding_audio_pause.is_set()
+                        and self._lifecycle_lock.acquire(blocking=False)):
+                    try:
+                        self._reopen_input_locked()
+                    except Exception as exc:
+                        self._last_error = f"input_reconnect_failed: {exc}"
+                        self._cycle_event("input_reconnect_failed", reason=type(exc).__name__)
+                    finally:
+                        retry_at = time.monotonic() + 5.0
+                        self._lifecycle_lock.release()
                 continue
             try:
                 if getattr(self, "_onboarding_audio_pause", None) is not None \
@@ -2280,9 +2327,24 @@ class VoiceManager:
                 self._cycle_end(ok=False, error="alucinación STT (frontera)")
                 self.state.set(self._conversation_idle_state())
                 return
-            # E6-M1.2: wake word SIN consulta («JARVIS.» solo) no inicia
-            # ciclo. No es alucinación STT: es activación sin solicitud.
-            if self._is_wake_word_only(transcript):
+            # Repeating the wake name during the follow-up window requests
+            # another acknowledgement, never an LLM turn or a tool action.
+            if self._is_wake_word_only(transcript) or (
+                self.config.wake_mode == "whisper" and self._wake.check(transcript)
+                and not self._wake.strip_wake_word(transcript)
+            ):
+                if (self.config.wake_mode == "whisper" and not is_barge_in
+                        and len(segment) * 2 >= self.config.sample_rate):
+                    self.metrics["wake_detections"] += 1
+                    self._cycle_event("wake_word_detected", reason="listening")
+                    if self.config.tts_enabled:
+                        self._play_wake_ack()
+                    if self._stop_event.is_set():
+                        return
+                    self._listening_since = None
+                    self.state.set(VoiceState.LISTENING)
+                    self._cycle_end(ok=True)
+                    return
                 self._cycle_event(
                     "wake_word_only_rejected", text=transcript[:120],
                 )
@@ -3956,9 +4018,11 @@ class VoiceManager:
             "last_stage_ms": dict(self.last_stage_ms),
             "mic_level": round(self._mic_level, 4),
             # No confundir VoiceState.STANDBY con un micrófono abierto.
-            "stream_connected": bool(
-                getattr(getattr(self._audio, "_stream", None), "active", False)
-            ),
+            "stream_connected": self._capture_active(),
+            "worker_alive": bool(self._worker and self._worker.is_alive()),
+            "input_age_ms": self._input_age_ms(),
+            "vad_in_speech": self._vad.in_speech,
+            "paused_for_onboarding": self._onboarding_audio_pause.is_set(),
             "input_device_effective": getattr(self._audio, "input_device", None),
             "capture_callback_error": getattr(
                 self._audio, "_last_capture_callback_error", None
