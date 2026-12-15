@@ -1,7 +1,9 @@
 """Exercise Windows recovery without touching the user's running desktop."""
 
 import json
+import io
 import sys
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -75,3 +77,40 @@ def test_second_launch_checks_existing_process_without_signalling(tmp_path, monk
     api.OpenProcess.assert_called_once_with(api.SYNCHRONIZE, False, 52)
     api.CloseHandle.assert_called_once_with(api.OpenProcess.return_value)
     backend_manager.os.kill.assert_not_called()
+
+
+def test_backend_with_same_ui_and_old_code_is_rejected(monkeypatch, capsys):
+    manager = backend_manager.BackendManager()
+    health = {
+        "runtime_build": "mark-viii-identity-confirm-v1",
+        "ui_build": "same-ui",
+        "backend_revision": "old-code",
+        "pid": 52,
+    }
+    monkeypatch.setattr(manager, "local_ui_build", lambda: "same-ui")
+    probe = Mock(return_value=io.BytesIO(json.dumps(health).encode()))
+    monkeypatch.setattr(backend_manager.urllib.request, "urlopen", probe)
+    assert manager.verify_running_revision() is False
+    assert "PID 52" in capsys.readouterr().out
+    probe.assert_called_once()
+
+
+def test_listen_asks_backend_to_open_capture(monkeypatch, capsys):
+    manager = backend_manager.BackendManager()
+    probe = Mock(return_value=io.BytesIO(b'{"stream_connected": true}'))
+    monkeypatch.setattr(backend_manager.urllib.request, "urlopen", probe)
+    assert manager.start_listening() is True
+    request = probe.call_args.args[0]
+    assert request.get_method() == "POST"
+    assert request.full_url == manager.base_url + "/voice/start"
+    assert "micrófono está conectado" in capsys.readouterr().out
+
+
+def test_listen_reports_capture_failure(monkeypatch, capsys):
+    manager = backend_manager.BackendManager()
+    response = urllib.error.HTTPError(
+        manager.base_url, 500, "Error", None, io.BytesIO(b'{"detail":"No hay entrada disponible"}'),
+    )
+    monkeypatch.setattr(backend_manager.urllib.request, "urlopen", Mock(side_effect=response))
+    assert manager.start_listening() is False
+    assert "No hay entrada disponible" in capsys.readouterr().out

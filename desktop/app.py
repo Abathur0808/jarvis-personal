@@ -4,6 +4,7 @@ Uso:
     python -m desktop.app            # ventana completa
     python -m desktop.app --center   # recuperar en la pantalla principal
     python -m desktop.app --minimized # inicia minimizado a bandeja
+    python -m desktop.app --listen   # activar la escucha al abrir
 
 Ciclo de vida:
 - Instancia única (lock file con PID).
@@ -66,11 +67,18 @@ def _post(path: str, body: dict | None = None) -> None:
 def main() -> None:
     minimized = "--minimized" in sys.argv
     center = "--center" in sys.argv
+    listen = "--listen" in sys.argv
     settings = {} if center else _load_settings()
+    backend = BackendManager()
 
     # 1. Instancia única
     lock = SingleInstance()
     if not lock.acquire():
+        if backend.is_running():
+            if not backend.verify_running_revision():
+                return
+            if listen:
+                backend.start_listening()
         if not minimized and lock.owner_pid and show_desktop_window(APP_NAME, lock.owner_pid, center=center):
             print("JARVIS ya estaba abierto. Recuperé la ventana.")
         else:
@@ -78,11 +86,14 @@ def main() -> None:
         return
 
     # 2. Backend
-    backend = BackendManager()
     if not backend.start():
         print("ERROR: backend no disponible, antiguo o sirviendo otra interfaz. Consulte el diagnóstico anterior.")
         lock.release()
         return
+    if listen:
+        threading.Thread(
+            target=backend.start_listening, name="jarvis-start-listening", daemon=True,
+        ).start()
 
     # 3. Ventana pywebview
     window = webview.create_window(

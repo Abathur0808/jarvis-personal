@@ -15,8 +15,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+from backend.core.runtime_revision import backend_revision
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
@@ -170,6 +173,12 @@ class BackendManager:
                 print("JARVIS: otro backend o una versión antigua ocupa el puerto 47821.")
                 print("Cierre JARVIS por completo y compruebe el PID del servidor.")
                 return False
+            if health.get("backend_revision") != backend_revision():
+                pid = health.get("pid")
+                owner = f" (PID {pid})" if type(pid) is int else ""
+                print(f"JARVIS: el backend en el puerto {self.port}{owner} cargó otra revisión del código.")
+                print("Cierre esa instancia de JARVIS desde la bandeja y vuelva a abrirla.")
+                return False
             if health.get("ui_build") != expected:
                 print("JARVIS: el backend carga un frontend distinto al dist compilado.")
                 print(f"  Local: {expected} | Servidor: {health.get('ui_build')}")
@@ -239,6 +248,30 @@ class BackendManager:
             self.stop()
             return False
         return True
+
+    def start_listening(self) -> bool:
+        """Solicita captura real y muestra cualquier fallo del backend."""
+        request = urllib.request.Request(
+            f"{self.base_url}/voice/start", data=b"{}", method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                status = json.load(response)
+            if not status.get("stream_connected"):
+                print("JARVIS: el micrófono sigue desconectado.", flush=True)
+                return False
+            print("JARVIS: escucha activada. El micrófono está conectado.", flush=True)
+            return True
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.load(exc).get("detail", exc.reason)
+            except (ValueError, OSError):
+                detail = exc.reason
+            print(f"JARVIS: no pudo iniciar la escucha. {detail}", flush=True)
+        except (OSError, ValueError) as exc:
+            print(f"JARVIS: no pudo iniciar la escucha. {exc}", flush=True)
+        return False
 
     def stop(self) -> None:
         """Detiene el backend SOLO si esta app lo inició."""

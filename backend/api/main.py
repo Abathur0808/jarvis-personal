@@ -42,11 +42,14 @@ from backend.brain.web import deep_query, research, search_web, wants_web
 from backend.computer.voice_route import desktop_demo_intent, dispatch_demo
 from backend.computer.actions import VoiceActions, action_kind
 from backend.core.config import BrainConfig, Settings, load_settings
+from backend.core.runtime_revision import backend_revision
 from backend.memory.conversation import ConversationManager
 from backend.memory.database import Database
 from backend.memory.repository import MemoryRepository
 from backend.memory.service import MemoryService
 from backend.users.profiles import ProfileStore
+
+RUNTIME_REVISION = backend_revision()
 
 # Modelos Pydantic a nivel de módulo para que FastAPI pueda resolverlos correctamente
 class BrainConfigRequest(BaseModel):
@@ -837,6 +840,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Si el servidor antiguo sigue ocupando 47821, su /health no
             # devuelve estas marcas y no debe hacerse pasar por MARK VIII.
             "runtime_build": "mark-viii-identity-confirm-v1",
+            "backend_revision": RUNTIME_REVISION,
             "ui_build": ui_sha,
             "pid": os.getpid(),
         }
