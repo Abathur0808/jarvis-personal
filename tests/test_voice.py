@@ -591,6 +591,69 @@ def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
     assert not audio.played and not calls
 
 
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_desktop_speaker_gate_uses_only_an_existing_enrollment(settings, tmp_path, monkeypatch, enrolled):
+    import json
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from backend.api import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JARVIS_SPEAKER_GATE", "auto")
+    monkeypatch.setenv("JARVIS_VOICE_USER", "default")
+    monkeypatch.setattr(main.VoiceManager, "start", lambda self: None)
+    embeddings = tmp_path / "data/speaker_models/embeddings.json"
+    if enrolled:
+        documents = {
+            settings.data_dir / "onboarding_state.json": {
+                "status": "completed", "user_id": "default",
+                "primary_speaker_id": "speaker_default",
+            },
+            tmp_path / "data/speaker_profiles/profiles.json": {
+                "speaker_default": {"is_authorized": True},
+            },
+            embeddings: {"speaker_default": {"embedding": [1.0]}},
+        }
+        for path, doc in documents.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc), encoding="utf-8")
+
+    app = main.create_app(settings)
+    with TestClient(app) as client:
+        assert client.get("/voice/status").json()["speaker_gate"] == {
+            "enabled": enrolled,
+            "status": "waiting_for_sample" if enrolled else "profile_files_missing",
+        }
+        if not enrolled:
+            return
+
+        voice = app.state.voice
+        gate = voice._speaker_gate
+        gate._version = embeddings.stat().st_mtime_ns
+        gate._verifier = SimpleNamespace(
+            list_speakers=lambda: ["speaker_default"],
+            verify_speaker=lambda *args, **kwargs: SimpleNamespace(
+                speaker_id="speaker_default", is_verified=False, best_match_score=0.1,
+            ),
+        )
+        submitted = []
+        monkeypatch.setattr(voice, "_run_query", submitted.append)
+        voice._stt = FakeSTT(["JARVIS, diálogo mezclado", "¿Qué hora es?"])
+        voice.state.set(VoiceState.STANDBY)
+        voice._handle_segment(_tone(1.0))
+        voice.state.set(VoiceState.LISTENING)
+        voice._handle_segment(_tone(1.0))
+        assert submitted == []
+        assert voice.status()["speaker_gate"]["status"] == "different_or_uncertain_speaker"
+        gate._verifier.verify_speaker = lambda *args, **kwargs: SimpleNamespace(
+            speaker_id="speaker_default", is_verified=True, best_match_score=0.8,
+        )
+        voice._handle_segment(_tone(1.0))
+        assert submitted == ["¿Qué hora es?"]
+
+
 def test_live_worker_reconnects_input_once_and_handles_next_turn(monkeypatch):
     import threading
     from types import SimpleNamespace

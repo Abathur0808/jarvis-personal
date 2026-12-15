@@ -160,6 +160,21 @@ class TaskMemoryRequest(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
 
+    def _configure_speaker_gate(voice) -> None:
+        mode = os.getenv("JARVIS_SPEAKER_GATE", "0").lower().strip()
+        if mode not in ("1", "auto") or voice is None or voice._speaker_gate is not None:
+            return
+        from backend.voice.speaker.live_gate import LiveSpeakerGate
+
+        gate = LiveSpeakerGate(settings.data_dir)
+        if mode == "auto":
+            status = gate.enrollment_status(voice.config.user_id)
+            if status != "ready":
+                voice._speaker_gate_status = status
+                return
+        voice._speaker_gate = gate
+        voice._speaker_gate_status = "waiting_for_sample"
+
     def _resolve_user_name(user_id: str) -> str | None:
         """Nombre dinámico del usuario: perfil o recuerdo aprobado 'name'."""
         try:
@@ -687,10 +702,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ).start()
                 # Reuse local onboarding embeddings, CPU only. No new
                 # enrollment, uploads or GPU allocation in live verification.
-                if os.getenv("JARVIS_SPEAKER_GATE", "0") == "1":
-                    from backend.voice.speaker.live_gate import LiveSpeakerGate
-                    app.state.voice._speaker_gate = LiveSpeakerGate(settings.data_dir)
-                    app.state.voice._speaker_gate_status = "waiting_for_sample"
+                _configure_speaker_gate(app.state.voice)
                 app.state.voice._computer_actions = app.state.computer_actions
                 app.state.voice._pending_memory_check = lambda uid: bool(app.state.memory_service.pending_voice_proposal(uid))
                 _resolve_audio_devices(app.state.voice, audio)
@@ -2002,6 +2014,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
                 }
             manager._state_manager.complete_onboarding()
+            _configure_speaker_gate(voice)
             app.state.voice_start_error = None
             return {
                 "success": True, "status": "completed",

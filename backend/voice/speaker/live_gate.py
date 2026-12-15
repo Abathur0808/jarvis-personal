@@ -1,4 +1,4 @@
-"""Opt-in, local, fail-closed speaker gate for voice turns.
+"""Local, fail-closed speaker gate for voice turns.
 
 Reuses the explicit enrollment created by onboarding. This is a speaker
 filter, not liveness detection or strong authentication. Runs only in the
@@ -25,23 +25,46 @@ class LiveSpeakerGate:
         self._verifier = None
         self._version = None
 
+    def _profile_problem(self, user_id: str) -> str | None:
+        speaker_id = f"speaker_{user_id}"
+        state_path = self.data_dir / "onboarding_state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if (state.get("status") != "completed"
+                or (state.get("user_id") or "default") != user_id
+                or state.get("primary_speaker_id") != speaker_id):
+            return "profile_missing_or_mismatch"
+        # Read the same files as the onboarding API.
+        profiles_path = Path("data/speaker_profiles/profiles.json")
+        profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
+        if profiles.get(speaker_id, {}).get("is_authorized") is not True:
+            return "profile_not_authorized"
+        return None
+
+    def enrollment_status(self, user_id: str) -> str:
+        """Inspect the existing enrollment without loading the model."""
+        try:
+            problem = self._profile_problem(user_id)
+            if problem:
+                return problem
+            embeddings_path = Path("data/speaker_models/embeddings.json")
+            embeddings = json.loads(embeddings_path.read_text(encoding="utf-8"))
+            entry = embeddings.get(f"speaker_{user_id}", {})
+            if not entry.get("embedding"):
+                return "embedding_missing"
+            return "ready"
+        except FileNotFoundError:
+            return "profile_files_missing"
+        except (OSError, ValueError, AttributeError):
+            return "profile_unavailable"
+
     def check(self, user_id, audio, sample_rate):
         try:
-            state_path = self.data_dir / "onboarding_state.json"
-            # These are the same paths used by the onboarding API.
+            problem = self._profile_problem(user_id)
+            if problem:
+                return GateResult(False, problem)
+            speaker_id = f"speaker_{user_id}"
             models = Path("data/speaker_models")
-            profiles_path = Path("data/speaker_profiles/profiles.json")
             embeddings_path = models / "embeddings.json"
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            speaker_id = state.get("primary_speaker_id")
-            if (state.get("status") != "completed"
-                    or (state.get("user_id") or "default") != user_id
-                    or speaker_id != f"speaker_{user_id}"):
-                return GateResult(False, "profile_missing_or_mismatch")
-            profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
-            profile = profiles.get(speaker_id, {})
-            if profile.get("is_authorized") is not True:
-                return GateResult(False, "profile_not_authorized")
             pcm = np.asarray(audio, dtype=np.float32).reshape(-1)
             if sample_rate <= 0 or pcm.size < sample_rate // 2 or not np.isfinite(pcm).all():
                 return GateResult(False, "insufficient_audio")
