@@ -96,7 +96,7 @@ class VoiceSetup:
                 power = np.mean(frames ** 2, axis=1)
                 start = int(np.argmax(np.convolve(power, np.ones(300), mode="valid"))) * 160
                 ref = pcm[start : start + 3 * SAMPLE_RATE].copy()
-                self._candidate = VoiceProfile(*identity, ref, self.personal.embedding(ref))
+                self._candidate = self.personal.enroll(*identity, ref, self._live_pcm(pcm))
                 self._expires = time.monotonic() + 600
                 return {"stage": "question", "rms": round(rms, 5), "peak": round(peak, 5)}
             profile = self._candidate
@@ -105,15 +105,23 @@ class VoiceSetup:
                 raise ValueError("La referencia expiró o cambió el micrófono. Graba una nueva.")
             if action == "background" and not self._passed:
                 raise ValueError("Primero debe pasar la prueba con tu pregunta.")
-            pcm = self._capture(4.0, identity)
+            pcm = self._capture(5.0 if action == "question" else 4.0, identity)
             if action == "question":
                 self._passed = False
                 isolated = self.personal.isolate(profile, self._live_pcm(pcm))
                 result = self.personal.check(profile, isolated)
                 spoken = " ".join(self._decode(isolated)) if result.accepted else ""
-                if spoken not in ("que hora es", "dime que hora es", "dime que hora es ahora", "que hora es ahora"):
+                if spoken not in (
+                    "que hora es", "dime que hora es", "dime que hora es ahora", "que hora es ahora",
+                    "dime que hora es en este momento", "por favor dime que hora es en este momento",
+                ):
                     if not result.accepted:
-                        raise ValueError(f"El perfil no reconoció tu voz en esta prueba ({result.score:.2f}). Repite a volumen normal.")
+                        if result.reason == "insufficient_audio":
+                            raise ValueError("Quedó muy poca voz después del aislamiento. Di la frase completa cerca del micrófono.")
+                        raise ValueError(
+                            f"La voz coincidió {result.score:.2f} con la referencia (mínimo 0.50). "
+                            "Si vuelve a ocurrir, graba la referencia de nuevo con el mismo micrófono."
+                        )
                     raise ValueError("Te reconocí, pero no entendí la pregunta de prueba. Repite la frase indicada.")
                 self._passed = True
                 return {"stage": "background", "score": round(result.score, 3),

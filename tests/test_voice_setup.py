@@ -19,12 +19,13 @@ def test_setup_activates_only_after_fresh_question_and_background_rejection(tmp_
     pcm = np.full(80000, 0.03, dtype=np.float32)
     texts = deque([
         "Estoy configurando mi voz. Ahora hablo con mi micrófono.",
-        "¿Dime qué hora es ahora?",
+        "Por favor, dime qué hora es en este momento.",
         "Esta es la conversación de la televisión.",
     ])
     history = []
     monkeypatch.setattr(personal, "prepare", lambda: None)
     monkeypatch.setattr(personal, "embedding", lambda audio: np.array([1.0], dtype=np.float32))
+    monkeypatch.setattr(personal, "_isolate", lambda reference, audio: audio)
     monkeypatch.setattr(personal, "isolate", lambda profile, audio: audio)
     monkeypatch.setattr(personal, "check", lambda profile, audio: checks.popleft())
     voice = SimpleNamespace(
@@ -52,9 +53,51 @@ def test_setup_activates_only_after_fresh_question_and_background_rejection(tmp_
     assert setup.run("background")["stage"] == "ready"
     assert history == ["pause", "resume"] * 3
     restored = PersonalVoice(tmp_path)
-    assert restored.matching("default", "Intel") is not None
+    assert restored.matching("default", "Intel").version == 2
     assert restored.matching("default", "otro micrófono") is None
     assert restored.matching("otro usuario", "Intel") is None
+
+
+def test_matched_processing_recognizes_owner_and_still_rejects_another_voice(tmp_path, monkeypatch):
+    personal = PersonalVoice(tmp_path)
+    silence = np.zeros(16000, dtype=np.float32)
+    reference = np.full(48000, 0.09, dtype=np.float32)
+    enrollment = np.concatenate((silence, reference, silence))
+    query = np.concatenate((silence, reference[:24000], silence))
+    background = np.concatenate((silence, np.full(24000, -0.09, dtype=np.float32), silence))
+    lengths = []
+
+    def isolate(sample, pcm):
+        assert sample is reference
+        return pcm * 2
+
+    def embed(pcm):
+        lengths.append(len(pcm))
+        if pcm.min() < -0.15:
+            return np.array([0.0, 1.0], dtype=np.float32)
+        if pcm.max() > 0.15:
+            return np.array([1.0, 0.0], dtype=np.float32)
+        return np.array([0.36, np.sqrt(1 - 0.36 ** 2)], dtype=np.float32)
+
+    monkeypatch.setattr(personal, "_isolate", isolate)
+    monkeypatch.setattr(personal, "embedding", embed)
+    legacy = VoiceProfile("default", "Intel", reference, embed(reference))
+    old_result = personal.check(legacy, personal.isolate(legacy, query))
+    assert not old_result.accepted and old_result.score == pytest.approx(0.36)
+
+    profile = personal.enroll("default", "Intel", reference, enrollment)
+    assert personal.check(profile, personal.isolate(profile, query)).accepted
+    assert not personal.check(profile, personal.isolate(profile, background)).accepted
+    assert not personal.check(profile, silence).accepted
+    assert lengths[-3] < len(enrollment) and lengths[-2] < len(query)
+
+
+def test_old_profile_without_version_preserves_its_comparison(tmp_path):
+    profile_path = tmp_path / "voice_setup" / "profile.npz"
+    profile_path.parent.mkdir()
+    np.savez(profile_path, user_id="default", device_id="Intel",
+             reference=np.ones(48000, dtype=np.float32), embedding=np.ones(1, dtype=np.float32))
+    assert PersonalVoice(tmp_path).matching("default", "Intel").version == 1
 
 
 def test_setup_rejects_background_matching_owner_before_overwriting_profile(tmp_path, monkeypatch):
