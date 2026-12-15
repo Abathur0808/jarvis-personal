@@ -849,6 +849,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "runtime_build": "mark-viii-identity-confirm-v1",
             "backend_revision": RUNTIME_REVISION,
             "ui_build": ui_sha,
+            "voice_setup_available": getattr(app.state, "voice_setup", None) is not None,
             "pid": os.getpid(),
         }
 

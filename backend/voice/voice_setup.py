@@ -160,15 +160,18 @@ def voice_setup_router() -> APIRouter:
             raise HTTPException(status_code=403, detail="Origen de la solicitud inválido.")
 
     @router.get("/voice/setup", response_class=HTMLResponse)
-    def page(request: Request):
+    def page(request: Request, embedded: bool = False):
         local(request)
         nonce = secrets.token_urlsafe(24)
+        frame_ancestors = "'self'" if embedded else "'none'"
+        layout = "embedded" if embedded else "standalone"
         html = Path(__file__).with_name("voice_setup.html").read_text(encoding="utf-8")
-        return HTMLResponse(html.replace("__SETUP_TOKEN__", token).replace("__SCRIPT_NONCE__", nonce), headers={
+        html = html.replace("__SETUP_TOKEN__", token).replace("__SCRIPT_NONCE__", nonce)
+        return HTMLResponse(html.replace("__SETUP_LAYOUT__", layout), headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
                 f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+                f"connect-src 'self'; frame-ancestors {frame_ancestors}; base-uri 'none'"
             ),
         })
 

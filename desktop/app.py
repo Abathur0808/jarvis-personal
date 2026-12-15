@@ -22,7 +22,6 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from pathlib import Path
 
 import webview
@@ -160,6 +159,10 @@ def main() -> None:
             print(f"JARVIS: error al mostrar la ventana: {exc}")
         show_desktop_window(APP_NAME, os.getpid())
 
+    def open_voice_setup() -> None:
+        on_open()
+        window.evaluate_js("window.dispatchEvent(new Event('jarvis:open-voice-setup'))")
+
     def on_shown() -> None:
         if not minimized:
             show_desktop_window(APP_NAME, os.getpid(), center=center)
@@ -171,7 +174,7 @@ def main() -> None:
     try:
         tray = create_tray(
             on_open, do_quit, toggle_listen,
-            on_voice_setup=lambda: webbrowser.open(f"{backend.base_url}/voice/setup"),
+            on_voice_setup=open_voice_setup,
         )
         tray_thread = threading.Thread(target=tray.run, daemon=True)
         tray_thread.start()

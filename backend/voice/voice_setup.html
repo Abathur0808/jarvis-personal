@@ -22,10 +22,14 @@
     #status { min-height: 2.8rem; }
     #status.error { color: #ffb5b5; }
     footer { margin-top: 1.2rem; font-size: .85rem; }
+    body[data-layout="embedded"] main { max-width: none; margin: 0; padding: .9rem; }
+    body[data-layout="embedded"] h1 { display: none; }
+    body[data-layout="embedded"] .step { margin-top: 0; padding: .5rem 0; border: 0; background: transparent; }
+    body[data-layout="embedded"] #device:empty, body[data-layout="embedded"] #status:empty { display: none; }
     [hidden] { display: none !important; }
   </style>
 </head>
-<body>
+<body data-layout="__SETUP_LAYOUT__">
 <main>
   <h1>Configurar mi voz</h1>
   <p id="device"></p>

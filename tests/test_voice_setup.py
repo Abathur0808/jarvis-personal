@@ -132,6 +132,11 @@ def test_setup_page_and_consent_token_are_local():
         response = client.get("/voice/setup")
         assert response.status_code == 200
         assert "Configurar mi voz" in response.text
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        embedded = client.get("/voice/setup?embedded=1")
+        assert embedded.status_code == 200
+        assert 'data-layout="embedded"' in embedded.text
+        assert "frame-ancestors 'self'" in embedded.headers["content-security-policy"]
         token = re.search(r'name="setup-token" content="([^"]+)"', response.text).group(1)
         assert client.post("/voice/setup/prepare").status_code == 403
         headers = {"X-Jarvis-Voice-Setup": token}
