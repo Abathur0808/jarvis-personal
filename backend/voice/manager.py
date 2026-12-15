@@ -1723,7 +1723,9 @@ class VoiceManager:
             # MARK 7: motor full-duplex AEC3. Procesa el bloque raw y
             # devuelve el audio limpio; el controlador de interrupciones
             # decide el barge-in (callback _on_fd_interruption).
-            playing = getattr(self._audio, "is_playing", lambda: True)()
+            # El aviso «un segundo» activa la ventana antieco. Seguir
+            # procesando la referencia durante el aviso sin cancelar el turno.
+            playing = now >= self._echo_until and getattr(self._audio, "is_playing", lambda: True)()
             clean, _fd_interrupt = self._fd_engine.process_block(
                 raw_block,
                 now=now,

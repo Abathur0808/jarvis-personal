@@ -1159,6 +1159,27 @@ def test_fd_real_callback_can_cancel_without_reentrant_deadlock(tmp_path):
     assert audio.stopped == 1
 
 
+def test_fd_uses_echo_guard_during_progress_notice(tmp_path, monkeypatch):
+    from backend.voice.state import VoiceState
+
+    vm, audio = _vm_fd(tmp_path, full_duplex=True)
+    vm.state.set(VoiceState.SPEAKING)
+    voice = np.full(512, 0.05, dtype=np.float32)
+    interruption_enabled = []
+
+    def process(block, *, playing, **kwargs):
+        interruption_enabled.append(playing)
+        return block, False
+
+    monkeypatch.setattr(vm._fd_engine, "process_block", process)
+    audio._playing = True
+    vm._echo_until = time.monotonic() + 2
+    vm._on_audio_block(voice)
+    vm._echo_until = 0
+    vm._on_audio_block(voice)
+    assert interruption_enabled == [False, True]
+
+
 def test_fd_stale_interrupt_does_not_cancel_new_generation(tmp_path):
     from backend.voice.full_duplex import InterruptionEvent
     from backend.voice.state import VoiceState
