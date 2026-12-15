@@ -524,6 +524,22 @@ def test_wake_again_while_listening_then_real_question():
     assert not calls
 
 
+@pytest.mark.parametrize("rejected", ["", "Transcripción en español", "Mmm"])
+def test_rejected_segment_after_wake_leaves_time_for_question(rejected):
+    mgr, audio, calls = _make_manager(["Yarbis", rejected, "¿Qué hora es?"], [])
+    mgr._ack_cache[0] = (_tone(0.1), 16000)
+    mgr.state.set(VoiceState.STANDBY)
+    mgr._handle_segment(_tone(0.8))
+    started = mgr._listening_since
+    mgr._handle_segment(_tone(0.8))
+    assert mgr.state.state == VoiceState.LISTENING
+    assert mgr._listening_since == started
+    assert not calls and len(audio.played) == 1
+    mgr._handle_segment(_tone(1.5))
+    assert mgr.metrics["queries_answered"] == 1
+    assert len(audio.played) > 1
+
+
 def test_repeated_wake_does_not_bypass_speaker_or_echo_guards(monkeypatch):
     mgr, audio, calls = _make_manager(["Yarbis", "Yarbis"], [])
     mgr.config.conversation_mode = True

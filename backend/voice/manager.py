@@ -2085,6 +2085,14 @@ class VoiceManager:
             and not self._has_pending_confirmation()
         )
 
+    def _resume_after_listening_rejection(self) -> None:
+        # Noise between the wake acknowledgment and the question should
+        # not end the listening window or restart its timer.
+        if self._listening_since is not None and not self._listening_expired(time.monotonic()):
+            self.state.set(VoiceState.LISTENING)
+        else:
+            self.state.set(self._conversation_idle_state())
+
     def _speaker_allowed(self, segment: np.ndarray) -> bool:
         gate = self._speaker_gate
         if gate is None:
@@ -2161,10 +2169,11 @@ class VoiceManager:
             if not remainder:
                 # Solo la palabra: ack + LISTENING, sin LLM.
                 self._cycle_event("wake_query_empty_rejected", text=transcript[:120])
-                self._play_wake_ack()
+                if self.config.tts_enabled:
+                    self._play_wake_ack()
                 if self._stop_event.is_set():
                     return
-                self._listening_since = None
+                self._listening_since = time.monotonic()
                 self.state.set(VoiceState.LISTENING)
                 return
             # E6-M1.5: el resto tras la wake word pasa por los MISMOS
@@ -2294,12 +2303,12 @@ class VoiceManager:
                     streak=self._echo_reject_streak,
                 )
                 self._cycle_end(ok=False, error="eco de la propia voz")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             if not self._valid_transcript(transcript):
                 self._cycle_event("transcript_rejected", text=transcript[:120])
                 self._cycle_end(ok=False, error="transcripción inválida")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             # E6-M1.1 ESCUCHA: alucinaciones conocidas de Whisper sobre
             # audio no-voz (bleed de TTS). Frase completa tras
@@ -2311,7 +2320,7 @@ class VoiceManager:
                     text=transcript[:120], matched=hallucination,
                 )
                 self._cycle_end(ok=False, error="alucinación STT")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             # Alucinación en FRONTERA: Whisper antepone/añade frases
             # conocidas («Transcripción en español. ...») cuando el
@@ -2325,7 +2334,7 @@ class VoiceManager:
                     text=transcript[:120], matched=boundary,
                 )
                 self._cycle_end(ok=False, error="alucinación STT (frontera)")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             # Repeating the wake name during the follow-up window requests
             # another acknowledgement, never an LLM turn or a tool action.
@@ -2341,7 +2350,7 @@ class VoiceManager:
                         self._play_wake_ack()
                     if self._stop_event.is_set():
                         return
-                    self._listening_since = None
+                    self._listening_since = time.monotonic()
                     self.state.set(VoiceState.LISTENING)
                     self._cycle_end(ok=True)
                     return
@@ -2349,7 +2358,7 @@ class VoiceManager:
                     "wake_word_only_rejected", text=transcript[:120],
                 )
                 self._cycle_end(ok=False, error="wake word sin consulta")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             # E6-M1.3: interjección como turno COMPLETO («¡Eh!», «Mmm»)
             # no es consulta: no LLM, no memoria, no propuesta, no TTS.
@@ -2359,7 +2368,7 @@ class VoiceManager:
                     text=transcript[:120], reason="interjección",
                 )
                 self._cycle_end(ok=False, error="interjección sin consulta")
-                self.state.set(self._conversation_idle_state())
+                self._resume_after_listening_rejection()
                 return
             self._echo_reject_streak = 0
             self._cycle_event("transcript_received", text=transcript[:120])
